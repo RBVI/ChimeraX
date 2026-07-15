@@ -42,7 +42,7 @@ class MetalGeomTool(ToolInstance):
         from chimerax.ui import MainToolWindow
         self.tool_window = tw = MainToolWindow(self, statusbar=True)
         parent = tw.ui_area
-        from Qt.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+        from Qt.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractItemView
 
         layout = QHBoxLayout()
         layout.setSpacing(2)
@@ -74,6 +74,19 @@ class MetalGeomTool(ToolInstance):
 
         tables_layout.addStretch(1)
 
+        from chimerax.ui.widgets import ItemTable
+        self.coordination_table = ct = ItemTable(allow_user_sorting=False)
+        ct.add_column("Coordinator", str)
+        #TODO: ItemTable doesn't allow sort_by() call when 'allow_user_sorting' is false
+        ct.data = []
+        ct.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
+        tables_layout.addWidget(ct)
+        tables_layout.setStretchFactor(ct, 10)
+
+        tables_layout.addStretch(1)
+
+        self._gde_cache = {}
+
         layout.addStretch(1)
 
         controls_layout = QVBoxLayout()
@@ -83,9 +96,11 @@ class MetalGeomTool(ToolInstance):
 
         controls_layout.addWidget(QLabel("Metal transparency"))
         from chimerax.ui.widgets import FloatSlider
-        self.transparency_slider = FloatSlider(0.0, 1.0, 0.01, 2, self._transparency_cb, display_value=False)
+        self.transparency_slider = FloatSlider(0.0, 1.0, 0.01, 2, True, display_value=False)
         self.transparency_slider.set_left_text("opaque")
         self.transparency_slider.set_right_text("transparent")
+        self.transparency_slider.valueChanged.connect(self._transparency_cb)
+        self._color_cache = (None, None)
         controls_layout.addWidget(self.transparency_slider)
 
         controls_layout.addStretch(1)
@@ -101,6 +116,13 @@ class MetalGeomTool(ToolInstance):
         self.handlers.clear()
         self.structure_button.destroy()
         '''
+        if self._color_cache is not None:
+            # Chimera's behavior was not to reset the transparency; not sure if that's better or not
+            #metal, old_color = self._color_cache
+            #if metal and not metal.deleted:
+            #    metal.color = old_color
+            self._color_cache = None
+        self._gde_cache.clear()
         super().delete()
 
     def _focus(self, focus_atoms):
@@ -119,8 +141,12 @@ class MetalGeomTool(ToolInstance):
 
         self.tool_window.status("")
 
+        # update/invalidate gde_cache
         metals = self.metal_menu.all_values
-        #TODO: update/invalidate gde_cache
+        metal_set = set(metals)
+        for key in list(self._gde_cache.keys()):
+            if key[1] not in metal_set:
+                del self._gde_cache[key]
 
         # hide/show "Next metal" button
         if len(metals) > 1:
@@ -129,7 +155,8 @@ class MetalGeomTool(ToolInstance):
         else:
             self.next_metal_button.setHidden(True)
 
-        #TODO: handle transparency for new and old metal
+        # handle transparency for new and old metal
+        self._transparency_cb(self.transparency_slider.value())
 
         if not metal:
             #TODO: set widget states for no metal
@@ -140,5 +167,16 @@ class MetalGeomTool(ToolInstance):
         #TODO: focus view based on geom data
         self._focus([metal]) # kludge so that the menu does something while implementation fleshed out
 
-    def _transparency_cb(self, *args):
-        print("_transparency_cb:", args)
+    def _transparency_cb(self, transparency):
+        metal = self.metal_menu.value
+        if metal:
+            if metal != self._color_cache[0]:
+                old_metal, old_color = self._color_cache
+                if old_metal and not old_metal.deleted:
+                    old_metal.color = old_color
+                self._color_cache = (metal, metal.color)
+            color = list(metal.color)
+            color[3] = round(255.0 * (1.0 - transparency))
+            metal.color = color
+        else:
+            self._color_cache = (None, None)
