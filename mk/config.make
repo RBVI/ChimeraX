@@ -31,9 +31,8 @@ all:
 include $(TOP)/mk/os.make
 
 # version numbers that leak out of prerequisites
-
-PYTHON_VERSION = 3.11
-PYTHON_PATCH_VERSION = 15
+PYTHON_VERSION = 3.14
+PYTHON_PATCH_VERSION = 6
 
 ifndef DEBUG
 # Starting with Python 3.8 the ABI "m" has been dropped.
@@ -197,6 +196,10 @@ PYTHON_EXE = $(PYTHON_BIN) -I
 APP_PYTHON_EXE = $(APP_PYTHON_BIN) -I
 PYSITEDIR = $(PYTHON_LIBRARY_DIR)/site-packages
 APP_PYSITEDIR = $(APP_PYTHON_LIBRARY_DIR)/site-packages
+ifndef UV_BUILD
+APP_PIP = $(APP_EXE) -m pip
+APP_BOOTSTRAP_PIP = $(APP_PYTHON_EXE) -m pip
+else
 APP_PIP = $(APP_EXE) -m uv pip
 APP_BOOTSTRAP_PIP = $(APP_PYTHON_EXE) -m uv pip
 ifeq ($(OSARCH),DarwinIntel64)
@@ -204,6 +207,7 @@ ifneq ($(MACOSV1),10)
 # To get Python to install wheel filenames with os version 11_0, 12_0, ...
 # Details in ChimeraX ticket #4923.
 APP_BOOTSTRAP_PIP = env SYSTEM_VERSION_COMPAT=0 $(APP_PYTHON_EXE) -m uv pip
+endif
 endif
 endif
 

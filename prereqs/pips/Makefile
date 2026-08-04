@@ -34,6 +34,13 @@ PATCHES += openmm_metadata.patch
 endif
 endif
 
+# maturin's PEP517 backend (used to build pynmrstar's sdist, which has no cp314
+# wheel) shells out to the `maturin` console script by bare name. With
+# --no-build-isolation there is no ephemeral build venv whose bin is on PATH, so
+# we must prepend the directory pip installed the script into ourselves. On a
+# macOS framework build that is Versions/$(PYTHON_VERSION)/bin, not Contents/bin.
+APP_SCRIPT_DIR = $(shell $(APP_PYTHON_EXE) -c "import sysconfig; print(sysconfig.get_path('scripts'))")
+
 CXSERVICES_WHEEL = cxservices-$(CXSERVICES_VER)-py3-none-any.whl
 
 ifeq ($(OS),Windows)
@@ -46,16 +53,15 @@ else
 ifeq ($(OS),Darwin)
 WHEEL_CFLAGS="-Wno-error=int-conversion"
 ifeq ($(OSARCH),DarwinArm64)
-SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp311-cp311-macosx_12_0_arm64.whl
+SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp314-cp314-macosx_12_0_arm64.whl
 else
 ifeq ($(OSARCH),DarwinIntel64)
-SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp311-cp311-macosx_10_14_x86_64.whl
+SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp314-cp314-macosx_10_15_x86_64.whl
 endif
 endif
 endif
 endif
 endif
-
 PLATO_WHEELS = $(CXSERVICES_WHEEL)
 
 all:
@@ -78,10 +84,20 @@ endif
 	# Install Cython first so ndindex builds on Linux ARM64
 	$(APP_PIP_INSTALL) $(shell grep Cython $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')
 	$(APP_PIP_INSTALL) $(shell grep numpy app_requirements.txt | sed -e 's/[\ #",]//g')
+	# pynmrstar 3.5.1 has no cp314 wheel, so it builds from its sdist using the
+	# maturin backend. Since we use --no-build-isolation, pip and uv won't create
+	# isolated, ephemeral environments with it, and we have to install it.
+	# puccinialin (which bootstraps a Rust toolchain when none is present) must
+	# also already be in the environment before pynmrstar builds.
+	# On Darwin Intel, we also need cffi
+	$(APP_PIP_INSTALL) maturin puccinialin
+ifeq ($(OSARCH),DarwinIntel64)
+	$(APP_PIP_INSTALL) cffi
+endif
 ifeq ($(OS),Darwin)
 	$(APP_PIP_INSTALL) ./$(SCIPY_WHEEL)
 endif
-	CFLAGS+=$(WHEEL_CFLAGS) $(APP_PIP_INSTALL) --no-build-isolation -r app_requirements.txt
+	PATH="$(APP_SCRIPT_DIR):$$PATH" CFLAGS+=$(WHEEL_CFLAGS) $(APP_PIP_INSTALL) --no-build-isolation -r app_requirements.txt
 ifdef USE_PYSIDE6
 	$(APP_PIP_INSTALL) $(shell grep PySide6 $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')
 	$(APP_PIP_INSTALL) $(shell grep shiboken6 $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')
@@ -105,6 +121,7 @@ ifeq ($(OSARCH),Linux)
 	$(APP_PIP) uninstall -y nvidia-nvjitlink-cu12
 endif
 endif
+	$(APP_PIP) uninstall -y maturin puccinialin
 
 app_requirements.txt: ../../pyproject.toml
 	$(APP_PYTHON_BIN) make_requirements.py
@@ -172,7 +189,7 @@ ifeq ($(OSARCH),DarwinArm64)
 	$(APP_PYTHON_EXE) -m pip download --platform=macosx_12_0_arm64 --no-deps $(shell grep '"scipy' $(TOP)/pyproject.toml | sed 's/[\ ",]//g')
 endif
 ifeq ($(OSARCH),DarwinIntel64)
-	$(APP_PYTHON_EXE) -m pip download --platform=macosx_10_14_x86_64 --no-deps $(shell grep '"scipy' $(TOP)/pyproject.toml | sed 's/[\ ",]//g')
+	$(APP_PYTHON_EXE) -m pip download --platform=macosx_10_15_x86_64 --no-deps $(shell grep '"scipy' $(TOP)/pyproject.toml | sed 's/[\ ",]//g')
 endif
 
 $(CYTHON_WHEEL):
