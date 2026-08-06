@@ -12,20 +12,7 @@
 # === UCSF ChimeraX Copyright ===
 
 from chimerax.core.tools import ToolInstance
-'''
-from chimerax.core.settings import Settings
-from Qt.QtWidgets import QVBoxLayout, QGridLayout, QHBoxLayout, QLabel, QButtonGroup, QRadioButton, QWidget
-from Qt.QtWidgets import QPushButton, QScrollArea, QMenu, QCheckBox, QLineEdit, QSpacerItem, QSizePolicy
-from Qt.QtWidgets import QGroupBox, QInputDialog
-from Qt.QtGui import QDoubleValidator, QIntValidator
-from Qt.QtCore import Qt
-from chimerax.core.commands import run
-from chimerax.ui import tool_user_error
-from chimerax.ui.widgets import ColorButton
-from .cmd import builtin_presets
-
-style_attrs = list(builtin_presets["simple"].keys())
-'''
+from chimerax.core.errors import UserError
 
 class MetalGeomTool(ToolInstance):
 
@@ -35,15 +22,15 @@ class MetalGeomTool(ToolInstance):
     def __init__(self, session, tool_name, *, session_data=None):
         ToolInstance.__init__(self, session, tool_name)
 
-        '''
-        from .settings import get_settings
-        self.settings = get_settings(session)
-        '''
+        from chimerax.atomic import get_triggers
+        self.handlers = [get_triggers().add_handler('changes', self._atom_cb)]
 
+        self.status = session.logger.status
         from chimerax.ui import MainToolWindow
         self.tool_window = tw = MainToolWindow(self, statusbar=True)
         parent = tw.ui_area
         from Qt.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractItemView
+        from Qt.QtWidgets import QGroupBox
         from Qt.QtCore import Qt
 
         layout = QHBoxLayout()
@@ -86,11 +73,12 @@ class MetalGeomTool(ToolInstance):
         ct.add_column("Coordinator", str)
         from chimerax.geometry import distance
         dcol = ct.add_column("Distance (\N{ANGSTROM SIGN})", lambda a, mm=self.metals_menu, dist=distance:
-            dist(mm.value.coord, a.coord), format="%.2f", justification="decimal")
+            dist(mm.value.coord, a.coord), format="%.2f    ", justification="decimal",
+            header_justification="center")
         # since an atom may coordinate (or at least be close to) multiple metals,
         # _avg_error and _best_geom are computed in _populate_table()
         ct.add_column("Distance RMSD", lambda a, s=self: s._avg_error[a],
-            format="%.3f", justification="decimal")
+            format="%.3f  ", justification="decimal", header_justification="center")
         ct.add_column("Best Geometry", lambda a, s=self: s._best_geom[a] or "N/A")
         ct.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
         tables_layout.addWidget(ct)
@@ -120,22 +108,67 @@ class MetalGeomTool(ToolInstance):
 
         controls_layout.addStretch(1)
 
+        gbox = QGroupBox("Coordination Table Atoms")
+        self._user_ligand_data = {}
+        if session_data:
+            for metal, data in session_data["settings"]["user ligand data"]:
+                included, excluded = data
+                self._user_ligand_data[metal] = (set(included), set(excluded))
+        gb_layout = QVBoxLayout()
+        gb_layout.setSpacing(2)
+        gbox.setLayout(gb_layout)
+        add_layout = QHBoxLayout()
+        add_layout.setSpacing(0)
+        gb_layout.addLayout(add_layout)
+        self.include_ligand_button = ilb = QPushButton("Add")
+        ilb.clicked.connect(lambda *args, f=self.add_ligands: f())
+        add_layout.addWidget(ilb)
+        add_layout.addWidget(QLabel(" atoms selected in graphics window"))
+        add_layout.addStretch(1)
+        remove_layout = QHBoxLayout()
+        remove_layout.setSpacing(0)
+        gb_layout.addLayout(remove_layout)
+        self.exclude_ligand_button = elb = QPushButton("Remove")
+        elb.clicked.connect(lambda *args, f=self.remove_ligands: f())
+        remove_layout.addWidget(elb)
+        remove_layout.addWidget(QLabel(" atoms selected in graphics window"))
+        remove_layout.addStretch(1)
+        controls_layout.addWidget(gbox)
+
+        controls_layout.addStretch(1)
+
         layout.addStretch(1)
 
-        self._populate_table(self.metals_menu.value)
+        self._populate_table()
         if session_data:
             ct.process_session_info(session_data["coord_table_data"])
         #TODO: ct.selection_changed.connect(...)
 
         tw.manage(placement=None)
+        self.status = tw.status
+
+    def add_ligands(self, new_ligands=None):
+        if new_ligands is None:
+            from chimerax.atomic import selected_atoms
+            new_ligands = set(selected_atoms(self.session))
+            if not new_ligands:
+                raise UserError("No atoms selected")
+        else:
+            new_ligands = set(new_ligands)
+        metal = self.metals_menu.value
+        for nl in new_ligands:
+            if nl.structure != metal.structure:
+                raise UserError("Ligating atoms must be in same model as metal")
+        include, exclude = self._user_ligand_data.setdefault(metal, (set(), set()))
+        include.update(new_ligands)
+        exclude.difference_update(new_ligands)
+        self._populate_table()
 
     def delete(self):
-        '''
         for handler in self.handlers:
             handler.remove()
         self.handlers.clear()
-        self.structure_button.destroy()
-        '''
+        self.metals_menu.destroy()
         if self._color_cache is not None:
             # Chimera's behavior was not to reset the transparency; not sure if that's better or not
             #metal, old_color = self._color_cache
@@ -145,6 +178,35 @@ class MetalGeomTool(ToolInstance):
         self._gde_cache.clear()
         super().delete()
 
+    def remove_ligands(self):
+        from chimerax.atomic import selected_atoms
+        sel_atoms = set(selected_atoms(self.session))
+        if not sel_atoms:
+            raise UserError("No atoms selected")
+        metal = self.metals_menu.value
+        include, exclude = self._user_ligand_data.setdefault(metal, (set(), set()))
+        include.difference_update(sel_atoms)
+        exclude.update(sel_atoms)
+        self._populate_table()
+
+    def _atom_cb(self, trig_name, changes):
+        if changes.num_deleted_atoms() == 0:
+            return
+        refresh_needed = False
+        for metal, lig_data in list(self._user_ligand_data.items()):
+            if metal.deleted:
+                del self._user_ligand_data[metal]
+                continue
+            include, exclude = lig_data
+            new_include = set([inc for inc in include if not inc.deleted])
+            if include != new_include and metal == self.metals_menu.value:
+                refresh_needed = True
+            self._user_ligand_data[metal] = (new_include, set([exc for exc in exclude if not exc.deleted]))
+        if refresh_needed:
+            data = self.coordination_table.data
+            new_data = [datum for datum in data if not datum.deleted]
+            if data != new_data:
+                self.coordination_table.data = new_data
     def _focus(self, focus_atoms):
         if focus_atoms:
             from chimerax.core.commands import run
@@ -159,8 +221,7 @@ class MetalGeomTool(ToolInstance):
     def _populate_table(self):
         metal = self.metals_menu.value
 
-        status = self.tool_window.status
-        status("")
+        self.status("")
 
         # update/invalidate gde_cache
         metals = self.metals_menu.all_values
@@ -182,14 +243,18 @@ class MetalGeomTool(ToolInstance):
         data = []
         if not metal:
             self.coordination_table.data = data
+            self.include_ligand_button.setEnabled(False)
+            self.exclude_ligand_button.setEnabled(False)
             #TODO: set widget states for no metal
             return
 
-        status("Computing RMSDs")
-        #TODO: configure ligand buttons
+        self.status("Computing RMSDs")
+        self.include_ligand_button.setEnabled(True)
+        self.exclude_ligand_button.setEnabled(True)
         #TODO: actually get user_included/excluded
         from chimerax.atomic import Atoms
-        user_included, user_excluded = Atoms(), Atoms()
+        user_included, user_excluded = [Atoms(lig_data) for lig_data in self._user_ligand_data.get(metal,
+            (set(), set()))]
         from chimerax.geometry import find_close_points, distance_squared, distance, angle
         atoms = metal.structure.atoms
         ignore, close = find_close_points(Atoms([metal]).coords, atoms.coords, self.coord_limit)
@@ -198,7 +263,7 @@ class MetalGeomTool(ToolInstance):
         candidates.sort(key=lambda a, mcrd=mcrd: distance_squared(a.coord, mcrd))
         exclude = set(user_excluded)
         angle_cutoffs = [0.0, 72.98, 120.0, 80.0, 72.98]
-        from atomic.idatm import type_info
+        from chimerax.atomic.idatm import type_info
         for  candidate in candidates:
             if candidate == metal:
                 continue
@@ -237,9 +302,11 @@ class MetalGeomTool(ToolInstance):
         self._avg_error = {}
         for i, candidate in enumerate(data):
             #TODO: actually supply overcrowding/filled params to best_dist_geom()
-            self._best_geom[candidate], self._avg_error[candidate] = best_dist_geom(metal, data[:i+1])
-        status("")
+            self._best_geom[candidate], self._avg_error[candidate] = best_dist_geom(metal, data[:i+1],
+                self._gde_cache)
+        self.status("")
         self.coordination_table.data = data
+        self.coordination_table.resizeColumnsToContents()
 
         #TODO: fix up tables
         #TODO: focus view based on geom data
@@ -258,3 +325,149 @@ class MetalGeomTool(ToolInstance):
             metal.color = color
         else:
             self._color_cache = (None, None)
+
+def geom_dist_eval(geom, metal, ligands, gde_cache):
+    """method:
+        (1) pick any metal-ligand pair (as "primary")
+        (2) pick any other pair (as "secondary")
+        (3) for each vector in the geometry:
+            (3a) orient towards primary
+            (3b) for each other vector in the geometry:
+                (3b1) orient towards secondary (rotate)
+                (3b2) find correspondences between remaining
+                    ligands and other vectors, closest first
+                (3b3) get RMSD based on these pairings (incl. metal)
+        (4) return lowest RMSD pairing
+    """
+    key = (geom, metal) + tuple(ligands)
+    if key in gde_cache:
+        return gde_cache[key]
+    if len(ligands) == 1:
+        return (0.0, None, None)
+    #from chimera import Vector, cross, Xform, Plane, angle, Point
+    from chimerax.geometry import (normalize_vector, cross_product, length, rotation, identity, Plane, angle,
+        distance_squared, align_points)
+    from numpy import array, dot
+    from math import acos, degrees
+    mc = metal.coord
+    lcoords = [l.coord for l in ligands]
+    lvecs = [normalize_vector(lc - mc) for lc in lcoords]
+    # (1), (2): pick primary, secondary
+    npv, nsv = lvecs[:2]
+    nsvpt = nsv
+    origin = array([0.0, 0.0, 0.0])
+    # (3) for each vector in the geometry
+    best_rmsd = None
+    for i1, nv1 in enumerate(geom.norm_vecs):
+        # (3a) orient towards primary
+        rot_axis = cross_product(nv1, npv)
+        cos = dot(nv1, npv)
+        ang = degrees(acos(cos))
+        # Assume extremely short rotation axis is colinear vectors
+        # being non-zero due to numerical precision differences
+        if length(rot_axis) > 0.00001:
+            xf1 = rotation(rot_axis, ang)
+        elif cos > 0:
+            xf1 = identity()
+        else:
+            xf1 = rotation(array(1.0, 0.0, 0.0), 180.0)
+        plane1 = Plane(origin, normal=cross_product(npv, nsv))
+        # (3b) for each other vector in the geometry
+        for i2, nv2 in enumerate(geom.norm_vecs):
+            if i1 == i2:
+                continue
+            # (3b1) orient towards secondary
+            xfnv2 = xf1 * nv2
+            # Vectors have no rounding tolerance for equality tests
+            #if npv == xfnv2 or npv == -xfnv2:
+            ang = angle(npv, xfnv2)
+            if ang < 0.00001 or ang > 179.99999:
+                xf2 = identity()
+            else:
+                plane2 = Plane(origin, normal=cross_product(npv, xfnv2))
+                ang = angle(plane1.normal, plane2.normal)
+                if plane1.distance(xfnv2) > 0.0:
+                    angles = [0.0 - ang, 180.0 - ang]
+                else:
+                    angles = [ang, ang - 180.0]
+                best_d = None
+                for ang in angles:
+                    xf = rotation(npv, ang)
+                    d = distance_squared(nsvpt, xf * xfnv2)
+                    if best_d == None or d < best_d:
+                        best_d = d
+                        xf2 = xf
+            # (3b2) find correspondences between remaining
+            #    ligands and other vectors, closest first
+            #NOTE: unsure if order of multiplication is correct
+            xf = xf2 * xf1
+            correspondences = { tuple(npv): nv1, tuple(nsv): nv2 }
+            used = set([i1, i2])
+            xfnvs = [xf * nv for nv in geom.norm_vecs]
+            diffs = []
+            for i, xfnv in enumerate(xfnvs):
+                if i in used:
+                    continue
+                for lv in lvecs[2:]:
+                    diffs.append((angle(xfnv, lv), lv, i))
+            # use 'key' to prevent the vector second arg from ever being used (has no '<' operator)
+            diffs.sort(key=lambda diff: diff[0])
+            while len(used) < len(ligands):
+                ang, lv, i = diffs.pop(0)
+                if i in used or tuple(lv) in correspondences:
+                    continue
+                correspondences[tuple(lv)] = geom.norm_vecs[i]
+                used.add(i)
+            # (3b3) get RMSD based on these pairings (incl. metal)
+            real_pts = array([mc] + lcoords)
+            ideal_vecs = []
+            for lv, lc in zip(lvecs, lcoords):
+                nv = correspondences[tuple(lv)]
+                ideal_vecs.append((xf * nv) * length(lc - mc))
+            ideal_pts = array([origin] + [origin + iv for iv in ideal_vecs])
+            rmsd_xf, rmsd = align_points(real_pts, ideal_pts)
+            if best_rmsd == None or rmsd < best_rmsd:
+                best_rmsd = rmsd
+                # have to also supply vectors for the ideal
+                # geometry at unfilled positions...
+                avg_len = sum([length(lc - mc) for lc in lcoords]) / len(lcoords)
+                unfilled = []
+                for i, nv in enumerate(geom.norm_vecs):
+                    if i in used:
+                        continue
+                    unfilled.append(rmsd_xf * ((xf * nv) * avg_len))
+                # add_water() method depends on unfilled being last
+                best_result = (best_rmsd, rmsd_xf * origin, [rmsd_xf * iv for iv in ideal_vecs] + unfilled)
+    #(4) return lowest RMSD pairing
+    gde_cache[key] = best_result
+    return best_result
+
+# there is also an (unused) bestAngleGeom in the Chimera source code
+def best_dist_geom(metal, ligands, gde_cache, overcrowding_criteria=None, screen_unfilled=False):
+    from .geom_data import geom_data, geometries
+    if len(ligands) not in geom_data:
+        return "N/A", 0.0
+    best_rmsd = None
+    mc = metal.coord
+    lcs = [l.coord for l in ligands]
+    for geom in geometries.values():
+        if len(ligands) > geom.coordination_number:
+            continue
+        if overcrowding_criteria:
+            lig_loc, min_sep = overcrowding_criteria
+            dists = enumerate_ists(mc, lcs)
+            if not geom.angle_sep_ok(lig_loc, min_sep, dists):
+                continue
+        if screen_unfilled and len(ligands) < geom.coordination_number:
+            continue
+        rmsd, center, vecs = geom_dist_eval(geom, metal, ligands, gde_cache)
+        if best_rmsd is None or rmsd < best_rmsd:
+            best_rmsd = rmsd
+            best_geom = geom
+    if best_rmsd == None:
+        return None, None
+    return best_geom, best_rmsd
+
+def enumerate_dists(mc, lcs):
+    from chimerax.geometry import distance
+    return [distance(mc, lc) for lc in lcs]
