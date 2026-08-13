@@ -52,7 +52,6 @@ motif_defaults = {
 }
 
 from  chimerax.core.settings import Settings
-from copy import deepcopy
 
 class _PGSettings(Settings):
     EXPLICIT_SAVE = { k: v[-1] for k, v in defaults.items() }
