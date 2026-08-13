@@ -549,6 +549,14 @@ class GridCanvas:
         self.main_view.setHorizontalScrollBarPolicy(policy)
         self.pg.settings.mac_no_hscrollbar = not show
 
+    def show_resprop_tool(self):
+        if not hasattr(self, 'resprop_tool'):
+            from .resprop_tool import ResPropTool
+            self.resprop_tool = ResPropTool(self,
+                self.pg.tool_window.create_child_window("Residue Properties", close_destroys=False))
+            self.resprop_tool.tool_window.manage(None)
+        self.resprop_tool.tool_window.shown = True
+
     def state(self):
         return {
             'chosen cells': list(self.chosen_cells.keys()),
