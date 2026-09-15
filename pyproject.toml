@@ -27,13 +27,11 @@ gui = [
   "maturin", # required to build pynmrstar
   "puccinialin", # required to build pynmrstar
   "pynmrstar==3.5.1",
-  "openvr==1.26.701",
+  "openvr==2.12.1401",
   "PyOpenGL==3.1.10",
   "PyOpenGL-accelerate==3.1.10",
-  # PyQt handled in prereqs/PyQt"
-  # sip handled in prereqs/PyQt
-  #PySide6==6.10.1
-  #shiboken6==6.10.1
+  "PySide6==6.11.2",
+  "shiboken6==6.11.2",
   "qtconsole==5.7.2",
   "qtshim==1.2.2",
   "superqt==0.8.1",
