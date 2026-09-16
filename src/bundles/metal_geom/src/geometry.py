@@ -41,5 +41,5 @@ class Geometry:
 			else:
 				targetD = sum(dists) / len(dists)
 			from math import sin, radians
-			aso_cache[key] = min_sep < targetD * 2.0 * sin(radians(self.min_Angle/2.0))
+			aso_cache[key] = min_sep < targetD * 2.0 * sin(radians(self.min_angle/2.0))
 		return aso_cache[key]

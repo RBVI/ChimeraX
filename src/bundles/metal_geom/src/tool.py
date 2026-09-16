@@ -139,7 +139,8 @@ class MetalGeomTool(ToolInstance):
 
         layout.addStretch(1)
 
-        self._populate_table()
+        # Explicit call to populate_table apparently unnecessary due to metal menu dealyed callback
+        #self._populate_table()
         if session_data:
             ct.process_session_info(session_data["coord_table_data"])
         #TODO: ct.selection_changed.connect(...)
@@ -252,13 +253,12 @@ class MetalGeomTool(ToolInstance):
         self.include_ligand_button.setEnabled(True)
         self.exclude_ligand_button.setEnabled(True)
         #TODO: actually get user_included/excluded
-        from chimerax.atomic import Atoms
-        user_included, user_excluded = [Atoms(lig_data) for lig_data in self._user_ligand_data.get(metal,
-            (set(), set()))]
+        user_included, user_excluded = self._user_ligand_data.get(metal, (set(), set()))
         from chimerax.geometry import find_close_points, distance_squared, distance, angle
         atoms = metal.structure.atoms
+        from chimerax.atomic import Atoms
         ignore, close = find_close_points(Atoms([metal]).coords, atoms.coords, self.coord_limit)
-        candidates = list(atoms[close] + user_included)
+        candidates = list(set(atoms[close]) | user_included)
         mcrd = metal.coord
         candidates.sort(key=lambda a, mcrd=mcrd: distance_squared(a.coord, mcrd))
         exclude = set(user_excluded)
@@ -309,8 +309,8 @@ class MetalGeomTool(ToolInstance):
         self.coordination_table.resizeColumnsToContents()
 
         #TODO: fix up tables
-        #TODO: focus view based on geom data
-        self._focus([metal]) # kludge so that the menu does something while implementation fleshed out
+        # focus view based on geom data
+        self._focus([metal] + data)
 
     def _transparency_cb(self, transparency):
         metal = self.metals_menu.value
