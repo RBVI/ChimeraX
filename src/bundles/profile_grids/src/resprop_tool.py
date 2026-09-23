@@ -1,0 +1,159 @@
+# vim: set expandtab ts=4 sw=4:
+
+# === UCSF ChimeraX Copyright ===
+# Copyright 2022 Regents of the University of California. All rights reserved.
+# The ChimeraX application is provided pursuant to the ChimeraX license
+# agreement, which covers academic and commercial uses. For more details, see
+# <https://www.rbvi.ucsf.edu/chimerax/docs/licensing.html>
+#
+# This particular file is part of the ChimeraX library. You can also
+# redistribute and/or modify it under the terms of the GNU Lesser General
+# Public License version 2.1 as published by the Free Software Foundation.
+# For more details, see
+# <https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html>
+#
+# THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+# EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+# OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. ADDITIONAL LIABILITY
+# LIMITATIONS ARE DESCRIBED IN THE GNU LESSER GENERAL PUBLIC LICENSE
+# VERSION 2.1
+#
+# This notice must be embedded in or attached to all copies, including partial
+# copies, of the software or any revisions or derivations thereof.
+# === UCSF ChimeraX Copyright ===
+
+from copy import deepcopy
+
+class ResPropTool:
+
+    def __init__(self, grid, tool_window):
+        self.grid = grid
+        self.tool_window = tool_window
+        #tool_window.help = "help:user/tools/sequenceviewer.html#association"
+
+        # Not using global profile grid preferences since I want the properties
+        # to be separately save/reset/restore-able
+
+        if not hasattr(self.__class__, "settings"):
+            self.__class__.settings = _ResPropSettings(grid.pg.session, "Profile Grid residue properties")
+
+        from Qt.QtWidgets import QHBoxLayout, QVBoxLayout, QLabel, QWidget, QPushButton, QMenu, QSpinBox
+        from Qt.QtWidgets import QGridLayout, QRadioButton, QButtonGroup
+        from Qt.QtCore import Qt
+        layout = QVBoxLayout()
+        layout.setSpacing(2)
+
+        choose_cat_layout = QHBoxLayout()
+        choose_cat_layout.addStretch(1)
+        choose_cat_layout.addWidget(QLabel("Category:"))
+        self.category_info = deepcopy(self.settings.categories)
+        self.cat_button = QPushButton(self.category_names[0])
+        menu = QMenu(self.cat_button)
+        menu.aboutToShow.connect(lambda *, menu=menu, items=self.category_names:
+            (menu.clear(), [menu.addAction(item) for item in items]))
+        menu.triggered.connect(lambda action, *args, f=self._set_category: f(action.text()))
+        self.cat_button.setMenu(menu)
+        choose_cat_layout.addWidget(self.cat_button)
+        choose_cat_layout.addStretch(1)
+        layout.addLayout(choose_cat_layout)
+
+        col_layout = QHBoxLayout()
+        layout.addLayout(col_layout)
+
+        section_layout = QVBoxLayout()
+        col_layout.addLayout(section_layout)
+        misc_layout = QVBoxLayout()
+        col_layout.addLayout(misc_layout)
+
+        num_sections_layout = QHBoxLayout()
+        num_sections_layout.addStretch(1)
+        num_sections_layout.addWidget(QLabel("Number of sections:"))
+        self.num_sections_box = ns_box = QSpinBox()
+        ns_box.setRange(2, 5)
+        ns_box.valueChanged.connect(self._num_sections_changed)
+        num_sections_layout.addWidget(ns_box)
+        num_sections_layout.addStretch(1)
+        section_layout.addLayout(num_sections_layout)
+
+        category_layout = QHBoxLayout()
+        category_layout.addStretch(1)
+        residue_layout = QGridLayout()
+        residue_layout.addWidget(QLabel("Residue"), 0, 0, 2, 2, alignment=Qt.AlignCenter)
+        residue_layout.addWidget(QLabel("Section"), 0, 2, 1, 5, alignment=Qt.AlignCenter)
+        self.section_labels = []
+        for i in range(5):
+            section_label = QLabel(str(i+1))
+            self.section_labels.append(section_label)
+            residue_layout.addWidget(section_label, 1, 2+i, alignment=Qt.AlignCenter)
+        from chimerax.atomic import Sequence
+        for i, rl in enumerate(res_letters):
+            residue_layout.addWidget(QLabel(rl), 2+i, 0, alignment=Qt.AlignCenter)
+            residue_layout.addWidget(QLabel('(' + Sequence.protein1to3[rl] + ')'), 2+i, 1,
+                alignment=Qt.AlignCenter)
+        self.section_buttons = []
+        button_groups = { row: QButtonGroup(tool_window.ui_area) for row in range(len(res_letters)) }
+        for col in range(5):
+            section = []
+            self.section_buttons.append(section)
+            for row in range(len(res_letters)):
+                but = QRadioButton()
+                button_groups[row].addButton(but)
+                section.append(but)
+                residue_layout.addWidget(but, 2+row, 2+col)
+
+        category_layout.addLayout(residue_layout)
+        category_layout.addStretch(1)
+        section_layout.addLayout(category_layout)
+
+        self._category_initialized = False
+        self._set_category(self.cat_button.text())
+
+        tool_window.ui_area.setLayout(layout)
+
+    @property
+    def category_names(self):
+        return sorted(list(self.category_info.keys()), key=lambda name: name.lower())
+
+    def _num_sections_changed(self, new_sections):
+        self._category_initialized = True
+        for i, label in enumerate(self.section_labels):
+            hidden = i+1 > new_sections
+            label.setHidden(hidden)
+            for button in self.section_buttons[i]:
+                button.setHidden(hidden)
+
+    def _set_category(self, category):
+        self.cat_button.setText(category)
+        cat_info = self.category_info[category]
+        self.num_sections_box.setValue(len(cat_info))
+        if not self._category_initialized:
+            # the category had the same number of sections as the initial spin box, so no signal fired...
+            self._num_sections_changed(len(cat_info))
+        for section, section_info in enumerate(cat_info):
+            color, members = section_info
+            for let, but in zip(res_letters, self.section_buttons[section]):
+                but.setChecked(let in members)
+
+res_letters = 'ACDEFGHIKLMNPQRSTVWY'
+res_letter_set = set(res_letters)
+
+default_settings = {
+    'categories': { name: [('forest green', set(members)),
+            (None, set([rl for rl in res_letters if rl not in members]))]
+        for name, members in [
+            ("Hydrophobic", ['A', 'C', 'G', 'H', 'I', 'L', 'M', 'F', 'T', 'W', 'Y', 'V']),
+            ("Positive", ['R', 'H', 'K']),
+            ("Negative", ['D', 'E']),
+            ("Polar", ['R', 'N', 'D', 'E', 'Q', 'H', 'K', 'S', 'T', 'W', 'Y']),
+            ("Charged", ['R', 'D', 'E', 'H', 'K']),
+            ("Small", ['A', 'N', 'D', 'C', 'G', 'P', 'S', 'T', 'V']),
+            ("Tiny", ['A', 'G', 'S']),
+            ("Aromatic", ['H', 'F', 'W', 'Y']),
+            ("Aliphatic", ['I', 'L', 'V'])
+        ]
+    }
+}
+
+from  chimerax.core.settings import Settings
+class _ResPropSettings(Settings):
+    EXPLICIT_SAVE = deepcopy(default_settings)
