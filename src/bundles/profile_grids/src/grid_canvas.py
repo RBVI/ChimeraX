@@ -218,6 +218,9 @@ class GridCanvas:
                 label.moveBy(start_label_rect.width() - end_label_rect.width(), 0)
                 self._update_scene_rects()
 
+    def categorize_residues(category_info=None):
+        print("Categorize residues based on info:", repr(category_info))
+
     def choose_from_seq(self, seq):
         import string
         row_cols = []
