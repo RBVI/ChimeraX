@@ -30,6 +30,19 @@ registry = RegisteredCommandInfo()
 # temporarily puts a copy of the Profile Grid instance into
 # the global namespace as '_pg'
 
+def categorize_off(session):
+    _pg.grid_canvas.categorize_residues()
+
+def categorize_preset(session, name):
+    from chimerax.core.errors import UserError
+    from .resprop_tool import ResPropTool
+    try:
+        cat_info = ResPropTool.settings[name]
+    except KeyError:
+        raise UserError("No known category named '%s'" % name)
+
+    _pg.grid_canvas.categorize_residues(cat_info)
+
 def label_cmd(session, residues=None, *, height=1.5, bg_color=(180,180,180,255), offset=(0,0,3),
         on_top=False, palette=None, range_=None):
     from chimerax.core.errors import UserError
@@ -170,8 +183,27 @@ def _label_rgba(res, cell_data, bg_color):
 
 from chimerax.core.commands import CmdDesc, register
 from chimerax.core.commands import Or, EmptyArg, FloatArg, Color8Arg, Float3Arg, BoolArg, ColormapArg
-from chimerax.core.commands import ColormapRangeArg
+from chimerax.core.commands import ColormapRangeArg, RestOfLine
 from chimerax.atomic import ResiduesArg
+
+'''
+register("categorize define",
+'''
+
+register("categorize off",
+    CmdDesc(
+        synopsis='order residues normally'),
+    categorize_off, registry=registry)
+
+register("categorize preset",
+    CmdDesc(
+        required=[('name', RestOfLine)],
+        synopsis='order residues by a category preset'),
+    categorize_preset, registry=registry)
+
+'''
+register("categorize values",
+'''
 
 register("label",
     CmdDesc(

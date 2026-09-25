@@ -38,7 +38,7 @@ class ResPropTool:
             self.__class__.settings = _ResPropSettings(grid.pg.session, "Profile Grid residue properties")
 
         from Qt.QtWidgets import QHBoxLayout, QVBoxLayout, QLabel, QWidget, QPushButton, QMenu, QSpinBox
-        from Qt.QtWidgets import QGridLayout, QRadioButton, QButtonGroup
+        from Qt.QtWidgets import QGridLayout, QRadioButton, QButtonGroup, QCheckBox
         from Qt.QtCore import Qt
         layout = QVBoxLayout()
         layout.setSpacing(2)
@@ -85,10 +85,25 @@ class ResPropTool:
             section_label = QLabel(str(i+1))
             self.section_labels.append(section_label)
             residue_layout.addWidget(section_label, 1, 2+i, alignment=Qt.AlignCenter)
+        residue_layout.addWidget(QLabel("Color label?"), 2, 0, 1, 2, alignment=Qt.AlignRight)
+        residue_layout.addWidget(QLabel("Color:"), 3, 0, 1, 2, alignment=Qt.AlignRight)
+        from chimerax.ui.widgets import ColorButton
+        self.color_checkboxes = cboxes = []
+        self.color_buttons = cbuttons = []
+        for i in range(5):
+            cbox = QCheckBox()
+            cbox.toggled.connect(lambda *args, i=i: self._color_toggled(i))
+            cboxes.append(cbox)
+            residue_layout.addWidget(cbox, 2, 2+i, alignment=Qt.AlignCenter)
+            cbutton = ColorButton(max_size=(16,16))
+            cbutton.color = "red"
+            cbuttons.append(cbutton)
+            residue_layout.addWidget(cbutton, 3, 2+i, alignment=Qt.AlignCenter)
+        res_start = residue_layout.rowCount()
         from chimerax.atomic import Sequence
         for i, rl in enumerate(res_letters):
-            residue_layout.addWidget(QLabel(rl), 2+i, 0, alignment=Qt.AlignCenter)
-            residue_layout.addWidget(QLabel('(' + Sequence.protein1to3[rl] + ')'), 2+i, 1,
+            residue_layout.addWidget(QLabel(rl), res_start+i, 0, alignment=Qt.AlignCenter)
+            residue_layout.addWidget(QLabel('(' + Sequence.protein1to3[rl] + ')'), res_start+i, 1,
                 alignment=Qt.AlignCenter)
         self.section_buttons = []
         button_groups = { row: QButtonGroup(tool_window.ui_area) for row in range(len(res_letters)) }
@@ -99,20 +114,48 @@ class ResPropTool:
                 but = QRadioButton()
                 button_groups[row].addButton(but)
                 section.append(but)
-                residue_layout.addWidget(but, 2+row, 2+col)
+                residue_layout.addWidget(but, res_start+row, 2+col)
 
         category_layout.addLayout(residue_layout)
         category_layout.addStretch(1)
         section_layout.addLayout(category_layout)
+
+        from Qt.QtWidgets import QDialogButtonBox as qbbox
+        self.bbox = bbox = qbbox(qbbox.Ok | qbbox.Apply | qbbox.Close | qbbox.Help | qbbox.RestoreDefaults)
+        bbox.accepted.connect(self.categorize)
+        bbox.rejected.connect(lambda tw=self.tool_window: setattr(tw, 'shown', False))
+        # Since ApplyRole is not AcceptRole, simply connecting to the Apply button won't dismiss the dialog
+        bbox.button(qbbox.Apply).clicked.connect(lambda *args, f=self.categorize: f(apply=True))
+        but = bbox.button(qbbox.RestoreDefaults)
+        but.setText("No Categorization")
+        but.clicked.connect(self.no_categorization)
+        if getattr(tool_window, 'help', None) is None:
+            bbox.button(qbbox.Help).setEnabled(False)
+        else:
+            from chimerax.core.commands import run
+            bbox.helpRequested.connect(lambda *, run=run, ses=grid.pg.session, tw=tool_window:
+                run(ses, "help " + tw.help))
+        layout.addWidget(bbox)
 
         self._category_initialized = False
         self._set_category(self.cat_button.text())
 
         tool_window.ui_area.setLayout(layout)
 
+    def categorize(self, *args, apply=False):
+        if not apply:
+            self.tool_window.shown = False
+            self.grid.pg.session.ui.processEvents()
+
     @property
     def category_names(self):
         return sorted(list(self.category_info.keys()), key=lambda name: name.lower())
+
+    def no_categorization(self):
+        pass
+
+    def _color_toggled(self, section):
+        self.color_buttons[section].setHidden(not self.color_checkboxes[section].isChecked())
 
     def _num_sections_changed(self, new_sections):
         self._category_initialized = True
@@ -121,6 +164,8 @@ class ResPropTool:
             label.setHidden(hidden)
             for button in self.section_buttons[i]:
                 button.setHidden(hidden)
+            self.color_checkboxes[i].setHidden(hidden)
+            self.color_buttons[i].setHidden(hidden)
 
     def _set_category(self, category):
         self.cat_button.setText(category)
@@ -131,6 +176,12 @@ class ResPropTool:
             self._num_sections_changed(len(cat_info))
         for section, section_info in enumerate(cat_info):
             color, members = section_info
+            if color is None:
+                self.color_checkboxes[section].setChecked(False)
+                self.color_buttons[section].setHidden(True)
+            else:
+                self.color_checkboxes[section].setChecked(True)
+                self.color_buttons[section].color = color
             for let, but in zip(res_letters, self.section_buttons[section]):
                 but.setChecked(let in members)
 
