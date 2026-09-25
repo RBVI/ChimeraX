@@ -16,7 +16,7 @@ from Qt.QtGui import QAction
 from Qt.QtCore import QAbstractTableModel, Qt, QModelIndex, Signal, QSortFilterProxyModel, QSize, QTimer
 # Qt has no QVariant; None can be used in place of an invalid QVariant
 # from Qt.QtCore import QVariant
-from Qt.QtGui import QFontDatabase, QBrush, QColor
+from Qt.QtGui import QFontDatabase, QBrush, QColor, QFont
 from Qt import qt_enum_as_int, qt_enum_from_int
 
 class QCxTableModel(QAbstractTableModel):
@@ -599,9 +599,9 @@ class ItemTable(QTableView):
         if new == self._highlighted:
             return
         self._highlighted = new
-        top_left = self._table_model.index(0, len(self._columns)-1)
+        top_left = self._table_model.index(0, 0)
         bottom_right = self._table_model.index(len(self._data)-1, len(self.columns)-1)
-        self._table_model.dataChanged(top_left, bottom_right, [Qt.FontRole]).emit()
+        self._table_model.dataChanged.emit(top_left, bottom_right, [Qt.FontRole])
 
     def launch(self, *, select_mode=QAbstractItemView.SelectionMode.ExtendedSelection, session_info=None,
             suppress_resize=False):

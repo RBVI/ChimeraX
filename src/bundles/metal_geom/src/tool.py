@@ -13,6 +13,8 @@
 
 from chimerax.core.tools import ToolInstance
 from chimerax.core.errors import UserError
+from chimerax.atomic import concise_atom_spec
+from chimerax.core.commands import run
 
 class MetalGeomTool(ToolInstance):
 
@@ -81,6 +83,7 @@ class MetalGeomTool(ToolInstance):
             format="%.3f  ", justification="decimal", header_justification="center")
         ct.add_column("Best Geometry", lambda a, s=self: s._best_geom[a] or "N/A")
         ct.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
+        ct.selection_changed.connect(self._table_cb)
         tables_layout.addWidget(ct)
         tables_layout.setStretchFactor(ct, 10)
 
@@ -190,6 +193,15 @@ class MetalGeomTool(ToolInstance):
         exclude.update(sel_atoms)
         self._populate_table()
 
+    @property
+    def sel_coordination_atoms(self):
+        ct = self.coordination_table
+        sel = ct.selected
+        if not sel:
+            return []
+        sorted_data = ct.sorted_data
+        return sorted_data[:sorted_data.index(sel[0])+1]
+
     def _atom_cb(self, trig_name, changes):
         if changes.num_deleted_atoms() == 0:
             return
@@ -210,8 +222,6 @@ class MetalGeomTool(ToolInstance):
                 self.coordination_table.data = new_data
     def _focus(self, focus_atoms):
         if focus_atoms:
-            from chimerax.core.commands import run
-            from chimerax.atomic import concise_atom_spec
             run(self.session, "view " + concise_atom_spec(self.session, focus_atoms))
 
     def _next_metal(self):
@@ -311,6 +321,17 @@ class MetalGeomTool(ToolInstance):
         #TODO: fix up tables
         # focus view based on geom data
         self._focus([metal] + data)
+
+    def _table_cb(self, *args):
+        coord_atoms = self.sel_coordination_atoms
+        self.coordination_table.highlight(coord_atoms)
+
+        if coord_atoms:
+            run(self.session, "select " + concise_atom_spec(self.session, coord_atoms))
+        else:
+            run(self.session, "~sel")
+
+        #TODO: interact with geometry table
 
     def _transparency_cb(self, transparency):
         metal = self.metals_menu.value
