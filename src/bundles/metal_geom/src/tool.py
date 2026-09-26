@@ -16,6 +16,16 @@ from chimerax.core.errors import UserError
 from chimerax.atomic import concise_atom_spec
 from chimerax.core.commands import run
 
+from chimerax.core.settings import Settings
+class MetalGeomSettings(Settings):
+    LIG_POS = "ligand_position_param"
+    LIG_SEP = "ligand_separation_param"
+
+    AUTO_SAVE = {
+        LIG_POS: "mid",
+        LIG_SEP: 2.8,
+    }
+
 class MetalGeomTool(ToolInstance):
 
     #help = "help:user/tools/thermalellipsoids.html"
@@ -27,12 +37,15 @@ class MetalGeomTool(ToolInstance):
         from chimerax.atomic import get_triggers
         self.handlers = [get_triggers().add_handler('changes', self._atom_cb)]
 
+        if not hasattr(self.__class__, 'settings'):
+            self.__class__.settings = MetalGeomSettings(session, "metal geometry")
+
         self.status = session.logger.status
         from chimerax.ui import MainToolWindow
         self.tool_window = tw = MainToolWindow(self, statusbar=True)
         parent = tw.ui_area
         from Qt.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractItemView
-        from Qt.QtWidgets import QGroupBox
+        from Qt.QtWidgets import QGroupBox, QGridLayout, QCheckBox, QWidget, QMenu
         from Qt.QtCore import Qt
 
         layout = QHBoxLayout()
@@ -87,6 +100,76 @@ class MetalGeomTool(ToolInstance):
         tables_layout.addWidget(ct)
         tables_layout.setStretchFactor(ct, 10)
 
+        screen_layout = QHBoxLayout()
+        tables_layout.addLayout(screen_layout)
+        screen_layout.addStretch(1)
+        down_arrow1 = QLabel("\N{DOWNWARDS WHITE ARROW}")
+        from chimerax.ui import shrink_font
+        shrink_font(down_arrow1, 4.0)
+        arrow1_layout = QVBoxLayout()
+        screen_layout.addLayout(arrow1_layout)
+        arrow1_layout.addStretch(1)
+        arrow1_layout.addWidget(down_arrow1)
+        arrow1_layout.addStretch(1)
+        ct_box = QGroupBox("Coordination/Geometry Tables")
+        screen_layout.addWidget(ct_box)
+        ctb_layout = QGridLayout()
+        ctb_layout.setContentsMargins(0,0,0,0)
+        ct_box.setLayout(ctb_layout)
+        self.screen_unfilled_box = su_box = QCheckBox("Screen unfilled geometries")
+        su_box.setChecked(session_data["settings"]["screen unfilled"] if session_data else False)
+        #TODO su_box callback
+        ctb_layout.addWidget(su_box, 0, 0, alignment=Qt.AlignLeft)
+        self.screen_overcrowded_box = so_box = QCheckBox('Screen "overcrowded" geometries')
+        so_box.setChecked(session_data["settings"]["screen overcrowded"] if session_data else True)
+        #TODO so_box callback
+        ctb_layout.addWidget(so_box, 1, 0, alignment=Qt.AlignLeft)
+        self._sop_but_texts = [ "Show parameters", "Hide parameters" ]
+        self.sop_button = sop_but = QPushButton(self._sop_but_texts[0])
+        sop_but.clicked.connect(self._toggle_param_display)
+        ctb_layout.addWidget(sop_but, 1, 1, alignment=Qt.AlignLeft)
+        ctb_layout.setColumnStretch(1, 1)
+        self.param_area = pa = QWidget()
+        ctb_layout.addWidget(pa, 2, 0, 1, 2, alignment=Qt.AlignCenter)
+        param_layout = QVBoxLayout()
+        param_layout.setSpacing(0)
+        param_layout.setContentsMargins(0,0,0,0)
+        pa.setLayout(param_layout)
+        param_layout.addWidget(QLabel("A geometry is considered overcrowded if hypothethical metal-\n"
+            "ligating atoms placed at the ideal angles for that geometry, at"), alignment=Qt.AlignLeft)
+        dist_param_layout = QHBoxLayout()
+        param_layout.addLayout(dist_param_layout)
+        dist_param_layout.addWidget(QLabel("a distance equal to the"), alignment=Qt.AlignLeft)
+        self.lig_pos_button = lp_but = QPushButton()
+        dist_param_layout.addWidget(lp_but)
+        self._lig_pos_label_to_val = {
+            "minimum": "min",
+            "average": "mid",
+            "maximum": "max"
+        }
+        self._lig_pos_val_to_label = {}
+        for k, v in self._lig_pos_label_to_val.items():
+            self._lig_pos_val_to_label[v] = k
+        menu_items = list(self._lig_pos_label_to_val.keys())
+        menu_items.sort()
+        lig_pos_menu = QMenu(lp_but)
+        for item in menu_items:
+            lig_pos_menu.addAction(item)
+        lp_but.setMenu(lig_pos_menu)
+        lp_but.setText(self._lig_pos_val_to_label[session_data["settings"]["ligand position"]
+            if session_data else getattr(self.settings, self.settings.LIG_POS)])
+        lig_pos_menu.triggered.connect(self._param_change_cb)
+        dist_param_layout.addStretch(1)
+        pa.setHidden(True)
+        down_arrow2 = QLabel("\N{DOWNWARDS WHITE ARROW}")
+        shrink_font(down_arrow2, 4.0)
+        arrow2_layout = QVBoxLayout()
+        screen_layout.addLayout(arrow2_layout)
+        arrow2_layout.addStretch(1)
+        arrow2_layout.addWidget(down_arrow2)
+        arrow2_layout.addStretch(1)
+        screen_layout.addStretch(1)
+
         tables_layout.addStretch(1)
 
         self._gde_cache = {}
@@ -119,6 +202,7 @@ class MetalGeomTool(ToolInstance):
                 self._user_ligand_data[metal] = (set(included), set(excluded))
         gb_layout = QVBoxLayout()
         gb_layout.setSpacing(2)
+        gb_layout.setContentsMargins(0,0,0,0)
         gbox.setLayout(gb_layout)
         add_layout = QHBoxLayout()
         add_layout.setSpacing(0)
@@ -229,6 +313,10 @@ class MetalGeomTool(ToolInstance):
         metals = self.metals_menu.all_values
         self.metals_menu.value = metals[metals.index(metal)+1]
 
+    def _param_change_cb(self, *args):
+        #TODO
+        pass
+
     def _populate_table(self):
         metal = self.metals_menu.value
 
@@ -332,6 +420,11 @@ class MetalGeomTool(ToolInstance):
             run(self.session, "~sel")
 
         #TODO: interact with geometry table
+
+    def _toggle_param_display(self):
+        want_hidden = self._sop_but_texts.index(self.sop_button.text()) == 1
+        self.sop_button.setText(self._sop_but_texts[1-want_hidden])
+        self.param_area.setHidden(want_hidden)
 
     def _transparency_cb(self, transparency):
         metal = self.metals_menu.value
