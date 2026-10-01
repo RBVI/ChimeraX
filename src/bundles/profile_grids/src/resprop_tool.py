@@ -146,13 +146,19 @@ class ResPropTool:
         if not apply:
             self.tool_window.shown = False
             self.grid.pg.session.ui.processEvents()
+        from chimerax.core.commands import StringArg, run
+        cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize preset"]
+        cmd.append(StringArg.unparse(self.cat_button.text()))
+        run(self.grid.pg.session, ' '.join(cmd))
 
     @property
     def category_names(self):
         return sorted(list(self.category_info.keys()), key=lambda name: name.lower())
 
     def no_categorization(self):
-        pass
+        from chimerax.core.commands import StringArg, run
+        cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize off"]
+        run(self.grid.pg.session, ' '.join(cmd))
 
     def _color_toggled(self, section):
         self.color_buttons[section].setHidden(not self.color_checkboxes[section].isChecked())
