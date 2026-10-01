@@ -37,7 +37,7 @@ def categorize_preset(session, name):
     from chimerax.core.errors import UserError
     from .resprop_tool import ResPropTool
     try:
-        cat_info = ResPropTool.settings[name]
+        cat_info = ResPropTool.settings.categories[name]
     except KeyError:
         raise UserError("No known category named '%s'" % name)
 
