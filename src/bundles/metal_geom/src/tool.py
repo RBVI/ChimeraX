@@ -45,7 +45,7 @@ class MetalGeomTool(ToolInstance):
         self.tool_window = tw = MainToolWindow(self, statusbar=True)
         parent = tw.ui_area
         from Qt.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractItemView
-        from Qt.QtWidgets import QGroupBox, QGridLayout, QCheckBox, QWidget, QMenu
+        from Qt.QtWidgets import QGroupBox, QGridLayout, QCheckBox, QWidget, QMenu, QDoubleSpinBox
         from Qt.QtCore import Qt
 
         layout = QHBoxLayout()
@@ -92,9 +92,9 @@ class MetalGeomTool(ToolInstance):
             header_justification="center")
         # since an atom may coordinate (or at least be close to) multiple metals,
         # _avg_error and _best_geom are computed in _populate_table()
-        ct.add_column("Distance RMSD", lambda a, s=self: s._avg_error[a],
+        self.rmsd_col = ct.add_column("Distance RMSD", lambda a, s=self: s._avg_error[a],
             format="%.3f  ", justification="decimal", header_justification="center")
-        ct.add_column("Best Geometry", lambda a, s=self: s._best_geom[a] or "N/A")
+        self.geom_col = ct.add_column("Best Geometry", lambda a, s=self: s._best_geom[a] or "N/A")
         ct.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
         ct.selection_changed.connect(self._table_cb)
         tables_layout.addWidget(ct)
@@ -118,11 +118,11 @@ class MetalGeomTool(ToolInstance):
         ct_box.setLayout(ctb_layout)
         self.screen_unfilled_box = su_box = QCheckBox("Screen unfilled geometries")
         su_box.setChecked(session_data["settings"]["screen unfilled"] if session_data else False)
-        #TODO su_box callback
+        su_box.toggled.connect(self._update_coordination_table)
         ctb_layout.addWidget(su_box, 0, 0, alignment=Qt.AlignLeft)
         self.screen_overcrowded_box = so_box = QCheckBox('Screen "overcrowded" geometries')
         so_box.setChecked(session_data["settings"]["screen overcrowded"] if session_data else True)
-        #TODO so_box callback
+        so_box.toggled.connect(self._update_coordination_table)
         ctb_layout.addWidget(so_box, 1, 0, alignment=Qt.AlignLeft)
         self._sop_but_texts = [ "Show parameters", "Hide parameters" ]
         self.sop_button = sop_but = QPushButton(self._sop_but_texts[0])
@@ -139,7 +139,7 @@ class MetalGeomTool(ToolInstance):
             "ligating atoms placed at the ideal angles for that geometry, at"), alignment=Qt.AlignLeft)
         dist_param_layout = QHBoxLayout()
         param_layout.addLayout(dist_param_layout)
-        dist_param_layout.addWidget(QLabel("a distance equal to the"), alignment=Qt.AlignLeft)
+        dist_param_layout.addWidget(QLabel("a distance equal to the "), alignment=Qt.AlignLeft)
         self.lig_pos_button = lp_but = QPushButton()
         dist_param_layout.addWidget(lp_but)
         self._lig_pos_label_to_val = {
@@ -158,8 +158,24 @@ class MetalGeomTool(ToolInstance):
         lp_but.setMenu(lig_pos_menu)
         lp_but.setText(self._lig_pos_val_to_label[session_data["settings"]["ligand position"]
             if session_data else getattr(self.settings, self.settings.LIG_POS)])
+        lig_pos_menu.triggered.connect(lambda act, *args, but=lp_but: but.setText(act.text()))
         lig_pos_menu.triggered.connect(self._param_change_cb)
+        dist_param_layout.addWidget(QLabel(" of the actual chosen"))
         dist_param_layout.addStretch(1)
+        sep_param_layout = QHBoxLayout()
+        param_layout.addLayout(sep_param_layout)
+        sep_param_layout.addWidget(QLabel("ligating atoms, would be less than "), alignment=Qt.AlignLeft)
+        self.lig_sep_box = ls_box = QDoubleSpinBox()
+        ls_box.setDecimals(2)
+        ls_box.setRange(0.0, 99.99)
+        ls_box.setSingleStep(0.1)
+        ls_box.setSuffix("\N{ANGSTROM SIGN}")
+        ls_box.setValue(session_data["settings"]["ligand separation"]
+            if session_data else getattr(self.settings, self.settings.LIG_SEP))
+        ls_box.valueChanged.connect(self._param_change_cb)
+        sep_param_layout.addWidget(ls_box)
+        sep_param_layout.addWidget(QLabel(" apart."), alignment=Qt.AlignLeft)
+        sep_param_layout.addStretch(1)
         pa.setHidden(True)
         down_arrow2 = QLabel("\N{DOWNWARDS WHITE ARROW}")
         shrink_font(down_arrow2, 4.0)
@@ -230,7 +246,6 @@ class MetalGeomTool(ToolInstance):
         #self._populate_table()
         if session_data:
             ct.process_session_info(session_data["coord_table_data"])
-        #TODO: ct.selection_changed.connect(...)
 
         tw.manage(placement=None)
         self.status = tw.status
@@ -314,10 +329,16 @@ class MetalGeomTool(ToolInstance):
         self.metals_menu.value = metals[metals.index(metal)+1]
 
     def _param_change_cb(self, *args):
-        #TODO
-        pass
+        if self.screen_overcrowded_box.isChecked():
+            lig_pos, lig_sep = self._screening_vals_from_widgets()
+            setattr(self.settings, self.settings.LIG_POS, lig_pos)
+            setattr(self.settings, self.settings.LIG_SEP, lig_sep)
+            self._populate_table()
+            self.coordination_table.update_column(self.rmsd_col)
+            self.coordination_table.update_column(self.geom_col)
+            self.coordination_table.resizeColumnsToContents()
 
-    def _populate_table(self):
+    def _populate_table(self, *args):
         metal = self.metals_menu.value
 
         self.status("")
@@ -350,7 +371,6 @@ class MetalGeomTool(ToolInstance):
         self.status("Computing RMSDs")
         self.include_ligand_button.setEnabled(True)
         self.exclude_ligand_button.setEnabled(True)
-        #TODO: actually get user_included/excluded
         user_included, user_excluded = self._user_ligand_data.get(metal, (set(), set()))
         from chimerax.geometry import find_close_points, distance_squared, distance, angle
         atoms = metal.structure.atoms
@@ -360,6 +380,10 @@ class MetalGeomTool(ToolInstance):
         mcrd = metal.coord
         candidates.sort(key=lambda a, mcrd=mcrd: distance_squared(a.coord, mcrd))
         exclude = set(user_excluded)
+        if self.screen_overcrowded_box.isChecked():
+            criteria = self._screening_vals_from_widgets()
+        else:
+            criteria = None
         angle_cutoffs = [0.0, 72.98, 120.0, 80.0, 72.98]
         from chimerax.atomic.idatm import type_info
         for  candidate in candidates:
@@ -394,21 +418,24 @@ class MetalGeomTool(ToolInstance):
             data.append(candidate)
             exclude.update([nb for nb in candidate.neighbors if nb not in user_included])
 
-        #TODO: get overcrowding criteria
-        #TODO: get unfilled value
         self._best_geom = {}
         self._avg_error = {}
         for i, candidate in enumerate(data):
-            #TODO: actually supply overcrowding/filled params to best_dist_geom()
             self._best_geom[candidate], self._avg_error[candidate] = best_dist_geom(metal, data[:i+1],
-                self._gde_cache)
+                self._gde_cache, overcrowding_criteria=criteria,
+                screen_unfilled=self.screen_unfilled_box.isChecked())
         self.status("")
-        self.coordination_table.data = data
-        self.coordination_table.resizeColumnsToContents()
+        if data != self.coordination_table.data:
+            self.coordination_table.data = data
+            self.coordination_table.resizeColumnsToContents()
 
-        #TODO: fix up tables
-        # focus view based on geom data
-        self._focus([metal] + data)
+            #TODO: fix up tables
+
+            # focus view based on geom data
+            self._focus([metal] + data)
+
+    def _screening_vals_from_widgets(self):
+        return self._lig_pos_label_to_val[self.lig_pos_button.text()], self.lig_sep_box.value()
 
     def _table_cb(self, *args):
         coord_atoms = self.sel_coordination_atoms
@@ -439,6 +466,12 @@ class MetalGeomTool(ToolInstance):
             metal.color = color
         else:
             self._color_cache = (None, None)
+
+    def _update_coordination_table(self):
+        self._populate_table()
+        self.coordination_table.update_column(self.rmsd_col)
+        self.coordination_table.update_column(self.geom_col)
+        self.coordination_table.resizeColumnsToContents()
 
 def geom_dist_eval(geom, metal, ligands, gde_cache):
     """method:
@@ -569,7 +602,7 @@ def best_dist_geom(metal, ligands, gde_cache, overcrowding_criteria=None, screen
             continue
         if overcrowding_criteria:
             lig_loc, min_sep = overcrowding_criteria
-            dists = enumerate_ists(mc, lcs)
+            dists = enumerate_dists(mc, lcs)
             if not geom.angle_sep_ok(lig_loc, min_sep, dists):
                 continue
         if screen_unfilled and len(ligands) < geom.coordination_number:
