@@ -240,6 +240,17 @@ class MetalGeomTool(ToolInstance):
 
         controls_layout.addStretch(1)
 
+        complex_layout = QHBoxLayout()
+        controls_layout.addLayout(complex_layout)
+        complex_layout.addStretch(1)
+        complex_but = QPushButton("Create/Update")
+        complex_but.clicked.connect(self._update_group)
+        complex_layout.addWidget(complex_but)
+        complex_layout.addWidget(QLabel(" metal-complex pseudobonds"))
+        complex_layout.addStretch(1)
+
+        controls_layout.addStretch(1)
+
         layout.addStretch(1)
 
         # Explicit call to populate_table apparently unnecessary due to metal menu dealyed callback
@@ -472,6 +483,22 @@ class MetalGeomTool(ToolInstance):
         self.coordination_table.update_column(self.rmsd_col)
         self.coordination_table.update_column(self.geom_col)
         self.coordination_table.resizeColumnsToContents()
+
+    def _update_group(self):
+        ligands = self.sel_coordination_atoms
+        if not ligands:
+            raise UserError("No coordination chosen")
+        s = ligands[0].structure
+        if s.num_coordsets > 1:
+            pass #TODO
+        else:
+            metal_group = s.pseudobond_group(s.PBG_METAL_COORDINATION, create_type="per coordset")
+            metal = self.metals_menu.value
+            for pb in metal_group.pseudobonds:
+                if metal in pb.atoms:
+                    metal_group.delete_pseudobond(pb)
+            for ligand in ligands:
+                metal_group.new_pseudobond(metal, ligand)
 
 def geom_dist_eval(geom, metal, ligands, gde_cache):
     """method:
