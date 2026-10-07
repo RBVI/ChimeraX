@@ -24,6 +24,7 @@ class MetalGeomSettings(Settings):
     AUTO_SAVE = {
         LIG_POS: "mid",
         LIG_SEP: 2.8,
+        "ligand_cutoff": None,
     }
 
 class MetalGeomTool(ToolInstance):
@@ -330,9 +331,135 @@ class MetalGeomTool(ToolInstance):
             new_data = [datum for datum in data if not datum.deleted]
             if data != new_data:
                 self.coordination_table.data = new_data
+
+    def _find_ligating_atoms(self, metal, dist_cutoff):
+        user_included, user_excluded = self._user_ligand_data.get(metal, (set(), set()))
+        from chimerax.geometry import find_close_points, distance_squared, distance, angle
+        atoms = metal.structure.atoms
+        from chimerax.atomic import Atoms
+        ignore, close = find_close_points(Atoms([metal]).coords, atoms.coords, dist_cutoff)
+        candidates = list(set(atoms[close]) | user_included)
+        mcrd = metal.coord
+        candidates.sort(key=lambda a, mcrd=mcrd: distance_squared(a.coord, mcrd))
+        exclude = set(user_excluded)
+        if self.screen_overcrowded_box.isChecked():
+            criteria = self._screening_vals_from_widgets()
+        else:
+            criteria = None
+        angle_cutoffs = [0.0, 72.98, 120.0, 80.0, 72.98]
+        from chimerax.atomic.idatm import type_info
+        data = []
+        for  candidate in candidates:
+            if candidate == metal:
+                continue
+            if candidate in exclude:
+                continue
+            if candidate not in user_included:
+                if candidate.element.valence < 5 or candidate.element.number == 1:
+                    continue
+                if distance(candidate.coord, mcrd) > self.coord_limit:
+                    break
+                if candidate not in metal.neighbors:
+                    try:
+                        cn_geom = type_info[candidate.idatm_type].geometry
+                    except KeyError:
+                        cn_geom = 0
+                    else:
+                        if len(candidate.neighbors) == cn_geom:
+                            # no lone pairs, no possibility of deprotonation
+                            continue
+                    angle_ok = True
+                    angle_cutoff = angle_cutoffs[cn_geom]
+                    for cnb in candidate.neighbors:
+                        if cnb == metal:
+                            continue
+                        if angle(cnb.coord, candidate.coord, metal.coord) < angle_cutoff:
+                            angle_ok = False
+                            break
+                    if not angle_ok:
+                        continue
+            data.append(candidate)
+            exclude.update([nb for nb in candidate.neighbors if nb not in user_included])
+        return data, criteria
+
     def _focus(self, focus_atoms):
         if focus_atoms:
             run(self.session, "view " + concise_atom_spec(self.session, focus_atoms))
+
+    def _get_coordset_method(self, metal):
+        from Qt.QtWidgets import QVBoxLayout, QDialog, QLabel, QDialogButtonBox as qbbox, QRadioButton
+        from Qt.QtWidgets import QHBoxLayout, QDoubleSpinBox
+        from Qt.QtCore import Qt
+        dialog = QDialog()
+        dialog.setWindowTitle(f"Coordinate Set Handling")
+        layout = QVBoxLayout()
+        dialog.setLayout(layout)
+        preamble = QLabel("%s is a trajectory."
+            "  Each frame of a trajectory is allowed to have a different set of metal-coordination bonds."
+            "  How do you want to handle setting the coordination bonds for this metal?" % metal.structure)
+        preamble.setWordWrap(True)
+        preamble.setAlignment(Qt.AlignLeft)
+        layout.addWidget(preamble)
+
+        one_but = QRadioButton("Set just in the current frame")
+        layout.addWidget(one_but, alignment=Qt.AlignLeft)
+        all_but = QRadioButton("Set with the current ligands in all frames")
+        layout.addWidget(all_but, alignment=Qt.AlignLeft)
+        var_but = QRadioButton("Set individually for all frames for ligands within ")
+        layout.addWidget(var_but, alignment=Qt.AlignLeft)
+        var_but.setChecked(True)
+        cutoff_frame = QHBoxLayout()
+        layout.addLayout(cutoff_frame)
+        cutoff_frame.addStretch(1)
+        cutoff_box = QDoubleSpinBox()
+        cutoff_box.setDecimals(2)
+        cutoff_box.setRange(0.0, 99.99)
+        cutoff_box.setSingleStep(0.1)
+        cutoff_box.setSuffix("\N{ANGSTROM SIGN}")
+        val = self.settings.ligand_cutoff
+        if val is None:
+            # halfway between the last used ligand and first unused, if there is one
+            ligands = self.sel_coordination_atoms
+            ct = self.coordination_table
+            from chimerax.geometry import distance
+            if len(ligands) == len(ct.data):
+                # No unused ligands
+                upper_bound = self.coord_limit
+            else:
+                sorted_data = ct.sorted_data
+                first_unused = sorted_data[sorted_data.index(ligands[-1])+1]
+                upper_bound = distance(metal.coord, first_unused.coord)
+            val = (distance(metal.coord, ligands[-1].coord) + upper_bound) / 2
+        cutoff_box.setValue(val)
+        starting_val = cutoff_box.value()
+        cutoff_frame.addWidget(cutoff_box)
+        cutoff_frame.addWidget(QLabel(" of the metal"))
+        cutoff_frame.addStretch(1)
+
+        results = []
+        def ok_cb(*, results=results):
+            if one_but.isChecked():
+                results.append("current")
+            elif all_but.isChecked():
+                results.append("all")
+            else:
+                val =cutoff_box.value()
+                if val != starting_val:
+                    # user actually specified a value
+                    self.settings.ligand_cutoff = val
+                results.append(val)
+            dialog.accept()
+
+        bbox = qbbox(qbbox.Ok | qbbox.Cancel)
+        layout.addWidget(bbox)
+        bbox.accepted.connect(ok_cb)
+        bbox.rejected.connect(dialog.reject)
+
+        if dialog.exec() == QDialog.Rejected:
+            from chimerax.core.errors import CancelOperation
+            raise CancelOperation("Coordinate-set setting of coordination bonds cancelled")
+
+        return results[0]
 
     def _next_metal(self):
         metal = self.metals_menu.value
@@ -371,64 +498,19 @@ class MetalGeomTool(ToolInstance):
         # handle transparency for new and old metal
         self._transparency_cb(self.transparency_slider.value())
 
-        data = []
         if not metal:
-            self.coordination_table.data = data
+            self.coordination_table.data = []
             self.include_ligand_button.setEnabled(False)
             self.exclude_ligand_button.setEnabled(False)
             #TODO: set widget states for no metal
             return
-
-        self.status("Computing RMSDs")
         self.include_ligand_button.setEnabled(True)
         self.exclude_ligand_button.setEnabled(True)
-        user_included, user_excluded = self._user_ligand_data.get(metal, (set(), set()))
-        from chimerax.geometry import find_close_points, distance_squared, distance, angle
-        atoms = metal.structure.atoms
-        from chimerax.atomic import Atoms
-        ignore, close = find_close_points(Atoms([metal]).coords, atoms.coords, self.coord_limit)
-        candidates = list(set(atoms[close]) | user_included)
-        mcrd = metal.coord
-        candidates.sort(key=lambda a, mcrd=mcrd: distance_squared(a.coord, mcrd))
-        exclude = set(user_excluded)
-        if self.screen_overcrowded_box.isChecked():
-            criteria = self._screening_vals_from_widgets()
-        else:
-            criteria = None
-        angle_cutoffs = [0.0, 72.98, 120.0, 80.0, 72.98]
-        from chimerax.atomic.idatm import type_info
-        for  candidate in candidates:
-            if candidate == metal:
-                continue
-            if candidate in exclude:
-                continue
-            if candidate not in user_included:
-                if candidate.element.valence < 5 or candidate.element.number == 1:
-                    continue
-                if distance(candidate.coord, mcrd) > self.coord_limit:
-                    break
-                if candidate not in metal.neighbors:
-                    try:
-                        cn_geom = type_info[candidate.idatm_type].geometry
-                    except KeyError:
-                        cn_geom = 0
-                    else:
-                        if len(candidate.neighbors) == cn_geom:
-                            # no lone pairs, no possibility of deprotonation
-                            continue
-                    angle_ok = True
-                    angle_cutoff = angle_cutoffs[cn_geom]
-                    for cnb in candidate.neighbors:
-                        if cnb == metal:
-                            continue
-                        if angle(cnb.coord, candidate.coord, metal.coord) < angle_cutoff:
-                            angle_ok = False
-                            break
-                    if not angle_ok:
-                        continue
-            data.append(candidate)
-            exclude.update([nb for nb in candidate.neighbors if nb not in user_included])
 
+        self.status("Finding ligating atoms")
+        data, criteria = self._find_ligating_atoms(metal, self.coord_limit)
+
+        self.status("Computing RMSDs")
         self._best_geom = {}
         self._avg_error = {}
         for i, candidate in enumerate(data):
@@ -489,16 +571,32 @@ class MetalGeomTool(ToolInstance):
         if not ligands:
             raise UserError("No coordination chosen")
         s = ligands[0].structure
+        metal = self.metals_menu.value
         if s.num_coordsets > 1:
-            pass #TODO
+            method_info = self._get_coordset_method(metal)
+            if method_info == "current":
+                csids = [s.active_coordset_id]
+                dist_cutoff = None
+            elif method_info == "all":
+                csids = s.coordset_ids
+                dist_cutoff = None
+            else:
+                csids = s.coordset_ids
+                dist_cutoff = method_info
         else:
-            metal_group = s.pseudobond_group(s.PBG_METAL_COORDINATION, create_type="per coordset")
-            metal = self.metals_menu.value
-            for pb in metal_group.pseudobonds:
-                if metal in pb.atoms:
-                    metal_group.delete_pseudobond(pb)
-            for ligand in ligands:
-                metal_group.new_pseudobond(metal, ligand)
+            csids = s.coordset_ids
+            dist_cutoff = None
+        metal_group = s.pseudobond_group(s.PBG_METAL_COORDINATION, create_type="per coordset")
+        with s.suppress_coordset_change_notifications():
+            for csid in csids:
+                s.active_coordset_id = csid
+                for pb in metal_group.pseudobonds:
+                    if metal in pb.atoms:
+                        metal_group.delete_pseudobond(pb)
+                if dist_cutoff is not None:
+                    ligands, criteria = self._find_ligating_atoms(metal, dist_cutoff)
+                for ligand in ligands:
+                    metal_group.new_pseudobond(metal, ligand)
 
 def geom_dist_eval(geom, metal, ligands, gde_cache):
     """method:
