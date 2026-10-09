@@ -23,8 +23,11 @@
 # === UCSF ChimeraX Copyright ===
 
 from copy import deepcopy
+from .cmd import res_letters, res_letter_set
 
 class ResPropTool:
+
+    NEW_CATEGORY = "New category..."
 
     def __init__(self, grid, tool_window):
         self.grid = grid
@@ -49,9 +52,9 @@ class ResPropTool:
         self.category_info = deepcopy(self.settings.categories)
         self.cat_button = QPushButton(self.category_names[0])
         menu = QMenu(self.cat_button)
-        menu.aboutToShow.connect(lambda *, menu=menu, items=self.category_names:
-            (menu.clear(), [menu.addAction(item) for item in items]))
-        menu.triggered.connect(lambda action, *args, f=self._set_category: f(action.text()))
+        menu.aboutToShow.connect(lambda *, menu=menu, self=self:
+            (menu.clear(), [menu.addAction(item) for item in (self.category_names + [self.NEW_CATEGORY])]))
+        menu.triggered.connect(lambda action, *args, f=self._handle_category: f(action.text()))
         self.cat_button.setMenu(menu)
         choose_cat_layout.addWidget(self.cat_button)
         choose_cat_layout.addStretch(1)
@@ -138,7 +141,7 @@ class ResPropTool:
         layout.addWidget(bbox)
 
         self._category_initialized = False
-        self._set_category(self.cat_button.text())
+        self._handle_category(self.cat_button.text())
 
         tool_window.ui_area.setLayout(layout)
 
@@ -146,10 +149,24 @@ class ResPropTool:
         if not apply:
             self.tool_window.shown = False
             self.grid.pg.session.ui.processEvents()
-        from chimerax.core.commands import StringArg, run
-        cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize preset"]
-        cmd.append(StringArg.unparse(self.cat_button.text()))
-        run(self.grid.pg.session, ' '.join(cmd))
+        from chimerax.core.commands import StringArg, run, ColorArg
+        cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize"]
+        info = self._category_info_from_widgets()
+        category = self.cat_button.text()
+        session = self.grid.pg.session
+        if category in self.settings.categories and self._category_equal(info,
+                self.settings.categories[category]):
+            cmd.extend(["preset", category])
+        else:
+            cmd.append("values")
+            if info[-1][0] is None:
+                cmd_info = info[:-1]
+            else:
+                cmd_info = info
+            for color, letters in cmd_info:
+                cmd.append("%s:%s" % ("" if color is None else color,
+                    "".join(sorted([let for let in letters]))))
+        run(session, ' '.join(cmd))
 
     @property
     def category_names(self):
@@ -160,20 +177,52 @@ class ResPropTool:
         cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize off"]
         run(self.grid.pg.session, ' '.join(cmd))
 
+    def _category_equal(self, cat1, cat2):
+        # This method needed because equal color names may differ in whitespace
+        if len(cat1) != len(cat2):
+            return False
+        from chimerax.core.colors import Color
+        for section1, section2 in zip(cat1, cat2):
+            color1, letters1 = section1
+            color2, letters2 = section2
+            if letters1 != letters2:
+                return False
+            if color1 is None:
+                if color2 is None:
+                    continue
+                return False
+            if color2 is None:
+                return False
+            if Color(color1) != Color(color2):
+                return False
+        return True
+
+    def _category_info_from_widgets(self):
+        from chimerax.core.colors import color_name
+        section_info = []
+        num_sections = self.num_sections_box.value()
+        for section in range(num_sections):
+            colored = self.color_checkboxes[section].isChecked()
+            if colored:
+                color = color_name(self.color_buttons[section].get_color())
+            else:
+                color = None
+            letters = set()
+            section_buttons = self.section_buttons[section]
+            for letter, button in zip(res_letters, section_buttons):
+                if button.isChecked():
+                    letters.add(letter)
+            section_info.append((color, letters))
+        return section_info
+
     def _color_toggled(self, section):
         self.color_buttons[section].setHidden(not self.color_checkboxes[section].isChecked())
 
-    def _num_sections_changed(self, new_sections):
-        self._category_initialized = True
-        for i, label in enumerate(self.section_labels):
-            hidden = i+1 > new_sections
-            label.setHidden(hidden)
-            for button in self.section_buttons[i]:
-                button.setHidden(hidden)
-            self.color_checkboxes[i].setHidden(hidden)
-            self.color_buttons[i].setHidden(hidden)
-
-    def _set_category(self, category):
+    def _handle_category(self, category):
+        if category == self.NEW_CATEGORY:
+            raise NotImplementedError("new categories not yet implemented")
+            self._new_category()
+            return
         self.cat_button.setText(category)
         cat_info = self.category_info[category]
         self.num_sections_box.setValue(len(cat_info))
@@ -191,8 +240,15 @@ class ResPropTool:
             for let, but in zip(res_letters, self.section_buttons[section]):
                 but.setChecked(let in members)
 
-res_letters = 'ACDEFGHIKLMNPQRSTVWY'
-res_letter_set = set(res_letters)
+    def _num_sections_changed(self, new_sections):
+        self._category_initialized = True
+        for i, label in enumerate(self.section_labels):
+            hidden = i+1 > new_sections
+            label.setHidden(hidden)
+            for button in self.section_buttons[i]:
+                button.setHidden(hidden)
+            self.color_checkboxes[i].setHidden(hidden)
+            self.color_buttons[i].setHidden(hidden)
 
 default_settings = {
     'categories': { name: [('forest green', set(members)),

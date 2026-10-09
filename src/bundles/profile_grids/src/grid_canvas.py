@@ -50,7 +50,8 @@ class GridCanvas:
                 continue
             self.max_label_width = max(self.max_label_width, self.font_metrics.horizontalAdvance(text + ' '))
         self.max_main_label_width = self.max_label_width
-        self.label_colors = self.default_label_colors = [Qt.black] * len(self.existing_row_labels)
+        self.default_label_colors = [Qt.black] * len(self.existing_row_labels)
+        self.label_colors = self.default_label_colors[:]
 
         #palette = QPalette()
         #palette.setColor(QPalette.Window, Qt.white)
@@ -223,16 +224,19 @@ class GridCanvas:
     def categorize_residues(self, category_info=None):
         from Qt.QtCore import Qt
         from Qt.QtGui import QColor
-        self.label_colors = self.default_label_colors
+        from chimerax.core.colors import Color
+        self.label_colors = self.default_label_colors[:]
         if category_info is None:
             self._default_disp_row_to_data_row()
         else:
-            self.label_colors = []
             seen_data_rows = set()
             disp_row = 0
             self._disp_row_to_dat_row = r2r = {}
             for color, section_members in category_info:
-                qt_color = #TODO
+                if color is None:
+                    qt_color = Qt.black
+                else:
+                    qt_color = QColor(*[round(c*255) for c in Color(color).rgba[:3]])
                 for label in sorted(list(section_members)):
                     data_row = self.row_labels.index(label)
                     if data_row in self.empty_rows:
@@ -245,6 +249,7 @@ class GridCanvas:
                 if data_row not in seen_data_rows:
                     if data_row not in self.empty_rows:
                         r2r[disp_row] = data_row
+                        self.label_colors[disp_row] = Qt.darkGray
                         disp_row += 1
         self._refresh_cell_contents()
 
@@ -729,6 +734,7 @@ class GridCanvas:
             if data_row not in self.empty_rows:
                 r2r[disp_row] = data_row
                 disp_row += 1
+        self.label_colors = self.default_label_colors[:]
 
     def _display_row_to_data_row(self, display_row):
         return self._disp_row_to_dat_row[display_row]
@@ -780,6 +786,7 @@ class GridCanvas:
         return [seq for seq in self.alignment.seqs if seq in seqs]
 
     def _refresh_cell_contents(self):
+        from Qt.QtGui import QBrush
         divisor = sum(self.weights)
         rows, columns = self.grid_data.shape
         width, height, y_adjust = self._cell_drawing_params()
@@ -821,6 +828,7 @@ class GridCanvas:
             label_width = self.font_metrics.horizontalAdvance(text + ' ')
             label_text.setPos(0, 0)
             label_text.moveBy((self.max_label_width - label_width) / 2, y + y_adjust)
+            label_text.setBrush(QBrush(self.label_colors[displayed_row]))
             y += height
 
     def _report_chosen_seqs(self):
