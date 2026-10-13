@@ -85,7 +85,12 @@ class MetalGeomTool(ToolInstance):
 
         tables_layout.addWidget(QLabel("Coordination Table"), alignment=Qt.AlignCenter)
         from chimerax.ui.widgets import ItemTable
-        self.coordination_table = ct = ItemTable(allow_user_sorting=False)
+        class LongItemTable(ItemTable):
+            def sizeHint(self):
+                sh = super().sizeHint()
+                sh.setHeight(max(sh.height(), 250))
+                return sh
+        self.coordination_table = ct = LongItemTable(allow_user_sorting=False)
         ct.add_column("Coordinator", str)
         from chimerax.geometry import distance
         dcol = ct.add_column("Distance (\N{ANGSTROM SIGN})", lambda a, mm=self.metals_menu, dist=distance:
