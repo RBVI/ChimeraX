@@ -653,7 +653,8 @@ def geom_dist_eval(geom, metal, ligands, gde_cache):
             # Vectors have no rounding tolerance for equality tests
             #if npv == xfnv2 or npv == -xfnv2:
             ang = angle(npv, xfnv2)
-            if ang < 0.00001 or ang > 179.99999:
+            if ang < 0.1 or ang > 179.9:
+                # math apparently isn't as precise as in Chimera, so have to use less precise criteria
                 xf2 = identity()
             else:
                 plane2 = Plane(origin, normal=cross_product(npv, xfnv2))
