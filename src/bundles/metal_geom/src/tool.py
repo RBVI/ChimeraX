@@ -16,10 +16,19 @@ from chimerax.core.errors import UserError
 from chimerax.atomic import concise_atom_spec
 from chimerax.core.commands import run
 
+from chimerax.atomic import AtomicStructure as AS
+from chimerax.atomic.inspectors import PBGColorOption, PBGDashesOption, PBGRadiusOption, color_arg
 from chimerax.core.settings import Settings
+from chimerax.core.colors import ColorValue
 class MetalGeomSettings(Settings):
     LIG_POS = "ligand_position_param"
     LIG_SEP = "ligand_separation_param"
+
+    EXPLICIT_SAVE = {
+        PBGColorOption.attr_name: ColorValue(AS.default_metal_coordination_color),
+        PBGDashesOption.attr_name: AS.default_metal_coordination_dashes,
+        PBGRadiusOption.attr_name: AS.default_metal_coordination_radius,
+    }
 
     AUTO_SAVE = {
         LIG_POS: "mid",
@@ -254,6 +263,14 @@ class MetalGeomTool(ToolInstance):
         complex_layout.addWidget(complex_but)
         complex_layout.addWidget(QLabel(" metal-complex pseudobonds"))
         complex_layout.addStretch(1)
+        display_layout = QHBoxLayout()
+        controls_layout.addLayout(display_layout)
+        display_layout.addStretch(1)
+        but = QPushButton("Display options...")
+        but.clicked.connect(self._show_display_options)
+        display_layout.addWidget(but)
+        display_layout.addStretch(1)
+
 
         controls_layout.addStretch(1)
 
@@ -535,6 +552,13 @@ class MetalGeomTool(ToolInstance):
     def _screening_vals_from_widgets(self):
         return self._lig_pos_label_to_val[self.lig_pos_button.text()], self.lig_sep_box.value()
 
+    def _show_display_options(self):
+        if not hasattr(self, "_display_options_dialog"):
+            self._display_options_dialog = DisplayOptionsDialog(self, self.tool_window.create_child_window(
+                "Coordination Bonds Display Options", close_destroys=False))
+            self._display_options_dialog.tool_window.manage(None)
+        self._display_options_dialog.tool_window.shown = True
+
     def _table_cb(self, *args):
         coord_atoms = self.sel_coordination_atoms
         self.coordination_table.highlight(coord_atoms)
@@ -749,3 +773,73 @@ def best_dist_geom(metal, ligands, gde_cache, overcrowding_criteria=None, screen
 def enumerate_dists(mc, lcs):
     from chimerax.geometry import distance
     return [distance(mc, lc) for lc in lcs]
+
+class DisplayOptionsDialog:
+    def __init__(self, mgt, tool_window):
+        self.mgt = mgt
+        self.tool_window = tool_window
+        #TODO: tool_window.help = "help:user/tools/metalgeometry.html#display_options"
+
+        from Qt.QtWidgets import QVBoxLayout, QHBoxLayout
+        layout = QVBoxLayout()
+        layout.setSpacing(1)
+        layout.setContentsMargins(4,4,4,4)
+        tool_window.ui_area.setLayout(layout)
+
+        from chimerax.ui.options import SettingsPanel, OptionsPanel, SymbolicEnumOption
+        scope_layout = QHBoxLayout()
+        layout.addLayout(scope_layout)
+        scope_layout.addStretch(1)
+        scope_panel = OptionsPanel(tool_window.ui_area, sorting=False, scrolled=False,
+            contents_margins=(4,4,4,4))
+        scope_layout.addWidget(scope_panel)
+        self.scope_opt = SymbolicEnumOption("Below settings apply to", "all", None, values=["all",
+            "current"], labels=["all coordination bonds in this model", "the current metal only"])
+        scope_panel.add_option(self.scope_opt)
+        scope_layout.addStretch(1)
+
+        layout.addSpacing(8)
+
+        settings_layout = QHBoxLayout()
+        layout.addLayout(settings_layout)
+        settings_layout.addStretch(1)
+        settings_panel = SettingsPanel(tool_window.ui_area, sorting=False, scrolled=False,
+            contents_margins=(0,0,0,0))
+        settings_layout.addWidget(settings_panel)
+        settings_layout.addStretch(1)
+
+        self.color_opt = PBGColorOption(None, None, self.issue_command, settings=mgt.settings,
+            attr_name=PBGColorOption.attr_name)
+        settings_panel.add_option(self.color_opt)
+        self.dashes_opt = PBGDashesOption(None, None, self.issue_command, settings=mgt.settings,
+            attr_name=PBGDashesOption.attr_name)
+        settings_panel.add_option(self.dashes_opt)
+        self.radius_opt = PBGRadiusOption(None, None, self.issue_command, settings=mgt.settings,
+            attr_name=PBGRadiusOption.attr_name)
+        settings_panel.add_option(self.radius_opt)
+
+    def issue_command(self, opt):
+        from chimerax.core.errors import UserError
+        metal = self.mgt.metals_menu.value
+        if not metal:
+            raise UserError("No metal currently chosen in Metal Geometry tool")
+        s = metal.structure
+        pbg = s.pseudobond_group(s.PBG_METAL_COORDINATION, create_type=None)
+        if not pbg:
+            raise UserError("No metal coordination bonds currently exist in the model")
+
+        from chimerax.core.commands import run, StringArg
+        if self.scope_opt.value == "all":
+            run(self.mgt.session, opt.command_format % ('#' + pbg.id_string))
+        else:
+            from chimerax.ui.options import ColorOption
+            if isinstance(opt, ColorOption):
+                val_to_arg = lambda val: color_arg(val)
+            else:
+                val_to_arg = lambda val: val
+            for pb in pbg.pseudobonds:
+                for a in pb.atoms:
+                    if a == metal:
+                        run(self.mgt.session, "setattr %s pseudobonds %s %s" % (''.join([pba.atomspec
+                            for pba in pb.atoms]), opt.attr_name, val_to_arg(opt.value)))
+                        break
