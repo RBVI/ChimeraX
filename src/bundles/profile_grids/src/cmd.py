@@ -33,25 +33,32 @@ registry = RegisteredCommandInfo()
 res_letters = 'ACDEFGHIKLMNPQRSTVWY'
 res_letter_set = set(res_letters)
 
+def _complete_colors_and_letters(colors_and_letters):
+    seen_letters = set()
+    for color, letters in colors_and_letters:
+        seen_letters.update(letters)
+    if seen_letters != res_letter_set:
+        colors_and_letters.append((None, res_letter_set - seen_letters))
+
+def categorize_define(session, name, colors_and_letters):
+    _complete_colors_and_letters(colors_and_letters)
+    _pg.grid_canvas.define_category(name, colors_and_letters)
+
 def categorize_off(session):
     _pg.grid_canvas.categorize_residues()
 
 def categorize_preset(session, name):
     from chimerax.core.errors import UserError
-    from .resprop_tool import ResPropTool
+    from .resprop_tool import get_settings
     try:
-        cat_info = ResPropTool.settings.categories[name]
+        cat_info = get_settings(session).categories[name]
     except KeyError:
         raise UserError("No known category named '%s'" % name)
 
     _pg.grid_canvas.categorize_residues(cat_info)
 
 def categorize_values(session, colors_and_letters):
-    seen_letters = set()
-    for color, letters in colors_and_letters:
-        seen_letters.update(letters)
-    if seen_letters != res_letter_set:
-        colors_and_letters.append((None, res_letter_set - seen_letters))
+    _complete_colors_and_letters(colors_and_letters)
     _pg.grid_canvas.categorize_residues(colors_and_letters)
 
 def label_cmd(session, residues=None, *, height=1.5, bg_color=(180,180,180,255), offset=(0,0,3),
@@ -194,7 +201,7 @@ def _label_rgba(res, cell_data, bg_color):
 
 from chimerax.core.commands import CmdDesc, register, Annotation, AnnotationError, next_token
 from chimerax.core.commands import Or, EmptyArg, FloatArg, Color8Arg, Float3Arg, BoolArg, ColormapArg
-from chimerax.core.commands import ColormapRangeArg, RestOfLine, ColorArg
+from chimerax.core.commands import ColormapRangeArg, RestOfLine, ColorArg, StringArg
 from chimerax.atomic import ResiduesArg
 
 class ColorLettersPairArg(Annotation):
@@ -232,9 +239,11 @@ class ColorLettersPairArg(Annotation):
             letters.add(letter)
         return (color, letters), text, rest
 
-'''
 register("categorize define",
-'''
+    CmdDesc(
+        required=[('name', StringArg), ('colors_and_letters', ColorLettersPairArg)],
+        synopsis='define new residue categorization'),
+    categorize_define, registry=registry)
 
 register("categorize off",
     CmdDesc(

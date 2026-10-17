@@ -37,8 +37,7 @@ class ResPropTool:
         # Not using global profile grid preferences since I want the properties
         # to be separately save/reset/restore-able
 
-        if not hasattr(self.__class__, "settings"):
-            self.__class__.settings = _ResPropSettings(grid.pg.session, "Profile Grid residue properties")
+        get_settings(grid.pg.session)
 
         from Qt.QtWidgets import QHBoxLayout, QVBoxLayout, QLabel, QWidget, QPushButton, QMenu, QSpinBox
         from Qt.QtWidgets import QGridLayout, QRadioButton, QButtonGroup, QCheckBox
@@ -49,7 +48,6 @@ class ResPropTool:
         choose_cat_layout = QHBoxLayout()
         choose_cat_layout.addStretch(1)
         choose_cat_layout.addWidget(QLabel("Category:"))
-        self.category_info = deepcopy(self.settings.categories)
         self.cat_button = QPushButton(self.category_names[0])
         menu = QMenu(self.cat_button)
         menu.aboutToShow.connect(lambda *, menu=menu, self=self:
@@ -123,6 +121,25 @@ class ResPropTool:
         category_layout.addStretch(1)
         section_layout.addLayout(category_layout)
 
+        save_layout = QHBoxLayout()
+        layout.addLayout(save_layout)
+        save_layout.addStretch(1)
+        save_button = QPushButton("Save")
+        save_button.clicked.connect(self._save)
+        save_button.setToolTip("Save as startup defaults")
+        save_layout.addWidget(save_button)
+        save_layout.addStretch(1)
+        reset_button = QPushButton("Reset")
+        reset_button.clicked.connect(self._reset)
+        reset_button.setToolTip("Reset to initial-installation defaults")
+        save_layout.addWidget(reset_button)
+        save_layout.addStretch(1)
+        restore_button = QPushButton("Restore")
+        restore_button.clicked.connect(self._restore)
+        restore_button.setToolTip("Restore from saved defaults")
+        save_layout.addWidget(restore_button)
+        save_layout.addStretch(1)
+
         from Qt.QtWidgets import QDialogButtonBox as qbbox
         self.bbox = bbox = qbbox(qbbox.Ok | qbbox.Apply | qbbox.Close | qbbox.Help | qbbox.RestoreDefaults)
         bbox.accepted.connect(self.categorize)
@@ -170,7 +187,7 @@ class ResPropTool:
 
     @property
     def category_names(self):
-        return sorted(list(self.category_info.keys()), key=lambda name: name.lower())
+        return sorted(list(self.settings.categories.keys()), key=lambda name: name.lower())
 
     def no_categorization(self):
         from chimerax.core.commands import StringArg, run
@@ -220,11 +237,10 @@ class ResPropTool:
 
     def _handle_category(self, category):
         if category == self.NEW_CATEGORY:
-            raise NotImplementedError("new categories not yet implemented")
             self._new_category()
             return
         self.cat_button.setText(category)
-        cat_info = self.category_info[category]
+        cat_info = self.settings.categories[category]
         self.num_sections_box.setValue(len(cat_info))
         if not self._category_initialized:
             # the category had the same number of sections as the initial spin box, so no signal fired...
@@ -240,6 +256,32 @@ class ResPropTool:
             for let, but in zip(res_letters, self.section_buttons[section]):
                 but.setChecked(let in members)
 
+    def _new_category(self):
+        from Qt.QtWidgets import QInputDialog
+        category, okay = QInputDialog.getText(self.tool_window.ui_area, "Specify New Category Name",
+            "New category name:")
+        if not okay:
+            return
+        category = category.strip()
+        from chimerax.ui import tool_user_error
+        if not category:
+            return tool_user_error("Category name is empty")
+        if category in self.settings.categories:
+            return tool_user_error("Category '%s' already exists!" % category)
+        from chimerax.core.commands import StringArg, run, ColorArg
+        cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize define",
+            StringArg.unparse(category)]
+        info = self._category_info_from_widgets()
+        session = self.grid.pg.session
+        if info[-1][0] is None:
+            cmd_info = info[:-1]
+        else:
+            cmd_info = info
+        for color, letters in cmd_info:
+            cmd.append("%s:%s" % ("" if color is None else color, "".join(sorted([let for let in letters]))))
+        run(session, ' '.join(cmd))
+        self.cat_button.setText(category)
+
     def _num_sections_changed(self, new_sections):
         self._category_initialized = True
         for i, label in enumerate(self.section_labels):
@@ -249,6 +291,24 @@ class ResPropTool:
                 button.setHidden(hidden)
             self.color_checkboxes[i].setHidden(hidden)
             self.color_buttons[i].setHidden(hidden)
+
+    def _reset(self):
+        cat = self.cat_button.text()
+        self.settings.categories = deepcopy(default_settings['categories'])
+        if cat not in self.settings.categories:
+            cat = sorted(list(self.settings.categories.keys()))[0]
+        self._handle_category(cat)
+
+    def _restore(self):
+        cat = self.cat_button.text()
+        self.settings.categories = self.settings.saved_value("categories")
+        if cat not in self.settings.categories:
+            cat = sorted(list(self.settings.categories.keys()))[0]
+        self._handle_category(cat)
+
+    def _save(self):
+        self.settings.categories[self.cat_button.text()] = self._category_info_from_widgets()
+        self.settings.save()
 
 default_settings = {
     'categories': { name: [('forest green', set(members)),
@@ -270,3 +330,8 @@ default_settings = {
 from  chimerax.core.settings import Settings
 class _ResPropSettings(Settings):
     EXPLICIT_SAVE = deepcopy(default_settings)
+
+def get_settings(session):
+    if not hasattr(ResPropTool, "settings"):
+        ResPropTool.settings = _ResPropSettings(session, "Profile Grid residue properties")
+    return ResPropTool.settings
