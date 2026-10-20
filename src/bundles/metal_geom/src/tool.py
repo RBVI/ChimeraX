@@ -13,7 +13,7 @@
 
 from chimerax.core.tools import ToolInstance
 from chimerax.core.errors import UserError
-from chimerax.atomic import concise_atom_spec
+from chimerax.atomic import concise_atom_spec, concise_residue_spec
 from chimerax.core.commands import run
 
 from chimerax.atomic import AtomicStructure as AS
@@ -67,8 +67,6 @@ class MetalGeomTool(ToolInstance):
         tables_layout = QVBoxLayout()
         layout.addLayout(tables_layout)
 
-        tables_layout.addStretch(1)
-
         metal_buttons_layout = QHBoxLayout()
         tables_layout.addLayout(metal_buttons_layout)
         metal_buttons_layout.addStretch(1)
@@ -90,16 +88,14 @@ class MetalGeomTool(ToolInstance):
         metal_buttons_layout.addWidget(self.next_metal_button)
         metal_buttons_layout.addStretch(1)
 
-        tables_layout.addStretch(1)
-
         tables_layout.addWidget(QLabel("Coordination Table"), alignment=Qt.AlignCenter)
         from chimerax.ui.widgets import ItemTable
-        class LongItemTable(ItemTable):
+        class CoordinatorTable(ItemTable):
             def sizeHint(self):
                 sh = super().sizeHint()
                 sh.setHeight(max(sh.height(), 250))
                 return sh
-        self.coordination_table = ct = LongItemTable(allow_user_sorting=False)
+        self.coordination_table = ct = CoordinatorTable(allow_user_sorting=False)
         ct.add_column("Coordinator", str)
         from chimerax.geometry import distance
         dcol = ct.add_column("Distance (\N{ANGSTROM SIGN})", lambda a, mm=self.metals_menu, dist=distance:
@@ -201,7 +197,23 @@ class MetalGeomTool(ToolInstance):
         arrow2_layout.addStretch(1)
         screen_layout.addStretch(1)
 
-        tables_layout.addStretch(1)
+        tables_layout.addWidget(QLabel("Geometry Table (for chosen coordination)"), alignment=Qt.AlignCenter)
+        class GeometryTable(ItemTable):
+            def sizeHint(self):
+                sh = super().sizeHint()
+                sh.setHeight(max(sh.height(), 200))
+                return sh
+        self.geometry_table = gt = GeometryTable()
+        gt.add_column("Geometry", str)
+        gt.add_column("Coord. Number", 'coordination_number')
+        gdr_col = gt.add_column("Distance RMSD", lambda g: geom_dist_eval(g, self.metals_menu.value,
+            self.sel_coordination_atoms, self._gde_cache)[0], format="%.3f  ", justification="decimal",
+            header_justification="center")
+        gt.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
+        #gt.selection_changed.connect(self.geometry_depiction)
+        gt.sort_by(gdr_col, gt.SORT_ASCENDING)
+        tables_layout.addWidget(gt)
+        tables_layout.setStretchFactor(gt, 6)
 
         self._gde_cache = {}
 
@@ -552,6 +564,25 @@ class MetalGeomTool(ToolInstance):
     def _screening_vals_from_widgets(self):
         return self._lig_pos_label_to_val[self.lig_pos_button.text()], self.lig_sep_box.value()
 
+    def _set_geom_table_data(self, coord_atoms):
+        if not coord_atoms:
+            self.geometry_table.data = []
+            return
+
+        from .geom_data import geometries
+        geoms = [g for g in geometries.values() if g.coordination_number >= len(coord_atoms)]
+
+        if self.screen_overcrowded_box.isChecked():
+            lig_pos, lig_sep = self._screening_vals_from_widgets()
+            dists = enumerate_dists(self.metals_menu.value.coord, [ca.coord for ca in coord_atoms])
+            geoms = [g for g in geoms if g.angle_sep_ok(lig_pos, lig_sep, dists)]
+
+        if self.screen_unfilled_box.isChecked():
+            geoms = [g for g in geoms if len(coord_atoms) == g.coordination_number]
+
+        self.geometry_table.data = geoms
+        self.geometry_table.resizeColumnsToContents()
+
     def _show_display_options(self):
         if not hasattr(self, "_display_options_dialog"):
             self._display_options_dialog = DisplayOptionsDialog(self, self.tool_window.create_child_window(
@@ -562,12 +593,17 @@ class MetalGeomTool(ToolInstance):
     def _table_cb(self, *args):
         coord_atoms = self.sel_coordination_atoms
         self.coordination_table.highlight(coord_atoms)
+        self.coordination_table.resizeColumnsToContents()
 
         if coord_atoms:
-            run(self.session, "select " + concise_atom_spec(self.session, coord_atoms))
+            atom_spec = concise_atom_spec(self.session, coord_atoms)
+            res_spec = concise_residue_spec(self.session, set([a.residue for a in coord_atoms]
+                + [self.metals_menu.value.residue]))
+            run(self.session, "disp " + res_spec + "; select " + atom_spec)
         else:
             run(self.session, "~sel")
 
+        self._set_geom_table_data(coord_atoms)
         #TODO: interact with geometry table
 
     def _toggle_param_display(self):
