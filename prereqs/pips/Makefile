@@ -22,7 +22,7 @@ CXSERVICES_DEPLOYMENT_VER ?= production
 
 PATCHES = grako.patch
 ifeq ($(OS),Windows)
-ifneq ($(filter $(MSYSTEM),MSYS MINGW64),)
+ifneq ($(filter $(MSYSTEM),MSYS MINGW64 UCRT64),)
 PATCHES += openmm_metadata.patch
 else
 PATCHES += openmm_metadata_cygwin.patch
@@ -102,6 +102,8 @@ ifdef USE_PYSIDE6
 	$(APP_PIP_INSTALL) $(shell grep PySide6 $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')
 	$(APP_PIP_INSTALL) $(shell grep shiboken6 $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')
 endif
+	# Remove the Qt modules, tools and data ChimeraX does not use
+	$(APP_PYTHON_EXE) prune_pyside6.py
 ifneq (,$(SOURCE_WHEELS))
 	LANG=$(LANG) $(PIP_INSTALL) --no-build-isolation --no-binary $(subst $(SPACE),$(COMMA),$(SOURCE_WHEELS)) $(SOURCE_VERSIONS)
 endif
