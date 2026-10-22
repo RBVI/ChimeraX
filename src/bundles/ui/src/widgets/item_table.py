@@ -572,6 +572,14 @@ class ItemTable(QTableView):
         self.selected = final_selection
         if len(final_selection) != len(initial_selection):
             self.selection_changed.emit([], list(initial_selection - final_selection))
+        # fix up sorting
+        # I feel like there's probably some better way to do this,
+        # but haven't found it yet so use this kludge
+        sort_model = self.model()
+        orig_order = sort_model.sortOrder()
+        reverse_order = Qt.AscendingOrder if orig_order == Qt.DescendingOrder else Qt.DescendingOrder
+        self.sortByColumn(sort_model.sortColumn(), reverse_order)
+        self.sortByColumn(sort_model.sortColumn(), orig_order)
 
     def destroy(self):
         self._data = []

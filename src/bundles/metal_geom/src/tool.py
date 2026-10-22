@@ -206,12 +206,12 @@ class MetalGeomTool(ToolInstance):
         self.geometry_table = gt = GeometryTable()
         gt.add_column("Geometry", str)
         gt.add_column("Coord. Number", 'coordination_number')
-        gdr_col = gt.add_column("Distance RMSD", lambda g: geom_dist_eval(g, self.metals_menu.value,
+        self.gdr_col = gt.add_column("Distance RMSD", lambda g: geom_dist_eval(g, self.metals_menu.value,
             self.sel_coordination_atoms, self._gde_cache)[0], format="%.3f  ", justification="decimal",
             header_justification="center")
         gt.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
-        #gt.selection_changed.connect(self.geometry_depiction)
-        gt.sort_by(gdr_col, gt.SORT_ASCENDING)
+        gt.selection_changed.connect(lambda *args, gt=gt: self.geometry_depiction(gt.selected))
+        gt.sort_by(self.gdr_col, gt.SORT_ASCENDING)
         tables_layout.addWidget(gt)
         tables_layout.setStretchFactor(gt, 6)
 
@@ -283,6 +283,17 @@ class MetalGeomTool(ToolInstance):
         display_layout.addWidget(but)
         display_layout.addStretch(1)
 
+        controls_layout.addStretch(1)
+
+        ideal_layout = QHBoxLayout()
+        controls_layout.addLayout(ideal_layout)
+        ideal_layout.addStretch(1)
+        self.geom_model = None
+        self.show_ideal_box = ideal_box = QCheckBox("Depict idealized geometry")
+        ideal_box.setChecked(False)
+        ideal_box.toggled.connect(self._show_geom_cb)
+        ideal_layout.addWidget(ideal_box)
+        ideal_layout.addStretch(1)
 
         controls_layout.addStretch(1)
 
@@ -319,13 +330,26 @@ class MetalGeomTool(ToolInstance):
         self.handlers.clear()
         self.metals_menu.destroy()
         if self._color_cache is not None:
-            # Chimera's behavior was not to reset the transparency; not sure if that's better or not
-            #metal, old_color = self._color_cache
-            #if metal and not metal.deleted:
-            #    metal.color = old_color
+            # Chimera's behavior was not to reset the transparency; but its code in Close()
+            # looks like it was trying to reset it unsuccessfully, so...
+            metal, old_color = self._color_cache
+            if metal and not metal.deleted:
+                metal.color = old_color
             self._color_cache = None
+        self.geometry_depiction(None)
         self._gde_cache.clear()
         super().delete()
+
+    def geometry_depiction(self, geoms):
+        if self.geom_model:
+            if not self.geom_model.deleted:
+                self.session.models.close([self.geom_model])
+            self.geom_model = None
+        if not geoms:
+            return
+        if not self.show_ideal_box.checked():
+            return
+        #TODO
 
     def remove_ligands(self):
         from chimerax.atomic import selected_atoms
@@ -560,6 +584,14 @@ class MetalGeomTool(ToolInstance):
 
             # focus view based on geom data
             self._focus([metal] + data)
+
+    def _show_geom_cb(self, checked):
+        geoms = self.geometry_tabled.selected
+        if checked and not geoms:
+            self.status("No geometry selected in Geometry Table", color="blue")
+        else:
+            self.status("")
+        self.geometry_depiction(geoms)
 
     def _screening_vals_from_widgets(self):
         return self._lig_pos_label_to_val[self.lig_pos_button.text()], self.lig_sep_box.value()
