@@ -32,7 +32,7 @@ include $(TOP)/mk/os.make
 
 # version numbers that leak out of prerequisites
 PYTHON_VERSION = 3.14
-PYTHON_PATCH_VERSION = 6
+PYTHON_PATCH_VERSION = 9
 
 ifndef DEBUG
 # Starting with Python 3.8 the ABI "m" has been dropped.
@@ -56,6 +56,9 @@ endif
 # Location for fetching third party binaries.
 PREREQS_ARCHIVE = https://cxtoolshed.rbvi.ucsf.edu/prereqs
 FETCH_PREREQ = curl --silent --show-error --fail -O
+# Fetch URL $(2) to file $(1), which is never left partly written (make would
+# otherwise take the file left by an interrupted fetch as up to date)
+FETCH_PREREQ_TO = curl --silent --show-error --fail -o $(1).part $(2) && mv $(1).part $(1)
 PREREQS_UPLOAD = plato.cgl.ucsf.edu:/usr/local/projects/chimerax/www/data/prereqs
 
 # On macOS and Windows, there are no prebuilt prerequisites, so
@@ -68,10 +71,12 @@ endif
 # (maintained by Astral) instead of being built from source or hosted on our own
 # server.  Pin both the release and the patch version so builds are reproducible;
 # bump both together to upgrade.  See https://github.com/astral-sh/python-build-standalone
-PYTHON_BUILD_STANDALONE_RELEASE = 20260610
+PYTHON_BUILD_STANDALONE_RELEASE = 20261021
 PYTHON_BUILD_STANDALONE_BASE = https://github.com/astral-sh/python-build-standalone/releases/download
 # GitHub release downloads redirect to a CDN, so the fetch must follow redirects.
 FETCH_PYTHON = curl --silent --show-error --fail --location --insecure -O
+FETCH_PYTHON_TO = curl --silent --show-error --fail --location --insecure \
+	-o $(1).part $(2) && mv $(1).part $(1)
 # Linux is built from CPython source instead, so it dynamically links the
 # distribution's system OpenSSL (which the distro patches for CVEs independently
 # of ChimeraX releases).  The source tarball comes from python.org.
@@ -199,6 +204,11 @@ APP_PYSITEDIR = $(APP_PYTHON_LIBRARY_DIR)/site-packages
 ifndef UV_BUILD
 APP_PIP = $(APP_EXE) -m pip
 APP_BOOTSTRAP_PIP = $(APP_PYTHON_EXE) -m pip
+# uv is many times faster than pip.  It is installed in the build tree's
+# Python (prereqs/Python), not in the app.  Unlike pip, it does not compile
+# bytecode, which is fine: clean_app removes all of it from the app at the end
+# of the build.
+APP_PIP_INSTALL = $(PYTHON_EXE) -m uv pip install --python $(APP_PYTHON_BIN)
 else
 APP_PIP = $(APP_EXE) -m uv pip
 APP_BOOTSTRAP_PIP = $(APP_PYTHON_EXE) -m uv pip
@@ -209,6 +219,7 @@ ifneq ($(MACOSV1),10)
 APP_BOOTSTRAP_PIP = env SYSTEM_VERSION_COMPAT=0 $(APP_PYTHON_EXE) -m uv pip
 endif
 endif
+APP_PIP_INSTALL = $(APP_BOOTSTRAP_PIP) install
 endif
 
 PYLINT = $(PYTHON_EXE) -m flake8
