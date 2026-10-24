@@ -12,7 +12,7 @@
 # === UCSF ChimeraX Copyright ===
 
 from chimerax.core.tools import ToolInstance
-from chimerax.core.errors import UserError
+from chimerax.ui import tool_user_error
 from chimerax.atomic import concise_atom_spec, concise_residue_spec
 from chimerax.core.commands import run
 
@@ -312,13 +312,13 @@ class MetalGeomTool(ToolInstance):
             from chimerax.atomic import selected_atoms
             new_ligands = set(selected_atoms(self.session))
             if not new_ligands:
-                raise UserError("No atoms selected")
+                return tool_user_error("No atoms selected")
         else:
             new_ligands = set(new_ligands)
         metal = self.metals_menu.value
         for nl in new_ligands:
             if nl.structure != metal.structure:
-                raise UserError("Ligating atoms must be in same model as metal")
+                return tool_user_error("Ligating atoms must be in same model as metal")
         include, exclude = self._user_ligand_data.setdefault(metal, (set(), set()))
         include.update(new_ligands)
         exclude.difference_update(new_ligands)
@@ -349,13 +349,26 @@ class MetalGeomTool(ToolInstance):
             return
         if not self.show_ideal_box.checked():
             return
+        view = self.session.main_view
+        rgbs = [view.background_color, view.highlight_color]
+        from chimerax.core.colors import distinguish_from
+        colors = []
+        while len(colors) < len(geoms):
+            colors.append(distinguish_from(rgbs, seed=14147, save_state=False, num_candidates=3+len(colors))
+            rgbs.append(colors[-1])
+
+        bild_string = ""
+        metal = self.metals_menu.value
+        ligands = self.self_coordination_atoms
+        if len(ligands) < 2:
+            return tool_user_error("Need at least two coordinating atoms to orient geometry depiction")
         #TODO
 
     def remove_ligands(self):
         from chimerax.atomic import selected_atoms
         sel_atoms = set(selected_atoms(self.session))
         if not sel_atoms:
-            raise UserError("No atoms selected")
+            return tool_user_error("No atoms selected")
         metal = self.metals_menu.value
         include, exclude = self._user_ligand_data.setdefault(metal, (set(), set()))
         include.difference_update(sel_atoms)
@@ -666,7 +679,7 @@ class MetalGeomTool(ToolInstance):
     def _update_group(self):
         ligands = self.sel_coordination_atoms
         if not ligands:
-            raise UserError("No coordination chosen")
+            return tool_user_error("No coordination chosen")
         s = ligands[0].structure
         metal = self.metals_menu.value
         if s.num_coordsets > 1:
@@ -887,14 +900,13 @@ class DisplayOptionsDialog:
         settings_panel.add_option(self.radius_opt)
 
     def issue_command(self, opt):
-        from chimerax.core.errors import UserError
         metal = self.mgt.metals_menu.value
         if not metal:
-            raise UserError("No metal currently chosen in Metal Geometry tool")
+            return tool_user_error("No metal currently chosen in Metal Geometry tool")
         s = metal.structure
         pbg = s.pseudobond_group(s.PBG_METAL_COORDINATION, create_type=None)
         if not pbg:
-            raise UserError("No metal coordination bonds currently exist in the model")
+            return tool_user_error("No metal coordination bonds currently exist in the model")
 
         from chimerax.core.commands import run, StringArg
         if self.scope_opt.value == "all":
