@@ -29,7 +29,7 @@ def prune_pyside6():
     return _load("prune_pyside6", _ROOT / "prereqs/pips/prune_pyside6.py")
 
 
-def _record_steps(clean_app, monkeypatch, prune_ok=True):
+def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
     events = []
     lock = threading.Lock()
 
@@ -49,6 +49,8 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True):
         monkeypatch.setattr(clean_app, name, step(name, wait=0.05))
     monkeypatch.setattr(clean_app, "prune_pyside6",
                         step("prune_pyside6", prune_ok, wait=0.05))
+    monkeypatch.setattr(clean_app, "repack_parmed",
+                        step("repack_parmed", repack_ok, wait=0.05))
     # strip_debug_info too: on Linux it really strips whatever is at the path,
     # and in the Flatpak build /app is the app running the tests
     for name in ("remove_pycache", "remove_foreign_binaries",
@@ -62,7 +64,7 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
                                                         tmp_path):
     events = _record_steps(clean_app, monkeypatch)
     assert clean_app.clean_app(str(tmp_path)) is True
-    first = {"prune_pyside6", "remove_package_tests", "remove_tkinter",
+    first = {"prune_pyside6", "repack_parmed", "remove_package_tests", "remove_tkinter",
              "remove_babel_locales"}
     # All of the first steps start before any of them ends
     first_end = min(i for i, (kind, name) in enumerate(events)
@@ -76,8 +78,9 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
     assert "remove_foreign_binaries" in later
 
 
-def test_failed_prune_fails_clean_app(clean_app, monkeypatch, tmp_path):
-    _record_steps(clean_app, monkeypatch, prune_ok=False)
+@pytest.mark.parametrize("prune_ok,repack_ok", [(False, True), (True, False)])
+def test_failed_cleanup_fails_clean_app(clean_app, monkeypatch, tmp_path, prune_ok, repack_ok):
+    _record_steps(clean_app, monkeypatch, prune_ok, repack_ok)
     assert clean_app.clean_app(str(tmp_path)) is False
 
 
