@@ -347,22 +347,36 @@ class MetalGeomTool(ToolInstance):
             self.geom_model = None
         if not geoms:
             return
-        if not self.show_ideal_box.checked():
+        if not self.show_ideal_box.isChecked():
             return
         view = self.session.main_view
         rgbs = [view.background_color, view.highlight_color]
         from chimerax.core.colors import distinguish_from
         colors = []
         while len(colors) < len(geoms):
-            colors.append(distinguish_from(rgbs, seed=14147, save_state=False, num_candidates=3+len(colors))
+            colors.append(distinguish_from(rgbs, seed=14147, save_state=False, num_candidates=3+len(colors)))
             rgbs.append(colors[-1])
 
-        bild_string = ""
+        bild_string = b""
         metal = self.metals_menu.value
-        ligands = self.self_coordination_atoms
+        ligands = self.sel_coordination_atoms
         if len(ligands) < 2:
             return tool_user_error("Need at least two coordinating atoms to orient geometry depiction")
-        #TODO
+        for rgb, geom in zip(colors[:len(geoms)], geoms):
+            bild_string += b".color %g %g %g\n" % tuple(rgb)
+            rmsd, center, vecs = geom_dist_eval(geom, metal, ligands, self._gde_cache)
+            for vec in vecs:
+                print("center:", center)
+                print("vec:", vec)
+                v = center + vec
+                bild_string += b".arrow %g %g %g %g %g %g .1 .2 .9\n" % (*center, *v)
+        print(bild_string)
+        import io
+        bild = io.BytesIO(bild_string)
+        from chimerax.bild.bild import read_bild
+        model_list, status_msg = read_bild(self.session, bild, "ideal metal coordination")
+        self.geom_model = model_list[0]
+        metal.structure.add(model_list)
 
     def remove_ligands(self):
         from chimerax.atomic import selected_atoms
@@ -599,7 +613,7 @@ class MetalGeomTool(ToolInstance):
             self._focus([metal] + data)
 
     def _show_geom_cb(self, checked):
-        geoms = self.geometry_tabled.selected
+        geoms = self.geometry_table.selected
         if checked and not geoms:
             self.status("No geometry selected in Geometry Table", color="blue")
         else:
@@ -823,6 +837,7 @@ def geom_dist_eval(geom, metal, ligands, gde_cache):
                 best_result = (best_rmsd, rmsd_xf * origin, [rmsd_xf * iv for iv in ideal_vecs] + unfilled)
     #(4) return lowest RMSD pairing
     gde_cache[key] = best_result
+    print(geom, best_result)
     return best_result
 
 # there is also an (unused) bestAngleGeom in the Chimera source code
