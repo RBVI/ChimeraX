@@ -286,9 +286,9 @@ class GridCanvas:
         self._choose_cells(row_cols, clear=True, report=False)
 
     def define_category(self, name, colors_and_letters):
-        from .resprop_tool import get_settings
-        rp_settings = get_settings(self.pg.session)
-        rp_settings.categories[name] = colors_and_letters
+        from .resprop_tool import get_categories
+        rp_categories = get_categories(self.pg.session)
+        rp_categories[name] = colors_and_letters
 
     def destroy(self):
         self._destroyed = True

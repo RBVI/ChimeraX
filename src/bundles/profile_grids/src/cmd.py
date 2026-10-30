@@ -49,9 +49,9 @@ def categorize_off(session):
 
 def categorize_preset(session, name):
     from chimerax.core.errors import UserError
-    from .resprop_tool import get_settings
+    from .resprop_tool import get_categories
     try:
-        cat_info = get_settings(session).categories[name]
+        cat_info = get_categories(session)[name]
     except KeyError:
         raise UserError("No known category named '%s'" % name)
 

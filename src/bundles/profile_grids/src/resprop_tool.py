@@ -34,10 +34,14 @@ class ResPropTool:
         self.tool_window = tool_window
         #tool_window.help = "help:user/tools/sequenceviewer.html#association"
 
-        # Not using global profile grid preferences since I want the properties
-        # to be separately save/reset/restore-able
-
-        get_settings(grid.pg.session)
+        # Also initializes self.settings as long as _tool is None
+        self.category_info = deepcopy(get_categories(grid.pg.session))
+        global _tool
+        _tool = self
+        def tool_to_none():
+            global _tool
+            _tool = None
+        tool_window.cleanup = tool_to_none
 
         from Qt.QtWidgets import QHBoxLayout, QVBoxLayout, QLabel, QWidget, QPushButton, QMenu, QSpinBox
         from Qt.QtWidgets import QGridLayout, QRadioButton, QButtonGroup, QCheckBox
@@ -48,6 +52,7 @@ class ResPropTool:
         choose_cat_layout = QHBoxLayout()
         choose_cat_layout.addStretch(1)
         choose_cat_layout.addWidget(QLabel("Category:"))
+        # Copy category settings so that the settings knows it's changed when we save it
         self.cat_button = QPushButton(self.category_names[0])
         menu = QMenu(self.cat_button)
         menu.aboutToShow.connect(lambda *, menu=menu, self=self:
@@ -171,8 +176,7 @@ class ResPropTool:
         info = self._category_info_from_widgets()
         category = self.cat_button.text()
         session = self.grid.pg.session
-        if category in self.settings.categories and self._category_equal(info,
-                self.settings.categories[category]):
+        if category in self.category_info and self._category_equal(info, self.category_info[category]):
             cmd.extend(["preset", category])
         else:
             cmd.append("values")
@@ -187,7 +191,7 @@ class ResPropTool:
 
     @property
     def category_names(self):
-        return sorted(list(self.settings.categories.keys()), key=lambda name: name.lower())
+        return sorted(list(self.category_info.keys()), key=lambda name: name.lower())
 
     def no_categorization(self):
         from chimerax.core.commands import StringArg, run
@@ -240,7 +244,7 @@ class ResPropTool:
             self._new_category()
             return
         self.cat_button.setText(category)
-        cat_info = self.settings.categories[category]
+        cat_info = self.category_info[category]
         self.num_sections_box.setValue(len(cat_info))
         if not self._category_initialized:
             # the category had the same number of sections as the initial spin box, so no signal fired...
@@ -266,7 +270,7 @@ class ResPropTool:
         from chimerax.ui import tool_user_error
         if not category:
             return tool_user_error("Category name is empty")
-        if category in self.settings.categories:
+        if category in self.category_info:
             return tool_user_error("Category '%s' already exists!" % category)
         from chimerax.core.commands import StringArg, run, ColorArg
         cmd = ["sequence grid", StringArg.unparse(self.grid.alignment.ident), "categorize define",
@@ -294,20 +298,21 @@ class ResPropTool:
 
     def _reset(self):
         cat = self.cat_button.text()
-        self.settings.categories = deepcopy(default_settings['categories'])
-        if cat not in self.settings.categories:
-            cat = sorted(list(self.settings.categories.keys()))[0]
+        self.category_info = deepcopy(default_settings['categories'])
+        if cat not in self.category_info:
+            cat = sorted(list(self.category_info.keys()))[0]
         self._handle_category(cat)
 
     def _restore(self):
         cat = self.cat_button.text()
-        self.settings.categories = self.settings.saved_value("categories")
-        if cat not in self.settings.categories:
-            cat = sorted(list(self.settings.categories.keys()))[0]
+        self.category_info = deepcopy(self.settings.saved_value("categories"))
+        if cat not in self.category_info:
+            cat = sorted(list(self.category_info.keys()))[0]
         self._handle_category(cat)
 
     def _save(self):
-        self.settings.categories[self.cat_button.text()] = self._category_info_from_widgets()
+        self.category_info[self.cat_button.text()] = self._category_info_from_widgets()
+        self.settings.categories = self.category_info
         self.settings.save()
 
 default_settings = {
@@ -331,7 +336,10 @@ from  chimerax.core.settings import Settings
 class _ResPropSettings(Settings):
     EXPLICIT_SAVE = deepcopy(default_settings)
 
-def get_settings(session):
-    if not hasattr(ResPropTool, "settings"):
-        ResPropTool.settings = _ResPropSettings(session, "Profile Grid residue properties")
-    return ResPropTool.settings
+_tool = None
+def get_categories(session):
+    if _tool is None:
+        if not hasattr(ResPropTool, "settings"):
+            ResPropTool.settings = _ResPropSettings(session, "Profile Grid residue properties")
+        return ResPropTool.settings.categories
+    return _tool.category_info
