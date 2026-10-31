@@ -40,6 +40,7 @@ class GridCanvas:
         import numpy
         self.empty_rows = numpy.where(~self.grid_data.any(axis=1))[0]
         self._default_disp_row_to_data_row() # also initializes self.existing_row_labels
+        self.custom_label_colors = self.custom_cell_colors = None
         from Qt.QtGui import QFont, QFontMetrics, QPalette
         self.font = QFont("Helvetica")
         self.font_metrics = QFontMetrics(self.font)
@@ -50,7 +51,6 @@ class GridCanvas:
                 continue
             self.max_label_width = max(self.max_label_width, self.font_metrics.horizontalAdvance(text + ' '))
         self.max_main_label_width = self.max_label_width
-        self.label_colors = self.default_label_colors[:]
 
         #palette = QPalette()
         #palette.setColor(QPalette.Window, Qt.white)
@@ -223,15 +223,21 @@ class GridCanvas:
         from Qt.QtCore import Qt
         from Qt.QtGui import QColor
         from chimerax.core.colors import Color
-        self.label_colors = self.default_label_colors[:]
         prev_disp_to_data = self._disp_row_to_dat_row.copy()
+        self._disp_row_to_dat_row = r2r = {}
         if category_info is None:
             self._default_disp_row_to_data_row()
+            self.custom_label_colors = None
+            disp_row = 0
+            for data_row in range(len(self.row_labels)):
+                if data_row not in self.empty_rows:
+                    r2r[disp_row] = data_row
+                    disp_row += 1
         else:
             self.existing_row_labels = []
+            self.custom_label_colors = {}
             seen_data_rows = set()
             disp_row = 0
-            self._disp_row_to_dat_row = r2r = {}
             for color, section_members in category_info:
                 if color is None:
                     qt_color = Qt.black
@@ -243,30 +249,16 @@ class GridCanvas:
                         continue
                     r2r[disp_row] = data_row
                     seen_data_rows.add(data_row)
-                    self.label_colors[disp_row] = qt_color
+                    self.custom_label_colors[data_row] = qt_color
                     self.existing_row_labels.append(self.row_labels[data_row])
                     disp_row += 1
             for data_row, label in enumerate(self.row_labels):
                 if data_row not in seen_data_rows:
                     if data_row not in self.empty_rows:
                         r2r[disp_row] = data_row
-                        self.label_colors[disp_row] = Qt.darkGray
                         self.existing_row_labels.append(self.row_labels[data_row])
                         disp_row += 1
-        self._refresh_cell_contents()
-        width, height = self.font_pixels
-        cur_data_to_disp = { v:k for k,v in self._disp_row_to_dat_row.items() }
-        def update_items(depiction_dict):
-            new_depiction_dict = {}
-            for row_col, depiction in depiction_dict.items():
-                prev_row, prev_col = row_col
-                new_row = cur_data_to_disp[prev_disp_to_data[prev_row]]
-                displacement = (new_row - prev_row) * height
-                depiction.moveBy(0, displacement)
-                new_depiction_dict[(new_row, prev_col)] = depiction
-            return new_depiction_dict
-        self.chosen_cells = update_items(self.chosen_cells)
-        self.selection_items = update_items(self.selection_items)
+        self._refresh_cell_contents(prev_disp_to_data)
 
     def choose_from_seq(self, seq):
         import string
@@ -606,6 +598,12 @@ class GridCanvas:
         self.resprop_tool.tool_window.shown = True
 
     def state(self):
+        def rgb(c):
+            from Qt.QtGui import QColor
+            if not isinstance(c, QColor):
+                # presumably Qt global color
+                c = QColor(c)
+            return (c.red(), c.green(), c.blue())
         return {
             'chosen cells': list(self.chosen_cells.keys()),
             'mouse selects': self.mouse_selects.isChecked(),
@@ -758,8 +756,7 @@ class GridCanvas:
                 disp_row += 1
         if not hasattr(self, 'default_label_colors'):
             from Qt.QtCore import Qt
-            self.default_label_colors = [Qt.black] * len(self.existing_row_labels)
-        self.label_colors = self.default_label_colors[:]
+            self.default_label_colors = { i: Qt.black for i in range(len(self.row_labels)) }
 
     def _display_row_to_data_row(self, display_row):
         return self._disp_row_to_dat_row[display_row]
@@ -810,7 +807,7 @@ class GridCanvas:
         # in same order though
         return [seq for seq in self.alignment.seqs if seq in seqs]
 
-    def _refresh_cell_contents(self):
+    def _refresh_cell_contents(self, prev_disp_to_data=None):
         from Qt.QtGui import QBrush
         divisor = sum(self.weights)
         rows, columns = self.grid_data.shape
@@ -828,7 +825,15 @@ class GridCanvas:
                     pos_args = col * width, y, y_adjust
                 val = self.grid_data[data_row,col]
                 fraction = val / divisor
-                rect_brush, text_brush = self._cell_brushes(fraction)
+                if self.custom_cell_colors is None:
+                    rect_brush, text_brush = self._cell_brushes(fraction)
+                else:
+                    try:
+                        rect_color, text_color = self.custom_cell_colors[(data_row, col)]
+                    except KeyError:
+                        rect_brush, text_brush = self._cell_brushes(fraction)
+                    else:
+                        rect_brush, text_brush = QBrush(rect_color), QBrush(text_color)
                 rect.setBrush(rect_brush)
                 if cell_text is None:
                     if val == 0.0:
@@ -853,8 +858,30 @@ class GridCanvas:
             label_width = self.font_metrics.horizontalAdvance(text + ' ')
             label_text.setPos(0, 0)
             label_text.moveBy((self.max_label_width - label_width) / 2, y + y_adjust)
-            label_text.setBrush(QBrush(self.label_colors[displayed_row]))
+            if self.custom_label_colors is None:
+                label_color = self.default_label_colors[data_row]
+            else:
+                try:
+                    label_color = self.custom_label_colors[data_row]
+                except KeyError:
+                    from Qt.QtCore import Qt
+                    label_color = Qt.darkGray
+            label_text.setBrush(QBrush(label_color))
             y += height
+        width, height = self.font_pixels
+        cur_data_to_disp = { v:k for k,v in self._disp_row_to_dat_row.items() }
+        if prev_disp_to_data is not None:
+            def update_items(depiction_dict):
+                new_depiction_dict = {}
+                for row_col, depiction in depiction_dict.items():
+                    prev_row, prev_col = row_col
+                    new_row = cur_data_to_disp[prev_disp_to_data[prev_row]]
+                    displacement = (new_row - prev_row) * height
+                    depiction.moveBy(0, displacement)
+                    new_depiction_dict[(new_row, prev_col)] = depiction
+                return new_depiction_dict
+            self.chosen_cells = update_items(self.chosen_cells)
+            self.selection_items = update_items(self.selection_items)
 
     def _report_chosen_seqs(self):
         if not self.chosen_cells:
