@@ -70,7 +70,9 @@ dir:	Makefile.dependencies
 $(SUBDIR_BUILD): dir
 
 install:
+ifndef BUNDLE_BUILDER_INSTALLED
 	$(MAKE) -C bundle_builder build
+endif
 ifdef NO_DOGFOODING
 	$(MAKE) phased-build
 else
@@ -80,7 +82,15 @@ else
 	$(MAKE) build
 endif
 	cd $(SYNC_DIR) && $(APP_PIP_INSTALL) *.whl
+	# The installed bundle cache is only used while it is newer than this
+	# file, which installing a bundle with ChimeraX writes.  Bundles here may
+	# all be installed without ChimeraX, so write it before the cache is
+	# rebuilt; without it, every start rebuilds the cache.
+	mkdir -p "$(app_datadir)"
+	date > "$(app_datadir)/install-timestamp"
+ifndef DEFER_TOOLSHED_RELOAD
 	$(APP_PYTHON_EXE) -m chimerax.core --exit --nogui --silent --cmd "toolshed reload installed"
+endif
 
 # With NO_DOGFOODING (see Makefile.bundle), the same as "build", but split
 # into two sub-makes that share the jobserver, so the total number of jobs is
@@ -121,10 +131,10 @@ c.phase:
 PY_PHASE_JOBS = 6
 # Most of that fraction of a second is importing setuptools, so those whose
 # Makefile adds nothing to Makefile.bundle are built by one bundle_builder,
-# which imports it once and forks a child for each.  Windows has no fork.
-ifndef WIN32
+# which imports it once and forks a child for each. On Windows it launches
+# isolated Python subprocesses instead, still avoiding a make and its shells
+# for every plain bundle. Bundles with custom Makefile steps stay on make.
 PY_BATCH_SUBDIRS = $(filter $(PLAIN_SUBDIRS),$(PY_SUBDIRS))
-endif
 PY_MAKE_SUBDIRS = $(filter-out $(PY_BATCH_SUBDIRS),$(PY_SUBDIRS))
 py.phase:
 	$(MAKE) -j$(PY_PHASE_JOBS) $(PY_MAKE_SUBDIRS:=.build) \
