@@ -209,7 +209,7 @@ class MetalGeomTool(ToolInstance):
         self.gdr_col = gt.add_column("Distance RMSD", lambda g: geom_dist_eval(g, self.metals_menu.value,
             self.sel_coordination_atoms, self._gde_cache)[0], format="%.3f  ", justification="decimal",
             header_justification="center")
-        gt.launch(select_mode=QAbstractItemView.SelectionMode.SingleSelection)
+        gt.launch()
         gt.selection_changed.connect(lambda *args, gt=gt: self.geometry_depiction(gt.selected))
         gt.sort_by(self.gdr_col, gt.SORT_ASCENDING)
         tables_layout.addWidget(gt)
@@ -220,6 +220,7 @@ class MetalGeomTool(ToolInstance):
         layout.addStretch(1)
 
         controls_layout = QVBoxLayout()
+        controls_layout.setSpacing(0)
         layout.addLayout(controls_layout)
 
         controls_layout.addStretch(1)
@@ -297,6 +298,31 @@ class MetalGeomTool(ToolInstance):
 
         controls_layout.addStretch(1)
 
+        add_layout = QHBoxLayout()
+        add_layout.setContentsMargins(0,0,0,0)
+        controls_layout.addLayout(add_layout)
+        add_layout.addStretch(1)
+        add_but = QPushButton("Add")
+        add_but.clicked.connect(self.add_water)
+        add_layout.addWidget(add_but)
+        add_layout.addWidget(QLabel(" water oxygens at unfilled sites"))
+        add_layout.addStretch(1)
+        dist_layout = QHBoxLayout()
+        dist_layout.setContentsMargins(0,0,0,0)
+        controls_layout.addLayout(dist_layout)
+        dist_layout.addStretch(1)
+        dist_layout.addWidget(QLabel("at a distance of "))
+        self.water_dist_box = wd_box = QDoubleSpinBox()
+        wd_box.setDecimals(2)
+        wd_box.setRange(0.0, 99.99)
+        wd_box.setSingleStep(0.1)
+        wd_box.setSuffix("\N{ANGSTROM SIGN}")
+        wd_box.setValue(session_data["settings"]["water dist"] if session_data else 2.5)
+        dist_layout.addWidget(wd_box)
+        dist_layout.addStretch(1)
+
+        controls_layout.addStretch(1)
+
         layout.addStretch(1)
 
         # Explicit call to populate_table apparently unnecessary due to metal menu dealyed callback
@@ -323,6 +349,38 @@ class MetalGeomTool(ToolInstance):
         include.update(new_ligands)
         exclude.difference_update(new_ligands)
         self._populate_table()
+
+    def add_water(self):
+        geoms = self.geometry_table.selected
+        if not geoms:
+            return tool_user_error("No geometry chosen")
+        if len(geoms) > 1:
+            return tool_user_error("Multiple geometries chosen; choose only one")
+        geom = geoms[0]
+        metal = self.metals_menu.value
+        ligands = self.sel_coordination_atoms
+        if len(ligands) < 2:
+            return tool_user_error("Need at least two coordinating atoms to orient geometry")
+        if len(ligands) >= geom.coordination_number:
+            return tool_user_error("No unfilled sites for %s geometry" % geom)
+        length = self.water_dist_box.value()
+        rmsd, center, vecs = geom_dist_eval(geom, metal, ligands)
+        from chimerax.atomic.struct_edit import add_atom
+        waters = []
+        chain = metal.residue.chain_id
+        s = metal.structure
+        oxy_res_num = 1
+        for r in s.residues:
+            if r.chain_id == chain and r.number >= oxy_res_num
+                oxy_res_num = r.number + 1
+        from chimerax.atomic import Element
+        oxygen = Element.get_element("O")
+        from chimerax.atomic.colors import element_color
+        o_color = element_color(oxygen.number)
+        for vec in vecs[len(ligands):]:
+            res = s.new_residue("HOH", chain, oxy_res_num)
+            oxy_res_num += 1
+            #TODO
 
     def delete(self):
         for handler in self.handlers:
@@ -366,11 +424,8 @@ class MetalGeomTool(ToolInstance):
             bild_string += b".color %g %g %g\n" % tuple(rgb)
             rmsd, center, vecs = geom_dist_eval(geom, metal, ligands, self._gde_cache)
             for vec in vecs:
-                print("center:", center)
-                print("vec:", vec)
                 v = center + vec
                 bild_string += b".arrow %g %g %g %g %g %g .1 .2 .9\n" % (*center, *v)
-        print(bild_string)
         import io
         bild = io.BytesIO(bild_string)
         from chimerax.bild.bild import read_bild
@@ -822,7 +877,7 @@ def geom_dist_eval(geom, metal, ligands, gde_cache):
                 nv = correspondences[tuple(lv)]
                 ideal_vecs.append((xf * nv) * length(lc - mc))
             ideal_pts = array([origin] + [origin + iv for iv in ideal_vecs])
-            rmsd_xf, rmsd = align_points(real_pts, ideal_pts)
+            rmsd_xf, rmsd = align_points(ideal_pts, real_pts)
             if best_rmsd == None or rmsd < best_rmsd:
                 best_rmsd = rmsd
                 # have to also supply vectors for the ideal
@@ -832,12 +887,12 @@ def geom_dist_eval(geom, metal, ligands, gde_cache):
                 for i, nv in enumerate(geom.norm_vecs):
                     if i in used:
                         continue
-                    unfilled.append(rmsd_xf * ((xf * nv) * avg_len))
+                    unfilled.append(rmsd_xf.transform_vector((xf.transform_vector(nv) * avg_len)))
                 # add_water() method depends on unfilled being last
-                best_result = (best_rmsd, rmsd_xf * origin, [rmsd_xf * iv for iv in ideal_vecs] + unfilled)
+                #best_result = (best_rmsd, rmsd_xf * origin, [rmsd_xf * iv for iv in ideal_vecs] + unfilled)
+                best_result = (best_rmsd, rmsd_xf * origin, [rmsd_xf.transform_vector(iv) for iv in ideal_vecs] + unfilled)
     #(4) return lowest RMSD pairing
     gde_cache[key] = best_result
-    print(geom, best_result)
     return best_result
 
 # there is also an (unused) bestAngleGeom in the Chimera source code
