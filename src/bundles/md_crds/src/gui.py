@@ -64,6 +64,10 @@ def fill_context_menu(menu, parent_tool_window, structure):
     plot_action = menu.addAction("Plot")
     from .plot_gui import show_plot_dialog
     plot_action.triggered.connect(lambda *args, tw=parent_tool_window, s=structure: show_plot_dialog(tw, s))
+    occupancy_action = menu.addAction("Calculate Occupancy")
+    from .occupancy_gui import show_occupancy_launcher
+    occupancy_action.triggered.connect(lambda *args, tw=parent_tool_window, s=structure:
+        show_occupancy_launcher(tw, s))
     cluster_action = menu.addAction("Cluster Frames")
     from .cluster_gui import show_cluster_launcher
     cluster_action.triggered.connect(lambda *args, tw=parent_tool_window, s=structure:
