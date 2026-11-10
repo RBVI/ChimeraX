@@ -569,8 +569,12 @@ class ItemTable(QTableView):
                 self._data = self._data[:i] + [datum] + self._data[i:]
                 self._table_model.endInsertRows()
         final_selection = set([d for d in self._data if d in initial_selection])
-        self.selected = final_selection
-        if len(final_selection) != len(initial_selection):
+        # use this test to prevent an unchanged selection from emitting a signal
+        # to an empty selection and then another back to the original selection
+        if final_selection != initial_selection:
+            self.blockSignals(True)
+            self.selected = final_selection
+            self.blockSignals(False)
             self.selection_changed.emit([], list(initial_selection - final_selection))
         # fix up sorting
         # I feel like there's probably some better way to do this,

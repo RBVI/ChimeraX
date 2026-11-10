@@ -38,7 +38,7 @@ class MetalGeomSettings(Settings):
 
 class MetalGeomTool(ToolInstance):
 
-    #help = "help:user/tools/thermalellipsoids.html"
+    #TODO: help = "help:user/tools/thermalellipsoids.html"
     coord_limit = 4.0
 
     def __init__(self, session, tool_name, *, session_data=None):
@@ -313,8 +313,8 @@ class MetalGeomTool(ToolInstance):
         dist_layout.addStretch(1)
         dist_layout.addWidget(QLabel("at a distance of "))
         self.water_dist_box = wd_box = QDoubleSpinBox()
-        wd_box.setDecimals(2)
-        wd_box.setRange(0.0, 99.99)
+        wd_box.setDecimals(3)
+        wd_box.setRange(0.0, 99.999)
         wd_box.setSingleStep(0.1)
         wd_box.setSuffix("\N{ANGSTROM SIGN}")
         wd_box.setValue(session_data["settings"]["water dist"] if session_data else 2.5)
@@ -364,23 +364,28 @@ class MetalGeomTool(ToolInstance):
         if len(ligands) >= geom.coordination_number:
             return tool_user_error("No unfilled sites for %s geometry" % geom)
         length = self.water_dist_box.value()
-        rmsd, center, vecs = geom_dist_eval(geom, metal, ligands)
+        rmsd, center, vecs = geom_dist_eval(geom, metal, ligands, self._gde_cache)
         from chimerax.atomic.struct_edit import add_atom
         waters = []
         chain = metal.residue.chain_id
         s = metal.structure
         oxy_res_num = 1
         for r in s.residues:
-            if r.chain_id == chain and r.number >= oxy_res_num
+            if r.chain_id == chain and r.number >= oxy_res_num:
                 oxy_res_num = r.number + 1
         from chimerax.atomic import Element
         oxygen = Element.get_element("O")
         from chimerax.atomic.colors import element_color
         o_color = element_color(oxygen.number)
+        from chimerax.geometry import normalize_vector
         for vec in vecs[len(ligands):]:
             res = s.new_residue("HOH", chain, oxy_res_num)
             oxy_res_num += 1
-            #TODO
+            vec = length * normalize_vector(vec)
+            waters.append(add_atom("O", oxygen, res, center+vec, alt_loc=metal.alt_loc))
+            waters[-1].draw_mode = ligands[0].draw_mode
+            waters[-1].color = o_color
+        self.add_ligands(waters)
 
     def delete(self):
         for handler in self.handlers:
@@ -642,7 +647,6 @@ class MetalGeomTool(ToolInstance):
             self.coordination_table.data = []
             self.include_ligand_button.setEnabled(False)
             self.exclude_ligand_button.setEnabled(False)
-            #TODO: set widget states for no metal
             return
         self.include_ligand_button.setEnabled(True)
         self.exclude_ligand_button.setEnabled(True)
@@ -661,9 +665,6 @@ class MetalGeomTool(ToolInstance):
         if data != self.coordination_table.data:
             self.coordination_table.data = data
             self.coordination_table.resizeColumnsToContents()
-
-            #TODO: fix up tables
-
             # focus view based on geom data
             self._focus([metal] + data)
 
@@ -718,7 +719,17 @@ class MetalGeomTool(ToolInstance):
             run(self.session, "~sel")
 
         self._set_geom_table_data(coord_atoms)
-        #TODO: interact with geometry table
+        if coord_atoms:
+            best_geom = self._best_geom[self.coordination_table.selected[0]]
+            if best_geom:
+                self.geometry_table.selected = [best_geom]
+            else:
+                self.geometry_table.selected = []
+            mc = self.metals_menu.value.coord
+            from chimerax.geometry import length
+            avg_len = sum([length(a.coord - mc) for a in coord_atoms]) / len(coord_atoms)
+            self.water_dist_box.setValue(avg_len)
+        self.geometry_depiction(self.geometry_table.selected)
 
     def _toggle_param_display(self):
         want_hidden = self._sop_but_texts.index(self.sop_button.text()) == 1
