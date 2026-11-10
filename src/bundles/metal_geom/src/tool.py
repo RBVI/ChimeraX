@@ -39,11 +39,16 @@ class MetalGeomSettings(Settings):
 class MetalGeomTool(ToolInstance):
 
     #TODO: help = "help:user/tools/thermalellipsoids.html"
+    SESSION_SAVE = True
     coord_limit = 4.0
 
-    def __init__(self, session, tool_name, *, session_data=None):
+    def __init__(self, session, tool_name, **kw):
         ToolInstance.__init__(self, session, tool_name)
+        if not kw:
+            # being called directly rather than during session restore
+            self.finalize_init(session, **kw)
 
+    def finalize_init(self, session, *, session_data=None):
         from chimerax.atomic import get_triggers
         self.handlers = [get_triggers().add_handler('changes', self._atom_cb)]
 
@@ -78,7 +83,7 @@ class MetalGeomTool(ToolInstance):
         self.metals_menu = AtomMenuButton(session, list_func=list_metals, add_numbering=True,
             autoselect=AtomMenuButton.AUTOSELECT_FIRST)
         if session_data:
-            metal = session_data["settings"]["metal"]
+            metal = session_data["metal"]
             if metal:
                 self.metals_menu.value = metal
         self.metals_menu.value_changed.connect(self._populate_table)
@@ -128,11 +133,11 @@ class MetalGeomTool(ToolInstance):
         ctb_layout.setContentsMargins(0,0,0,0)
         ct_box.setLayout(ctb_layout)
         self.screen_unfilled_box = su_box = QCheckBox("Screen unfilled geometries")
-        su_box.setChecked(session_data["settings"]["screen unfilled"] if session_data else False)
+        su_box.setChecked(session_data["screen unfilled"] if session_data else False)
         su_box.toggled.connect(self._update_coordination_table)
         ctb_layout.addWidget(su_box, 0, 0, alignment=Qt.AlignLeft)
         self.screen_overcrowded_box = so_box = QCheckBox('Screen "overcrowded" geometries')
-        so_box.setChecked(session_data["settings"]["screen overcrowded"] if session_data else True)
+        so_box.setChecked(session_data["screen overcrowded"] if session_data else True)
         so_box.toggled.connect(self._update_coordination_table)
         ctb_layout.addWidget(so_box, 1, 0, alignment=Qt.AlignLeft)
         self._sop_but_texts = [ "Show parameters", "Hide parameters" ]
@@ -167,7 +172,7 @@ class MetalGeomTool(ToolInstance):
         for item in menu_items:
             lig_pos_menu.addAction(item)
         lp_but.setMenu(lig_pos_menu)
-        lp_but.setText(self._lig_pos_val_to_label[session_data["settings"]["ligand position"]
+        lp_but.setText(self._lig_pos_val_to_label[session_data["ligand position"]
             if session_data else getattr(self.settings, self.settings.LIG_POS)])
         lig_pos_menu.triggered.connect(lambda act, *args, but=lp_but: but.setText(act.text()))
         lig_pos_menu.triggered.connect(self._param_change_cb)
@@ -181,7 +186,7 @@ class MetalGeomTool(ToolInstance):
         ls_box.setRange(0.0, 99.99)
         ls_box.setSingleStep(0.1)
         ls_box.setSuffix("\N{ANGSTROM SIGN}")
-        ls_box.setValue(session_data["settings"]["ligand separation"]
+        ls_box.setValue(session_data["ligand separation"]
             if session_data else getattr(self.settings, self.settings.LIG_SEP))
         ls_box.valueChanged.connect(self._param_change_cb)
         sep_param_layout.addWidget(ls_box)
@@ -232,7 +237,7 @@ class MetalGeomTool(ToolInstance):
         self.transparency_slider.set_right_text("transparent")
         self.transparency_slider.valueChanged.connect(self._transparency_cb)
         if session_data:
-            self.transparency_slider.setValue(session_data["settings"]["metal transparency"])
+            self.transparency_slider.setValue(session_data["metal transparency"])
         self._color_cache = (None, None)
         controls_layout.addWidget(self.transparency_slider)
 
@@ -241,7 +246,7 @@ class MetalGeomTool(ToolInstance):
         gbox = QGroupBox("Coordination Table Atoms")
         self._user_ligand_data = {}
         if session_data:
-            for metal, data in session_data["settings"]["user ligand data"]:
+            for metal, data in session_data["user ligand data"]:
                 included, excluded = data
                 self._user_ligand_data[metal] = (set(included), set(excluded))
         gb_layout = QVBoxLayout()
@@ -317,7 +322,7 @@ class MetalGeomTool(ToolInstance):
         wd_box.setRange(0.0, 99.999)
         wd_box.setSingleStep(0.1)
         wd_box.setSuffix("\N{ANGSTROM SIGN}")
-        wd_box.setValue(session_data["settings"]["water dist"] if session_data else 2.5)
+        wd_box.setValue(session_data["water dist"] if session_data else 2.5)
         dist_layout.addWidget(wd_box)
         dist_layout.addStretch(1)
 
@@ -325,10 +330,11 @@ class MetalGeomTool(ToolInstance):
 
         layout.addStretch(1)
 
-        # Explicit call to populate_table apparently unnecessary due to metal menu dealyed callback
+        # Explicit call to populate_table apparently unnecessary due to metal menu delayed callback
         #self._populate_table()
         if session_data:
-            ct.process_session_info(session_data["coord_table_data"])
+            ct.process_session_info(session_data["coord table data"])
+            gt.process_session_info(session_data["geom table data"])
 
         tw.manage(placement=None)
         self.status = tw.status
@@ -449,6 +455,12 @@ class MetalGeomTool(ToolInstance):
         exclude.update(sel_atoms)
         self._populate_table()
 
+    @classmethod
+    def restore_snapshot(cls, session, data):
+        inst = super().restore_snapshot(session, data['ToolInstance'])
+        inst.finalize_init(session, session_data=data)
+        return inst
+
     @property
     def sel_coordination_atoms(self):
         ct = self.coordination_table
@@ -457,6 +469,23 @@ class MetalGeomTool(ToolInstance):
             return []
         sorted_data = ct.sorted_data
         return sorted_data[:sorted_data.index(sel[0])+1]
+
+    def take_snapshot(self, session, flags):
+        data = {
+            'ToolInstance': ToolInstance.take_snapshot(self, session, flags),
+            "metal": self.metals_menu.value,
+            "metal transparency": self.transparency_slider.value(),
+            "user ligand data":, self._user_ligand_data,
+            "screen unfilled": self.screen_unfilled_box.isChecked(),
+            "screen overcrowded": self.screen_overcrowded_box.isChecked(),
+            "ligand position": getattr(self.settings, self.settings.LIG_POS),
+            "ligand separation": getattr(self.settings, self.settings.LIG_SEP),
+            "show ideal": self.show_ideal_box.isChecked(),
+            "water dist": self.water_dist_box.value(),
+            "coord table data": self.coordination_table.session_info(),
+            "geom table data": self.geometry_table.session_info(),
+        }
+        return data
 
     def _atom_cb(self, trig_name, changes):
         if changes.num_deleted_atoms() == 0:
