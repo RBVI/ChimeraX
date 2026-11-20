@@ -508,6 +508,21 @@ class GridCanvas:
             self._choose_cell(row, col)
         check_box = self.mouse_selects if state['mouse selects'] else self.mouse_chooses
         check_box.setChecked(True)
+        from Qt.QtGui import QColor
+        if 'custom cell colors' in state:
+            prev_disp_to_data = self._disp_row_to_dat_row.copy()
+            if state['custom cell colors'] is None:
+                self.custom_cell_colors = None
+            else:
+                self.custom_cell_colors = { k:(QColor(*v[0]),QColor(*v[1]))
+                    for k,v in state['custom cell colors'].items() }
+            if state['custom label colors'] is None:
+                self.custom_label_colors = None
+            else:
+                self.custom_label_colors = { k:QColor(*v)
+                    for k,v in state['custom label colors'].items() }
+            self._disp_row_to_dat_row = state['display row to data row']
+            self._refresh_cell_contents(prev_disp_to_data)
 
     def save_csv_file(self):
         from chimerax.ui.widgets import get_csv_info
@@ -604,8 +619,20 @@ class GridCanvas:
                 # presumably Qt global color
                 c = QColor(c)
             return (c.red(), c.green(), c.blue())
+        # get the data needed to make a _refresh_cell_contents call
+        if self.custom_cell_colors is None:
+            ccc_val = None
+        else:
+            ccc_val = { k:(rgb(v[0]), rgb(v[1])) for k,v in self.custom_cell_colors.items() }
+        if self.custom_label_colors is None:
+            clc_val = None
+        else:
+            clc_val = { k:rgb(v) for k,v in self.custom_label_colors.items() }
         return {
             'chosen cells': list(self.chosen_cells.keys()),
+            'custom cell colors': ccc_val,
+            'custom label colors': clc_val,
+            'display row to data row': self._disp_row_to_dat_row,
             'mouse selects': self.mouse_selects.isChecked(),
         }
 
