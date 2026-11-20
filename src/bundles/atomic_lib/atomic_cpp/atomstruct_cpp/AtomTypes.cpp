@@ -865,7 +865,7 @@ t0 = t1;
                                     continue;
                                 if (sqlen > p4n2c)
                                     continue;
-                                if (bondee->idatm_type() == "Cac")
+                                if (bondee->idatm_type() == "Cac" || bondee->idatm_type() == "C1")
                                     continue;
                                 if (bondee->idatm_type() == "C2" || bondee->idatm_type() == "C") {
                                     bool grand_sp2 = false;
@@ -1731,15 +1731,17 @@ t0 = t1;
                         protonatable_Ns.insert(a);
                     else if (best_assignment != NULL) {
                         // distinguish N2+/Npl
-                        if (aro && is_N2plus(best_assignment, a->bonds())) {
-                            // non-ring bond == 0
+                        if (is_N2plus(best_assignment, a->bonds())) {
                             a->set_computed_idatm_type("N2+");
-                            // type bonded isolated O as O3-
-                            if (a->bonds().size() == 3) {
-                                for (auto nb: a->neighbors()) {
-                                    if (nb->element() == Element::O
-                                    && nb->bonds().size() == 1)
-                                        nb->set_computed_idatm_type("O3-");
+                            if (aro)  {
+                                // non-ring bond is single
+                                // type bonded isolated O as O3-
+                                if (a->bonds().size() == 3) {
+                                    for (auto nb: a->neighbors()) {
+                                        if (nb->element() == Element::O
+                                        && nb->bonds().size() == 1)
+                                            nb->set_computed_idatm_type("O3-");
+                                    }
                                 }
                             }
                         }
@@ -2064,8 +2066,8 @@ t0 = t1;
                         my_d2 -= bondee->coord().sqdistance(grand_bondee->coord());
                         break;
                     }
-                    if (my_d2 > 0.0) {
-                        // N2 bond longer on C2 side -- looks like single bond
+                    if (my_d2 < 0.0) {
+                        // N2 bond shorter on C2 side -- looks like a double bond
                         Ng_plus_candidates.clear();
                         break;
                     }
@@ -2341,6 +2343,73 @@ t0 = t1;
 #ifdef TIME_PASSES
 t1 = clock();
 std::cerr << "pass 11 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n";
+t0 = t1;
+#endif
+
+    // "pass 12":  yet another non-IDATM pass. Check that "uncertain" Npl atoms
+    // (not templated, not in a planar ring, not hand assigned) are not in fact N2/N2+
+    for (auto a: untyped_atoms) {
+
+        if (a->idatm_type() != "Npl")
+            continue;
+        
+        if (planar_ring_atoms.find(a) != planar_ring_atoms.end())
+            continue;
+
+        if (a->idatm_is_explicit())
+            continue;
+
+        // I don't think 2-hydrogen Npls can be N2+, but even if they can they should
+        // be done in a later pass since there is too much of a chance of a race 
+        // condition where the 2-hydrogen Npls get turned into N2+ rather than the
+        // 2+ heavy-atom neighbor Npls, which are the ones likely to actually be N2+
+        if (heavys[a] < 2)
+            continue;
+
+        const int search_limit = 4;
+        for (auto anb: a->neighbors()) {
+            Atom::IdatmInfoMap::const_iterator anbi = info_map.find(anb->idatm_type());
+            if (anbi == info_map.end() || (*anbi).second.geometry != 3)
+                continue;
+            if (anb->idatm_type() == "Npl" || anb->idatm_type() == "Car")
+                continue;
+            int wave = 0;
+            std::set<Atom*> seen = { a, anb };
+            std::set<Atom*> current_wave = { anb };
+            bool branch_ended = false;
+            while (wave++ < search_limit) {
+                std::set<Atom*> next_wave;
+                for (auto cur: current_wave) {
+                    auto wave_size = next_wave.size();
+                    for (auto nb: cur->neighbors()) {
+                        Atom::IdatmInfoMap::const_iterator nbi = info_map.find(nb->idatm_type());
+                        if (nbi == info_map.end() || (*nbi).second.geometry != 3)
+                            continue;
+                        if (nb->idatm_type() == "Npl" || nb->idatm_type() == "Car")
+                            continue;
+                        if (seen.find(nb) != seen.end())
+                            continue;
+                        next_wave.insert(nb);
+                    }
+                    if (next_wave.size() == wave_size) {
+                        if (wave % 2 == 1) {
+                            a->set_computed_idatm_type(a->neighbors().size() > 2 ? "N2+" : "N2");
+                        }
+                        branch_ended = true;
+                        break;
+                    }
+                }
+                if (branch_ended)
+                    break;
+                current_wave = next_wave;
+            }
+            if (a->idatm_type() != "Npl")
+                break;
+        }
+    }
+#ifdef TIME_PASSES
+t1 = clock();
+std::cerr << "pass 12 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n";
 t0 = t1;
 #endif
 
