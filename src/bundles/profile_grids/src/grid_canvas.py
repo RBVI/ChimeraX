@@ -504,8 +504,6 @@ class GridCanvas:
         self._update_scene_rects()
 
     def restore_state(self, state):
-        for row, col in state['chosen cells']:
-            self._choose_cell(row, col)
         check_box = self.mouse_selects if state['mouse selects'] else self.mouse_chooses
         check_box.setChecked(True)
         from Qt.QtGui import QColor
@@ -523,6 +521,9 @@ class GridCanvas:
                     for k,v in state['custom label colors'].items() }
             self._disp_row_to_dat_row = state['display row to data row']
             self._refresh_cell_contents(prev_disp_to_data)
+        # since the data is for displayed rows, do this after rows are ordered
+        for row, col in state['chosen cells']:
+            self._choose_cell(row, col)
 
     def save_csv_file(self):
         from chimerax.ui.widgets import get_csv_info
