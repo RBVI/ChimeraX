@@ -520,6 +520,7 @@ class GridCanvas:
                 self.custom_label_colors = { k:QColor(*v)
                     for k,v in state['custom label colors'].items() }
             self._disp_row_to_dat_row = state['display row to data row']
+            self.existing_row_labels = state['existing row labels']
             self._refresh_cell_contents(prev_disp_to_data)
         # since the data is for displayed rows, do this after rows are ordered
         for row, col in state['chosen cells']:
@@ -634,6 +635,7 @@ class GridCanvas:
             'custom cell colors': ccc_val,
             'custom label colors': clc_val,
             'display row to data row': self._disp_row_to_dat_row,
+            'existing row labels': self.existing_row_labels,
             'mouse selects': self.mouse_selects.isChecked(),
         }
 
