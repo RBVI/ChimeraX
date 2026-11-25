@@ -30,11 +30,11 @@ REST_SUBDIRS = add_charge addh alignment_algs alignment_headers \
 	  dist_monitor dock_prep dssp \
 	  emdb_sff esmfold file_history function_key \
 	  geometry gltf graphics \
-	  hbonds help_viewer hkcage ihm image_formats imod \
+	  hbonds help_viewer hkcage image_formats imod \
 	  interfaces items_inspection io label iupac \
 	  kvfinder lighting_gui list_info log looking_glass maestro \
 	  map map_data map_eraser map_filter map_fit map_series \
-	  markers mask match_align match_maker mcopy mcp_server md_crds \
+	  markers mask match_align match_maker mcopy mcp_server \
 	  meeting minimize mlp model_series \
 	  mmcif model_archive model_panel modeller \
 	  mol2 mole morph mouse_modes movie mutation_scores nmrstar \
