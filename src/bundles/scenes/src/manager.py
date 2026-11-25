@@ -22,9 +22,12 @@
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
 
-from typing import Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
 from chimerax.core.state import StateManager
-from .scene import Scene
+if TYPE_CHECKING:
+    from .scene import Scene
 from chimerax.core.models import REMOVE_MODELS
 from .triggers import activate_trigger, SAVED, DELETED, RENAMED, RESTORED
 
@@ -90,6 +93,7 @@ class SceneManager(StateManager):
         if self.scene_exists(scene_name):
             self.get_scene(scene_name).init_from_session()
         else:
+            from .scene import Scene
             self.scenes.append(Scene(self.session, scene_name))
             self.num_saved_scenes += 1
         activate_trigger(SAVED, scene_name)
@@ -149,6 +153,21 @@ class SceneManager(StateManager):
     def scene_relevant_models(self):
         return [m for m in self.session.models if m.SESSION_SAVE]
 
+    @property
+    def scene_state_managers(self):
+        """
+        Session state managers, by tag, that take part in scenes.  A state manager opts in
+        by defining restore_scene(scene_data), where scene_data is what its
+        take_snapshot(session, State.SCENE) returned, or None if the manager did not exist
+        when the scene was saved.  It may also define
+        interpolate_scene(scene1_data, scene2_data, fraction, *, switchover=False).
+        """
+        return {
+            tag: mgr
+            for tag, mgr in self.session.state_managers_by_tag(StateManager).items()
+            if mgr is not self and hasattr(mgr, 'restore_scene')
+        }
+
     def _remove_models_cb(self, trig_name, models):
         """
         Callback for removing models from scenes.
@@ -185,6 +204,7 @@ class SceneManager(StateManager):
         Args:
             data (dict): The session data.
         """
+        from .scene import Scene
         self.clear()
         for scene_snapshot in data["scenes"]:
             scene = Scene.restore_snapshot(self.session, scene_snapshot)
@@ -308,6 +328,14 @@ class SceneManager(StateManager):
             if data1 is None and data2 is None:
                 continue
             model.interpolate_scene(data1, data2, fraction, switchover=(fraction >= 0.5))
+
+        for tag, mgr in self.scene_state_managers.items():
+            data1 = scene1.scene_managers.get(tag)
+            data2 = scene2.scene_managers.get(tag)
+            if hasattr(mgr, 'interpolate_scene'):
+                mgr.interpolate_scene(data1, data2, fraction, switchover=(fraction >= 0.5))
+            elif fraction >= 0.5:
+                mgr.restore_scene(data2)
 
     def _models_actually_moved(self, v1, v2):
         """
