@@ -294,9 +294,9 @@ class MetalGeomTool(ToolInstance):
         ideal_layout = QHBoxLayout()
         controls_layout.addLayout(ideal_layout)
         ideal_layout.addStretch(1)
-        self.geom_model = None
+        self.geom_model = session_data["geom model"] if session_data else None
         self.show_ideal_box = ideal_box = QCheckBox("Depict idealized geometry")
-        ideal_box.setChecked(False)
+        ideal_box.setChecked(session_data["show ideal"] if session_data else False)
         ideal_box.toggled.connect(self._show_geom_cb)
         ideal_layout.addWidget(ideal_box)
         ideal_layout.addStretch(1)
@@ -333,8 +333,9 @@ class MetalGeomTool(ToolInstance):
         # Explicit call to populate_table apparently unnecessary due to metal menu delayed callback
         #self._populate_table()
         if session_data:
-            ct.process_session_info(session_data["coord table data"])
-            gt.process_session_info(session_data["geom table data"])
+            self._populate_table(from_session=True)
+            ct.process_session_info(session_data["coord table state"])
+            gt.process_session_info(session_data["geom table state"])
 
         tw.manage(placement=None)
         self.status = tw.status
@@ -475,15 +476,17 @@ class MetalGeomTool(ToolInstance):
             'ToolInstance': ToolInstance.take_snapshot(self, session, flags),
             "metal": self.metals_menu.value,
             "metal transparency": self.transparency_slider.value(),
-            "user ligand data":, self._user_ligand_data,
+            "user ligand data": self._user_ligand_data,
             "screen unfilled": self.screen_unfilled_box.isChecked(),
             "screen overcrowded": self.screen_overcrowded_box.isChecked(),
             "ligand position": getattr(self.settings, self.settings.LIG_POS),
             "ligand separation": getattr(self.settings, self.settings.LIG_SEP),
             "show ideal": self.show_ideal_box.isChecked(),
             "water dist": self.water_dist_box.value(),
-            "coord table data": self.coordination_table.session_info(),
-            "geom table data": self.geometry_table.session_info(),
+            "coord table state": self.coordination_table.session_info(),
+            "geom table state": self.geometry_table.session_info(),
+            "geom model": self.geom_model,
+            "coord table data": self.coordination_table.data,
         }
         return data
 
@@ -650,7 +653,7 @@ class MetalGeomTool(ToolInstance):
             self.coordination_table.update_column(self.geom_col)
             self.coordination_table.resizeColumnsToContents()
 
-    def _populate_table(self, *args):
+    def _populate_table(self, *args, from_session=False):
         metal = self.metals_menu.value
 
         self.status("")
@@ -694,8 +697,9 @@ class MetalGeomTool(ToolInstance):
         if data != self.coordination_table.data:
             self.coordination_table.data = data
             self.coordination_table.resizeColumnsToContents()
-            # focus view based on geom data
-            self._focus([metal] + data)
+            if not from_session:
+                # focus view based on geom data
+                self._focus([metal] + data)
 
     def _show_geom_cb(self, checked):
         geoms = self.geometry_table.selected
