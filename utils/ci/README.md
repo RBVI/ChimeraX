@@ -15,3 +15,11 @@ The backport uses `git cherry-pick -x` and posts the outcome on the original PR.
 If a cherry-pick conflicts, use the instructions there to finish it manually.
 The repository must allow GitHub Actions to create pull requests. CI on a PR
 opened with the repository token may require a maintainer's approval.
+
+## Keeping a PR current with develop
+
+Add `auto-rebase` to an open PR from a branch in this repository that targets
+`develop`. GitHub tries to rebase it immediately and after each push to
+`develop`. Remove the label to opt out. A failed rebase links to the PR in the
+workflow summary. Resolve conflicts on the branch and push the resolution.
+Maintainers can retry from **Auto-rebase labeled PRs** in Actions.
