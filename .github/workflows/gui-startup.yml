@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update
           bash utils/set_up_ubuntu.sh
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          sudo apt-get install -y xvfb xauth x11-utils libgl1-mesa-dri
       - uses: Homebrew/actions/setup-homebrew@ceec4e8419bb3c97ce96e9dda7738499ed5f869d
         if: runner.os == 'macOS'
       - name: Set up macOS
@@ -71,10 +71,18 @@ jobs:
           hdiutil detach "/Volumes/3Dconnexion Software"
           MAKEOPTS="-j$(sysctl -n hw.logicalcpu)" make -j"$(sysctl -n hw.logicalcpu)" install-rbvi
       - name: Measure GUI startup on Ubuntu
+        id: ubuntu
         if: runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: xvfb-run -a python3 startup-harness/utils/ci/startup_time.py measure ChimeraX.app/bin/ChimeraX
+        run: |
+          if xvfb-run -a xdpyinfo > /dev/null; then
+            xvfb-run -a python3 startup-harness/utils/ci/startup_time.py measure-if-available ChimeraX.app/bin/ChimeraX
+          else
+            echo "::notice::Skipping Ubuntu startup profiling: virtual display unavailable."
+            echo null > samples.json
+          fi
+          if [[ $(cat samples.json) != null ]]; then echo "profile=true" >> "$GITHUB_OUTPUT"; fi
       - name: Measure GUI startup on macOS
         if: runner.os == 'macOS'
         run: python3 startup-harness/utils/ci/startup_time.py measure ChimeraX.app/Contents/bin/ChimeraX
@@ -85,6 +93,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/upload-artifact@v4
+        if: runner.os != 'Linux' || steps.ubuntu.outputs.profile == 'true'
         with:
           name: startup-profile-${{ matrix.os }}-${{ matrix.revision }}
           path: startup.prof

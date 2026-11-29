@@ -81,3 +81,37 @@ def test_publish_startup_without_package_size_label(startup, tmp_path, monkeypat
     args = gh.run.call_args
     assert args.args[0][3:5] == ["PATCH", "repos/owner/repo/issues/comments/1"]
     assert "### GUI startup time" in json.loads(args.kwargs["input"])["body"]
+
+
+@pytest.mark.parametrize("failed_launch", [0, 1])
+def test_optional_gui_skips_only_failed_warmup(startup, tmp_path, monkeypatch, failed_launch):
+    monkeypatch.chdir(tmp_path)
+    launches = 0
+
+    def launch(args, *, env, timeout, check):
+        nonlocal launches
+        if launches == failed_launch:
+            raise startup.subprocess.CalledProcessError(1, args)
+        launches += 1
+        Path(env["CHIMERAX_CI_READY"]).write_text(str(startup.time.monotonic_ns()))
+
+    monkeypatch.setattr(startup.subprocess, "run", launch)
+    if failed_launch:
+        with pytest.raises(startup.subprocess.CalledProcessError):
+            startup.measure(Path(__file__), optional_gui=True)
+    else:
+        startup.measure(Path(__file__), optional_gui=True)
+        assert json.loads(Path("samples.json").read_text()) is None
+
+
+def test_report_partial_ubuntu(startup, tmp_path, capsys):
+    for runner in ("ubuntu-24.04", "macos-15"):
+        for revision in ("base", "merge"):
+            path = tmp_path / f"startup-times-{runner}-{revision}"
+            path.mkdir()
+            samples = None if (runner, revision) == ("ubuntu-24.04", "merge") else [1_000_000] * 5
+            (path / "samples.json").write_text(json.dumps(samples))
+    startup.report(tmp_path)
+    table = capsys.readouterr().out
+    assert "| ubuntu-24.04 | 1.0 | GUI unavailable | — | — |" in table
+    assert "| macos-15 | 1.0 | 1.0 | +0.0 | +0.00% |" in table
