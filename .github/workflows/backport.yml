@@ -1,0 +1,61 @@
+name: Backport to release branches
+
+on:
+  workflow_run:
+    workflows: [Request release backport]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Merged develop PR with a backport label
+        required: true
+        type: number
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  backport:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/backport-request.yml')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: backport-PR-${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}
+    steps:
+      - name: Verify the merged PR and its current labels
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}
+          LABEL_PATTERN: '^backport:(release/v[0-9]+\.[0-9]+)$'
+        run: |
+          [[ "$REQUEST" =~ ^Backport\ PR\ \#([1-9][0-9]*)$ ]]
+          pr=${BASH_REMATCH[1]}
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" > "$RUNNER_TEMP/backport-pr.json"
+          if jq -e --arg pattern "$LABEL_PATTERN" '
+            .merged and .base.ref == "develop" and any(.labels[].name; test($pattern))
+          ' "$RUNNER_TEMP/backport-pr.json" > /dev/null; then
+            echo "pr=$pr" >> "$GITHUB_OUTPUT"
+            echo "pattern=$LABEL_PATTERN" >> "$GITHUB_OUTPUT"
+          else
+            echo "PR #$pr has no eligible backport request." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.source.outputs.pr
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Cherry-pick and open release PRs
+        id: ports
+        if: steps.source.outputs.pr
+        uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v5.0.0
+        with:
+          source_pr_number: ${{ steps.source.outputs.pr }}
+          label_pattern: ${{ steps.source.outputs.pattern }}
+          comment_style: summary
+      - name: Flag incomplete backports
+        if: steps.ports.outputs.was_successful == 'false'
+        run: exit 1
