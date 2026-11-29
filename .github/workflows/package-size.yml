@@ -58,7 +58,7 @@ jobs:
         if: runner.os == 'macOS'
         with:
           python-version: '3.13'
-      - name: Build unsigned macOS daily disk image
+      - name: Build macOS daily app
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -67,6 +67,28 @@ jobs:
           sudo installer -pkg "/Volumes/3Dconnexion Software/Install 3Dconnexion software.pkg" -target /
           hdiutil detach "/Volumes/3Dconnexion Software"
           MAKEOPTS="-j$(sysctl -n hw.logicalcpu)" make -j"$(sysctl -n hw.logicalcpu)" install-rbvi
+      - name: Install macOS test dependencies and prepare coverage
+        if: runner.os == 'macOS'
+        run: |
+          USE_COVERAGE=1 make pytest-install
+          make prepare-coverage
+      - name: Test both macOS executables
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: USE_COVERAGE=1 make pytest-both-exes
+      - name: Run macOS distribution tests
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: USE_COVERAGE=1 make pytest-app
+      - name: Report macOS coverage
+        if: runner.os == 'macOS'
+        run: make report-coverage
+      - name: Remove Python bytecode from the staged app
+        if: runner.os == 'macOS'
+        run: python3 -B -c 'from utils.clean_app import remove_pycache; remove_pycache("ChimeraX.app")'
+      - name: Build unsigned macOS daily disk image
+        if: runner.os == 'macOS'
+        run: |
           python3.13 -m pip install dmgbuild
           dmgbuild_dir=$(python3.13 -c 'import dmgbuild, pathlib; print(pathlib.Path(dmgbuild.__file__).parent)')
           patch --ignore-whitespace -d "$dmgbuild_dir" -N -p0 < utils/build/macos/dmgbuild.patch

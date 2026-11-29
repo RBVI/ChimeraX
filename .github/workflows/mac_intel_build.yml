@@ -148,6 +148,8 @@ jobs:
         run: |
           echo CHIMERAX_APP_NAME=ChimeraX_Canary.app >> $GITHUB_ENV
 
+      - name: Remove Python bytecode from the staged app
+        run: python3 -B -c 'from utils.clean_app import remove_pycache; remove_pycache("ChimeraX.app")'
       - name: Rename the generic ChimeraX.app to the build name and patch dmgbuildsettings
         shell: bash
         run: |

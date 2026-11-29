@@ -96,13 +96,13 @@ def repack_parmed(site_packages):
 
 def remove_pycache(chimerax_root):
     """remove unwanted __pycache__ directories"""
-    # cleanup -- remove __pycache__ directories
-    cache_dirs = []
-    for root, dirs, files in os.walk(chimerax_root):
+    for root, dirs, _ in os.walk(chimerax_root):
         if "__pycache__" in dirs:
-            cache_dirs.append(os.path.join(root, "__pycache__"))
-    for d in cache_dirs:
-        shutil.rmtree(d)
+            dirs.remove("__pycache__")
+            path = os.path.join(root, "__pycache__")
+            if not os.path.islink(path):
+                shutil.rmtree(path)
+
 
 
 TEST_DIRS = ("tests", "test")

@@ -157,9 +157,6 @@ def set_deployment_target(target):
 
 def sign_binaries(defaults):
 
-    # Distribution tests regenerate bytecode after clean_app has run.
-    subprocess.run(["/usr/bin/find", defaults.app_path, "-type", "d", "-name", "__pycache__",
-                    "-prune", "-exec", "/bin/rm", "-rf", "{}", "+"], check=True)
     keychain_unlock(defaults)
     try:
         # sign all executables, dynamic libraries and shared objects
