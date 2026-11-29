@@ -55,11 +55,12 @@ def recompress(gz_path, xz_path):
     with gzip.open(gz_path, "rb") as a, lzma.open(tmp, "rb") as b:
         while True:
             chunk = a.read(CHUNK)
-            if chunk != b.read(CHUNK):
-                os.remove(tmp)
-                raise RuntimeError("%s does not match %s" % (tmp, gz_path))
-            if not chunk:
+            matches = chunk == b.read(CHUNK)
+            if not matches or not chunk:
                 break
+    if not matches:
+        os.remove(tmp)
+        raise RuntimeError("%s does not match %s" % (tmp, gz_path))
     os.replace(tmp, xz_path)
 
 

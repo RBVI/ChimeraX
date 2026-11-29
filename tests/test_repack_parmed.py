@@ -142,14 +142,25 @@ def test_recompress_checks_contents(repack_parmed, tmp_path, monkeypatch):
     with gzip.open(gz, "wb") as f:
         f.write(b"[1, 2, 3]")
     real_open = lzma.open
+    reader = None
 
     def corrupting_open(path, mode="rb", **kw):
+        nonlocal reader
         f = real_open(path, mode, **kw)
         if "w" in mode:
             write = f.write
             f.write = lambda data: write(data.replace(b"2", b"9"))
+        else:
+            reader = f
         return f
 
+    real_remove = repack_parmed.os.remove
+
+    def remove_closed_file(path):
+        assert reader.closed
+        real_remove(path)
+
+    monkeypatch.setattr(repack_parmed.os, "remove", remove_closed_file)
     monkeypatch.setattr(repack_parmed.lzma, "open", corrupting_open)
 
     with pytest.raises(RuntimeError):
