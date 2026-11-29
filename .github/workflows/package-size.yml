@@ -1,0 +1,94 @@
+name: Package size
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, reopened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'package-size') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'package-size')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        revision: [base, merge]
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: package-size-${{ github.event.number }}-${{ matrix.os }}-${{ matrix.revision }}
+      cancel-in-progress: true
+    env:
+      BUILD_TYPE: daily
+      NO_DOGFOODING: "1"
+      NO_PREBUILT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision == 'base' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          bash utils/set_up_ubuntu.sh
+      - uses: Homebrew/actions/setup-homebrew@ceec4e8419bb3c97ce96e9dda7738499ed5f869d
+        if: runner.os == 'macOS'
+      - name: Set up macOS
+        if: runner.os == 'macOS'
+        run: bash utils/set_up_macos.sh
+      - uses: ./utils/ci/consolidated_cache
+        with:
+          platform: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
+          architecture: ${{ runner.os == 'Linux' && 'x86_64' || 'arm64' }}
+          cache_key: ''
+      - name: Build Ubuntu daily package
+        if: runner.os == 'Linux'
+        env:
+          PYOPENGL_PLATFORM: egl
+        run: |
+          MAKEOPTS="-j$(nproc)" make -j"$(nproc)" -f Makefile.ubuntu install-rbvi
+          make -f Makefile.ubuntu daily-package
+          stat -c %s ubuntu-24.04/ucsf-chimerax*.deb > package-bytes
+      - uses: actions/setup-python@v7
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.13'
+      - name: Build unsigned macOS daily disk image
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          hdiutil attach 3DxWareMac_v10-8-7_r3836.dmg -nobrowse -noverify -quiet
+          sudo installer -pkg "/Volumes/3Dconnexion Software/Install 3Dconnexion software.pkg" -target /
+          hdiutil detach "/Volumes/3Dconnexion Software"
+          MAKEOPTS="-j$(sysctl -n hw.logicalcpu)" make -j"$(sysctl -n hw.logicalcpu)" install-rbvi
+          python3.13 -m pip install dmgbuild
+          dmgbuild_dir=$(python3.13 -c 'import dmgbuild, pathlib; print(pathlib.Path(dmgbuild.__file__).parent)')
+          patch --ignore-whitespace -d "$dmgbuild_dir" -N -p0 < utils/build/macos/dmgbuild.patch
+          python3.13 -m dmgbuild -s utils/build/macos/dmgbuildsettings.json --detach-retries 30 "ChimeraX Installer" ChimeraX.dmg
+          stat -f %z ChimeraX.dmg > package-bytes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: size-${{ matrix.os }}-${{ matrix.revision }}
+          path: package-bytes
+          if-no-files-found: error
+          overwrite: true
+
+  report:
+    needs: measure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: size-*
+          path: measurements
+      - name: Compare installer sizes
+        run: python3 utils/ci/package_size.py measurements >> "$GITHUB_STEP_SUMMARY"
