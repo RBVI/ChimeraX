@@ -36,6 +36,8 @@ def clean_app(chimerax_root, keep_debug_info=False):
             step.result()
         ok = pruned.result()
         ok = repacked.result() and ok
+    if sys.platform == "linux":
+        remove_debugpy_windows_helpers(site_packages)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
@@ -92,6 +94,15 @@ def repack_parmed(site_packages):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.repack(site_packages)
+
+
+def remove_debugpy_windows_helpers(site_packages):
+    attach = os.path.join(site_packages, "debugpy", "_vendored", "pydevd",
+                          "pydevd_attach_to_process")
+    for name in ("winappdbg", "windows"):
+        path = os.path.join(attach, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
 
 
 def remove_pycache(chimerax_root):

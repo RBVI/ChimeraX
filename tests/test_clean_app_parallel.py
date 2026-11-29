@@ -57,6 +57,7 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
                  "thin_macos_binaries", "strip_debug_info",
                  "remove_windows_debug_symbols"):
         monkeypatch.setattr(clean_app, name, step(name))
+    monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", lambda _: None)
     return events
 
 
@@ -97,6 +98,27 @@ def test_windows_symbol_cleanup_respects_platform_and_debug_flag(
     monkeypatch.setattr(clean_app.sys, "platform", system)
     assert clean_app.clean_app(str(tmp_path), keep_debug_info) is True
     assert (("start", "remove_windows_debug_symbols") in events) is removed
+
+
+@pytest.mark.parametrize("system", ["linux", "win32", "darwin"])
+def test_debugpy_attach_cleanup(clean_app, tmp_path, monkeypatch, system):
+    remove_helpers = clean_app.remove_debugpy_windows_helpers
+    _record_steps(clean_app, monkeypatch)
+    monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", remove_helpers)
+    monkeypatch.setattr(clean_app.sysconfig, "get_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(clean_app.sys, "platform", system)
+    attach = tmp_path / "debugpy/_vendored/pydevd/pydevd_attach_to_process"
+    helpers = ["winappdbg/process.py", "windows/attach.cpp"]
+    keep = ["attach_linux_amd64.so", "add_code_to_python_process.py",
+            "linux_and_mac/attach.cpp", "common/hello.h"]
+    for name in helpers + keep:
+        path = attach / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    for _ in range(2):
+        assert clean_app.clean_app(str(tmp_path))
+        assert all((attach / name).exists() == (system != "linux") for name in helpers)
+        assert all((attach / name).exists() for name in keep)
 
 
 def test_remove_windows_debug_symbols_keeps_molecular_pdbs(clean_app, tmp_path):
