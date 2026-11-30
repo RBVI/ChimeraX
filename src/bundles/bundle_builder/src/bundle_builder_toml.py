@@ -414,88 +414,28 @@ class Bundle:
         self.extra_files = collections.defaultdict(set)
         self.packages = {(self.module_name, "src")}
 
-        raw_package_data = chimerax_data.get("package-data", {})
-        platform_package_data = {}
-        if "platform" in raw_package_data:
-            for platform in _platforms[sys.platform]:
-                try:
-                    platform_package_data = raw_package_data["platform"].pop(platform)
-                except KeyError:
-                    pass
+        for key in ("package-data", "extra-files"):
+            entries = chimerax_data.get(key, {})
+            platforms = entries.get("platform", {})
+            tables = [entries, *(platforms[alias] for alias in _platforms.get(sys.platform, ()) if alias in platforms)]
+            for table in tables:
+                for folder, files in table.items():
+                    if folder == "platform":
+                        continue
+                    suffix = folder.replace("src/", "").replace("/", ".")
+                    package = (self.module_name + "." + suffix).rstrip(".")
+                    self.packages.add((package, folder.rstrip("/") if sys.platform == "win32" else folder))
+                    if key == "extra-files":
+                        self.extra_files[package].update(files)
+                        # Sources are copied into the package before setuptools collects data.
+                        files = [os.path.basename(path) or os.path.dirname(path) for path in files]
+                    self.datafiles[package].update(files)
 
-        raw_package_data.pop("platform", None)
-        filtered_package_data = raw_package_data
-        for key in platform_package_data:
-            if key in filtered_package_data:
-                filtered_package_data[key].append(platform_package_data[key])
-            else:
-                filtered_package_data[key] = platform_package_data[key]
-
-        for folder, files in filtered_package_data.items():
-            pkg_name = ".".join(
-                [self.module_name, folder.replace("src/", "").replace("/", ".")]
-            ).rstrip(".")
-            if sys.platform == "win32":
-                folder = folder.rstrip("/")
-            self.packages.add((pkg_name, folder))
-            if pkg_name not in self.datafiles:
-                self.datafiles[pkg_name] = set(files)
-            else:
-                curr_files = self.datafiles[pkg_name]
-                self.datafiles[pkg_name] = curr_files | set(files)
-
-        raw_extra_files = chimerax_data.get("extra-files", {})
-        platform_extra_files = {}
-        if "platform" in raw_extra_files:
-            for platform in _platforms[sys.platform]:
-                try:
-                    platform_extra_files = raw_extra_files["platform"].pop(platform)
-                except KeyError:
-                    pass
-
-        raw_extra_files.pop("platform", None)
-        filtered_extra_files = raw_extra_files
-        for key in platform_extra_files:
-            if key in filtered_extra_files:
-                filtered_extra_files[key].append(platform_extra_files[key])
-            else:
-                filtered_extra_files[key] = platform_extra_files[key]
-
-        for folder, files in filtered_extra_files.items():
-            pkg_name = ".".join(
-                [self.module_name, folder.replace("src/", "").replace("/", ".")]
-            ).rstrip(".")
-            if sys.platform == "win32":
-                folder = folder.rstrip("/")
-            self.packages.add((pkg_name, folder))
-            for file in files:
-                # Unlike data files, which takes filenames and wildcards with extensions,
-                # extra files needs to take directories or filenames or wildcard filenames
-                # or directory/*-type wildcards.
-                # If we have a basename, take the basename. If not, take the folder name.
-                # core_cpp/logger/*.h --> *.h
-                # core_cpp/logger/ --> "" <-- requires os.path.dirname
-                # core_cpp/logger --> logger
-                maybe_file = os.path.basename(file)
-                if not maybe_file:
-                    maybe_file = os.path.dirname(file)
-                self.datafiles[pkg_name].add(maybe_file)
-            # But we need to leave it alone in extra files so we can copy it over
-            # into the source tree!
-            if pkg_name not in self.extra_files:
-                self.extra_files[pkg_name] = set(files)
-            else:
-                curr_files = self.extra_files[pkg_name]
-                self.extra_files[pkg_name] = curr_files | set(files)
-
-        if self.c_libraries:
-            pkg_name = ".".join([self.module_name, "lib"])
-            self.packages.add((pkg_name, "src/lib"))
-            self.datafiles[pkg_name] = {"*"}
-        if self.c_executables:
-            pkg_name = ".".join([self.module_name, "bin"])
-            self.packages.add((pkg_name, "src/bin"))
-            self.datafiles[pkg_name] = {"*"}
+        for native_targets, folder in ((self.c_libraries, "lib"), (self.c_executables, "bin")):
+            if native_targets:
+                package = self.module_name + "." + folder
+                self.packages.add((package, "src/" + folder))
+                self.datafiles[package] = {"*"}
 
         self._make_setup_arguments()
         dist = Distribution(attrs=self.setup_arguments)
