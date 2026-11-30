@@ -81,7 +81,7 @@ from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._native_build import (
     _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
-    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _NativeTarget, _copy_openmp_library,
+    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, prepare_native_build, _NativeTarget, _copy_openmp_library,
 )
 
 cpu_count = os.cpu_count()
@@ -113,7 +113,7 @@ except:
 
 import subprocess
 
-from ._setup import build_archive, install_wheel, package_arguments, run_setup
+from ._setup import clean_build_tree, configure_extensions, build_archive, install_wheel, package_arguments, run_setup
 from .metadata_templates import metadata_preamble, pure_wheel_platforms  # noqa
 from .classifiers import (  # noqa
     Tool,
@@ -439,19 +439,9 @@ class Bundle:
         install_wheel(self, session, path, user, no_deps)
 
     def make_clean(self):
-        shutil.rmtree(os.path.join(self.path, "build"), ignore_errors=True)
-        shutil.rmtree(os.path.join(self.path, "dist"), ignore_errors=True)
-        shutil.rmtree(os.path.join(self.path, "src", "__pycache__"), ignore_errors=True)
-        shutil.rmtree(self.egg_info, ignore_errors=True)
+        clean_build_tree(self, (".o", ".obj"))
         self._clean_extrafiles()
         self._remove_libraries()
-        for root, dirnames, filenames in os.walk("src"):
-            # Linux, Mac
-            for filename in fnmatch.filter(filenames, "*.o"):
-                os.remove(os.path.join(root, filename))
-            # Windows
-            for filename in fnmatch.filter(filenames, "*.obj"):
-                os.remove(os.path.join(root, filename))
 
     def _make_setup_arguments(self):
         def add_argument(name, value):
@@ -471,39 +461,7 @@ class Bundle:
         for key, val in old_datafiles.items():
             self.datafiles[key] = list(val)
         add_argument("package_data", self.datafiles)
-        # We cannot call find_packages unless we are already
-        # in the right directory, and that will not happen
-        # until run_setup.  So we do the package stuff there.
-        ext_mods = [
-            em
-            for em in [
-                cm.ext_mod(self.logger, self.module_name, self.dependencies)
-                for cm in self.c_modules
-            ]
-            if em is not None
-        ]
-        if not self.pure_python:
-            if sys.platform == "darwin":
-                env = "Environment :: MacOS X :: Aqua"
-                op_sys = "Operating System :: MacOS :: MacOS X"
-            elif sys.platform == "win32":
-                env = "Environment :: Win32 (MS Windows)"
-                op_sys = "Operating System :: Microsoft :: Windows :: Windows 10"
-            else:
-                env = "Environment :: X11 Applications"
-                op_sys = "Operating System :: POSIX :: Linux"
-            platform_classifiers = [env, op_sys]
-            if not ext_mods:
-
-                class BinaryDistribution(Distribution):
-                    def has_ext_modules(foo):  # noqa we don't care that this is static
-                        return True
-
-                self.setup_arguments["distclass"] = BinaryDistribution
-        else:
-            # pure Python
-            platform_classifiers = pure_wheel_platforms.split("\n")
-        self.setup_arguments["ext_modules"] = cythonize(ext_mods)
+        platform_classifiers = configure_extensions(self, self.module_name, self.pure_python)
         self.classifiers.extend(metadata_preamble.split("\n"))
         self.classifiers.extend(platform_classifiers)
         all_metadata = itertools.chain.from_iterable(
@@ -532,19 +490,22 @@ class Bundle:
             self._make_package_arguments()
         )
 
+    def _extra_file_paths(self, create_dirs=False):
+        for package, patterns in self.extra_files.items():
+            folder = Path(self.path) / package.replace(self.module_name, "src").replace(".", "/")
+            if create_dirs:
+                folder.mkdir(parents=True, exist_ok=True)
+            for pattern in patterns:
+                for entry in glob.iglob(os.path.join(self.path, pattern)):
+                    source = Path(entry)
+                    yield source, folder / source.name
+
     def _copy_extrafiles(self):
-        for pkg_name, items in self.extra_files.items():
-            path = pkg_name.replace(self.module_name, "src").replace(".", "/")
-            if not os.path.exists(path):
-                os.makedirs(path, exist_ok=True)
-            for item in items:
-                globbed_items = glob.glob(item)
-                for entry in globbed_items:
-                    destination = os.path.join(path, os.path.basename(entry))
-                    if os.path.isdir(entry):
-                        shutil.copytree(entry, destination, dirs_exist_ok=True)
-                    else:
-                        shutil.copy2(entry, destination)
+        for source, destination in self._extra_file_paths(create_dirs=True):
+            if source.is_dir():
+                shutil.copytree(source, destination, dirs_exist_ok=True)
+            else:
+                shutil.copy2(source, destination)
 
     def _copy_openmp_lib(self):
         _copy_openmp_library(self, shutil.copy2)
@@ -558,18 +519,11 @@ class Bundle:
                 (Path(self.path) / path).unlink(missing_ok=True)
 
     def _clean_extrafiles(self):
-        for pkg_name, items in self.extra_files.items():
-            path = pkg_name.replace(self.module_name, "src").replace(".", "/")
-            if not os.path.exists(path):
-                os.makedirs(path, exist_ok=True)
-            for item in items:
-                globbed_items = glob.glob(item)
-                for entry in globbed_items:
-                    destination = os.path.join(path, os.path.basename(entry))
-                    if os.path.isdir(entry):
-                        shutil.rmtree(destination, ignore_errors=True)
-                    else:
-                        os.remove(destination)
+        for source, destination in self._extra_file_paths():
+            if source.is_dir():
+                shutil.rmtree(destination, ignore_errors=True)
+            else:
+                destination.unlink(missing_ok=True)
 
     def _make_package_arguments(self):
         return package_arguments(self.packages)
@@ -578,31 +532,9 @@ class Bundle:
         return run_setup(self, cmd, background, _BuildExt, include_package_data=False)
 
     def _clear_distutils_dir_and_prep_srcdir(self, build_exts=False):
-        # HACK: distutils uses a cache to track created directories
-        # for a single setup() run.  We want to run setup() multiple
-        # times which can remove/create the same directories.
-        # So we need to flush the cache before each run.
         self._clear_distutils_cache()
-        # Copy additional files into package source tree
         self._copy_extrafiles()
-        # Copy libomp.dylib on macOS if any module uses OpenMP
-        uses_openmp = any(
-            getattr(cm, 'uses_openmp', False) for cm in self.c_modules
-        ) or any(
-            getattr(cl, 'uses_openmp', False) for cl in self.c_libraries
-        )
-        if sys.platform == "darwin" and uses_openmp:
-            self._copy_openmp_lib()
-        if build_exts and (self.c_libraries or self.c_executables):
-            # Build C libraries and executables, in the background of
-            # _run_setup
-            def build():
-                _compile_libraries(self.c_libraries, self.logger, self.dependencies)
-                for executable in self.c_executables:
-                    executable.compile(self.logger, self.dependencies)
-
-            return _BackgroundBuild(build)
-        return None
+        return prepare_native_build(self, build_exts)
 
     def _build_archive(self, args, background=None):
         dist, path = build_archive(self, args, background)

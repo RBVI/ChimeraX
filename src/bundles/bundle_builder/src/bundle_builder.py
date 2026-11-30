@@ -14,10 +14,10 @@ from numpy import get_include as get_numpy_include_dirs
 from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
 
-from ._setup import build_archive, install_wheel, package_arguments, run_setup
+from ._setup import clean_build_tree, configure_extensions, build_archive, install_wheel, package_arguments, run_setup
 from ._native_build import (
     _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
-    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _NativeTarget, _copy_openmp_library,
+    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, prepare_native_build, _NativeTarget, _copy_openmp_library,
 )
 
 cpu_count = os.cpu_count()
@@ -76,21 +76,8 @@ class BundleBuilder:
             setup_args.extend(["--plat-name", self.tag.platform])
             if self.limited_api:
                 setup_args.extend(["--py-limited-api", self.tag.interpreter])
-        dist, built = self._run_setup(setup_args, background)
-        wheel_dir = os.path.dirname(self.wheel_path)
-        wheel = os.path.basename(self.wheel_path)
-        wheel_lower = wheel.lower()
-        wheel_lower_path = os.path.join(wheel_dir, wheel_lower)
-        if not built or (
-            not os.path.exists(self.wheel_path) and not os.path.exists(wheel_lower_path)
-        ):
-            raise RuntimeError(f"Building wheel failed: {wheel}")
-        else:
-            if os.path.exists(self.wheel_path):
-                print("Distribution is in %s" % self.wheel_path)
-            else:
-                print("Distribution is in %s" % wheel_lower_path)
-                self.wheel_path = wheel_lower_path
+        dist, self.wheel_path = build_archive(self, setup_args, background)
+        print("Distribution is in %s" % self.wheel_path)
         return dist
 
     def build_extensions(self, names, debug=False):
@@ -107,10 +94,7 @@ class BundleBuilder:
         self._make_setup_arguments()
         self._clear_distutils_cache()
         self._copy_extrafiles(self.extrafiles)
-        if sys.platform == "darwin" and any(getattr(target, "uses_openmp", False)
-                for target in (*self.c_modules, *self.c_libraries)):
-            self._copy_openmp_lib()
-        return self._background_build(debug)
+        return prepare_native_build(self, True, debug)
 
     def make_install(
         self, session, debug=False, user=None, no_deps=None, editable=False
@@ -123,23 +107,7 @@ class BundleBuilder:
         install_wheel(self, session, whl_path, user, no_deps)
 
     def make_clean(self):
-        import os
-        import fnmatch
-
-        self._rmtree(os.path.join(self.path, "build"))
-        self._rmtree(os.path.join(self.path, "dist"))
-        self._rmtree(os.path.join(self.path, "src", "__pycache__"))
-        self._rmtree(self.egg_info)
-        for root, dirnames, filenames in os.walk("src"):
-            # Static libraries
-            for filename in fnmatch.filter(filenames, "*.a"):
-                os.remove(os.path.join(root, filename))
-            # Linux, Mac
-            for filename in fnmatch.filter(filenames, "*.o"):
-                os.remove(os.path.join(root, filename))
-            # Windows
-            for filename in fnmatch.filter(filenames, "*.obj"):
-                os.remove(os.path.join(root, filename))
+        clean_build_tree(self, (".a", ".o", ".obj"))
 
     def dump(self):
         for a in dir(self):
@@ -148,11 +116,6 @@ class BundleBuilder:
             v = getattr(self, a)
             if not callable(v):
                 print("%s: %s" % (a, repr(v)))
-
-    def _rmtree(self, path):
-        import shutil
-
-        shutil.rmtree(path, ignore_errors=True)
 
     _clear_distutils_cache = staticmethod(_clear_distutils_cache)
 
@@ -677,51 +640,9 @@ class BundleBuilder:
         add_argument("install_requires", self.dependencies)
         add_argument("license", self.license)
         add_argument("package_data", self._expand_datafiles(self.datafiles))
-        # We cannot call find_packages unless we are already
-        # in the right directory, and that will not happen
-        # until run_setup.  So we do the package stuff there.
-        ext_mods = [
-            em
-            for em in [
-                cm.ext_mod(self.logger, self.package, self.dependencies)
-                for cm in self.c_modules
-            ]
-            if em is not None
-        ]
-        if not self._is_pure_python():
-            if sys.platform == "darwin":
-                env = "Environment :: MacOS X :: Aqua"
-                op_sys = "Operating System :: MacOS :: MacOS X"
-            elif sys.platform == "win32":
-                env = "Environment :: Win32 (MS Windows)"
-                op_sys = "Operating System :: Microsoft :: Windows :: Windows 10"
-            else:
-                env = "Environment :: X11 Applications"
-                op_sys = "Operating System :: POSIX :: Linux"
-            platform_classifiers = [env, op_sys]
-            if not ext_mods:
-                # From https://stackoverflow.com/questions/35112511/pip-setup-py-bdist-wheel-no-longer-builds-forced-non-pure-wheels
-                from setuptools.dist import Distribution
-
-                class BinaryDistribution(Distribution):
-                    def has_ext_modules(foo):
-                        return True
-
-                self.setup_arguments["distclass"] = BinaryDistribution
-        else:
-            # pure Python
-            platform_classifiers = [
-                "Environment :: MacOS X :: Aqua",
-                "Environment :: Win32 (MS Windows)",
-                "Environment :: X11 Applications",
-                "Operating System :: MacOS :: MacOS X",
-                "Operating System :: Microsoft :: Windows :: Windows 10",
-                "Operating System :: POSIX :: Linux",
-            ]
-        self.python_classifiers.extend(platform_classifiers)
-        self.setup_arguments["ext_modules"] = cythonize(ext_mods)
+        platform_classifiers = configure_extensions(self, self.package, self._is_pure_python())
         self.setup_arguments["classifiers"] = (
-            self.python_classifiers + self.chimerax_classifiers
+            self.python_classifiers + platform_classifiers + self.chimerax_classifiers
         )
 
     def _make_package_arguments(self):
@@ -737,19 +658,6 @@ class BundleBuilder:
         wheel = f"{bundle_wheel_name}-{self.version}-{self.tag}.whl"
         self.wheel_path = os.path.join(self.path, "dist", wheel)
         self.egg_info = os.path.join(self.path, bundle_wheel_name + ".egg-info")
-
-    def _background_build(self, debug):
-        if not self.c_libraries and not self.c_executables:
-            return None
-
-        def build():
-            _compile_libraries(
-                self.c_libraries, self.logger, self.dependencies, debug=debug
-            )
-            for executable in self.c_executables:
-                executable.compile(self.logger, self.dependencies, debug=debug)
-
-        return _BackgroundBuild(build)
 
     def _run_setup(self, cmd, background=None):
         return run_setup(self, cmd, background, _BuildExt, report_errors=True)
