@@ -16,7 +16,7 @@ from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._setup import install_wheel, package_arguments, run_setup
 from ._native_build import (
-    _BackgroundBuild, _Build, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
+    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
@@ -500,42 +500,26 @@ class BundleBuilder:
             self.c_executables.append(c)
 
     def _add_c_options(self, c, ce):
-        for e in self._get_elements(ce, "Requires"):
-            c.add_require(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "SourceFile"):
-            c.add_source_file(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "IncludeDir"):
-            c.add_include_dir(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "Library"):
-            c.add_library(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "LibraryDir"):
-            c.add_library_dir(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "CompileArgument"):
-            c.add_compile_argument(BundleBuilder._get_element_text(e))
+        def values(tag):
+            return (self._get_element_text(e) for e in self._get_elements(ce, tag))
+
+        for tag, items in (
+            ("Requires", c.requires), ("SourceFile", c.source_files), ("IncludeDir", c.include_dirs),
+            ("Library", c.libraries), ("LibraryDir", c.library_dirs),
+            ("CompileArgument", c.compile_arguments), ("LinkArgument", c.link_arguments),
+            ("Framework", c.frameworks), ("FrameworkDir", c.framework_dirs),
+        ):
+            items.extend(values(tag))
         if sys.platform == "darwin":
-            c.add_compile_argument("-mmacos-version-min=11")
-        for e in self._get_elements(ce, "LinkArgument"):
-            c.add_link_argument(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "Framework"):
-            c.add_framework(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "FrameworkDir"):
-            c.add_framework_dir(BundleBuilder._get_element_text(e))
-        for e in self._get_elements(ce, "Define"):
-            edef = BundleBuilder._get_element_text(e).split("=")
-            if len(edef) > 2:
-                raise TypeError("Too many arguments for macro definition: %s" % edef)
-            elif len(edef) == 1:
-                edef.append(None)
-            c.add_macro_define(*edef)
-        for e in self._get_elements(ce, "Undefine"):
-            c.add_macro_undef(BundleBuilder._get_element_text(e))
+            c.compile_arguments.append("-mmacos-version-min=11")
+        c.macros.extend(_macro_options(values("Define"), values("Undefine")))
         if self.limited_api:
             v = self.limited_api
             if v < CHIMERAX1_0_PYTHON_VERSION:
                 v = CHIMERAX1_0_PYTHON_VERSION
             hex_version = (v.major << 24) | (v.minor << 16) | (v.micro << 8)
-            c.add_macro_define("Py_LIMITED_API", hex(hex_version))
-            c.add_macro_define("CYTHON_LIMITED_API", hex(hex_version))
+            c.macros.append(("Py_LIMITED_API", hex(hex_version)))
+            c.macros.append(("CYTHON_LIMITED_API", hex(hex_version)))
 
     def _get_packages(self, bi):
         self.packages = []
@@ -883,41 +867,6 @@ class _CompiledCode:
         self.target_lang = None
         self.limited_api = limited_api
 
-    def add_require(self, req):
-        self.requires.append(req)
-
-    def add_source_file(self, f):
-        self.source_files.append(f)
-
-    def add_include_dir(self, d):
-        self.include_dirs.append(d)
-
-    def add_library(self, lib):
-        self.libraries.append(lib)
-
-    def add_library_dir(self, d):
-        self.library_dirs.append(d)
-
-    def add_compile_argument(self, a):
-        self.compile_arguments.append(a)
-
-    def add_link_argument(self, a):
-        self.link_arguments.append(a)
-
-    def add_framework(self, f):
-        self.frameworks.append(f)
-
-    def add_framework_dir(self, d):
-        self.framework_dirs.append(d)
-
-    def add_macro_define(self, m, val):
-        # 2-tuple defines (set val to None to define without a value)
-        self.macros.append((m, val))
-
-    def add_macro_undef(self, m):
-        # 1-tuple of macro name undefines
-        self.macros.append((m,))
-
     def _compile_options(self, logger, dependencies):
         import os
 
@@ -1082,35 +1031,11 @@ class _CModule(_CompiledCode):
     def ext_mod(self, logger, package, dependencies):
         from setuptools import Extension
 
-        try:
-            (inc_dirs, lib_dirs, macros, extra_link_args, libraries, cpp_flags) = (
-                self._compile_options(logger, dependencies)
-            )
-            macros.extend(
-                [("MAJOR_VERSION", self.major), ("MINOR_VERSION", self.minor)]
-            )
-        except ValueError:
+        path = "/" + self.install_dir if self.install_dir else ""
+        options = _extension_options(self, logger, dependencies, path)
+        if options is None:
             return None
-
-        if self.install_dir:
-            install_dir = "/" + self.install_dir
-        else:
-            install_dir = ""
-        if sys.platform == "linux":
-            extra_link_args.append("-Wl,-rpath,$ORIGIN%s" % install_dir)
-        elif sys.platform == "darwin":
-            extra_link_args.append("-Wl,-rpath,@loader_path%s" % install_dir)
-        return Extension(
-            package + "." + self.name,
-            define_macros=macros,
-            extra_compile_args=cpp_flags + self.compile_arguments,
-            include_dirs=inc_dirs,
-            library_dirs=lib_dirs,
-            libraries=libraries,
-            extra_link_args=extra_link_args,
-            sources=self.source_files,
-            py_limited_api=not not self.limited_api,
-        )
+        return Extension(package + "." + self.name, py_limited_api=bool(self.limited_api), **options)
 
 
 class _CLibrary(_NativeLibrary, _CompiledCode):
