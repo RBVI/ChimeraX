@@ -34,6 +34,44 @@ def _extension_options(module, logger, dependencies, library_path):
                 extra_link_args=link_args, sources=module.source_files)
 
 
+def _filename_compiler():
+    import distutils.ccompiler
+    import distutils.sysconfig
+
+    compiler = distutils.ccompiler.new_compiler()
+    distutils.sysconfig.customize_compiler(compiler)
+    return compiler
+
+
+class _NativeExecutable:
+    universal2 = False
+
+    def __init__(self, name, *args):
+        super().__init__(name.removesuffix(".exe") if sys.platform == "win32" else name, *args)
+
+    def path(self):
+        return _filename_compiler().executable_filename(os.path.join(self.install_dir or "", self.name))
+
+    def compile(self, logger, dependencies, debug=False):
+        compiler, objs, args = self.compile_objects(logger, dependencies, False, debug)
+        output, install_dir = self.install_locations()
+        compiler.mkpath(output)
+        if sys.platform == "darwin":
+            import platform
+            import sysconfig
+
+            args.append("-Wl,-rpath,@loader_path")
+            if self.universal2 and "universal2" in sysconfig.get_platform():
+                version = tuple(map(int, platform.mac_ver()[0].split(".")[:2]))
+                if version >= (10, 15):
+                    args.extend(["-arch", "arm64", "-arch", "x86_64"])
+        elif sys.platform != "win32":
+            args.append("-Wl,-rpath,$ORIGIN" + install_dir)
+        compiler.link_executable(objs, self.name, output_dir=output, extra_preargs=args,
+                                 target_lang=self.target_lang, debug=debug)
+        return compiler.executable_filename(self.name)
+
+
 class _NativeLibrary:
     def compile(self, logger, dependencies, debug=False):
         compiler, objs, extra_link_args = self.compile_objects(
@@ -41,31 +79,27 @@ class _NativeLibrary:
         )
         return self.link(compiler, objs, extra_link_args, debug)
 
-    def paths(self):
-        import distutils.ccompiler
-        import distutils.sysconfig
+    @property
+    def link_name(self):
+        return "lib" + self.name if sys.platform == "win32" else self.name
 
-        compiler = distutils.ccompiler.new_compiler()
-        distutils.sysconfig.customize_compiler(compiler)
-        if sys.platform == "win32":
-            lib_name = "lib" + self.name
-        else:
-            lib_name = self.name
-        if self.install_dir:
-            lib_name = os.path.join(self.install_dir, lib_name)
-        paths = []
+    def link(self, compiler, objs, extra_link_args, debug=False):
+        output_dir, install_dir = self.install_locations()
+        compiler.mkpath(output_dir)
         if self.static:
-            paths.append(compiler.library_filename(lib_name, lib_type="static"))
-        else:
-            if sys.platform == "darwin":
-                paths.append(compiler.library_filename(lib_name, lib_type="dylib"))
-            elif sys.platform == "win32":
-                # On Windows we want both .lib and .dll
-                paths.append(compiler.shared_object_filename(lib_name))
-                paths.append(compiler.library_filename(lib_name, lib_type="static"))
-            else:
-                paths.append(compiler.library_filename(lib_name, lib_type="shared"))
-        return paths
+            return self._archive(compiler, objs, self.link_name, output_dir, debug)
+        return self._link_shared(compiler, objs, extra_link_args, self.link_name,
+                                 output_dir, install_dir, debug)
+
+    def paths(self):
+        compiler = _filename_compiler()
+        name = os.path.join(self.install_dir or "", self.link_name)
+        if self.static:
+            return [compiler.library_filename(name, lib_type="static")]
+        if sys.platform == "win32":
+            return [compiler.shared_object_filename(name), compiler.library_filename(name, lib_type="static")]
+        kind = "dylib" if sys.platform == "darwin" else "shared"
+        return [compiler.library_filename(name, lib_type=kind)]
 
     def _archive(self, compiler, objs, name, output_dir, debug):
         from tempfile import TemporaryDirectory
