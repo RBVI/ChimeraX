@@ -183,3 +183,17 @@ def test_xml_core_build_requirement_accepts_prerelease(monkeypatch):
 
     builder._get_dependencies(xml)
     assert builder.dependencies == ["ChimeraX-Core >=1"]
+
+
+def test_macos_executable_links_for_native_architecture(monkeypatch):
+    from unittest.mock import Mock
+
+    executable = bundle_builder_toml._CExecutable("example", {})
+    compiler = Mock()
+    monkeypatch.setattr(executable, "compile_objects", lambda *args: (compiler, ["example.o"], []))
+    monkeypatch.setattr(bundle_builder_toml.sys, "platform", "darwin")
+    monkeypatch.setattr(bundle_builder_toml.sysconfig, "get_platform", lambda: "macosx-13.0-universal2")
+    monkeypatch.setattr(bundle_builder_toml.platform, "mac_ver", lambda: ("13.0", (), "arm64"))
+
+    executable.compile(None, [])
+    assert compiler.link_executable.call_args.kwargs["extra_preargs"] == ["-Wl,-rpath,@loader_path"]

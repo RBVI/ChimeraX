@@ -232,13 +232,9 @@ class _BuildExt(_build_ext):
 
 def _find_openmp_mac():
     """Return (include_dir, lib_dir) for libomp on macOS, or (None, None) if not found."""
-    candidates = [
-        "/opt/homebrew/opt/libomp",  # Apple Silicon
-        "/usr/local/opt/libomp",  # Intel
-    ]
-    for path in candidates:
-        if os.path.exists(os.path.join(path, "lib", "libomp.dylib")):
-            return (os.path.join(path, "include"), os.path.join(path, "lib"))
+    path = "/opt/homebrew/opt/libomp"
+    if os.path.exists(os.path.join(path, "lib", "libomp.dylib")):
+        return (os.path.join(path, "include"), os.path.join(path, "lib"))
     return (None, None)
 
 

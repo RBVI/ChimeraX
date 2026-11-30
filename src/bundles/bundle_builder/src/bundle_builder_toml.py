@@ -270,13 +270,9 @@ class _BuildExt(_build_ext):
 
 def _find_openmp_mac():
     """Return (include_dir, lib_dir) for libomp on macOS, or (None, None) if not found."""
-    candidates = [
-        '/opt/homebrew/opt/libomp',  # Apple Silicon
-        '/usr/local/opt/libomp',      # Intel
-    ]
-    for path in candidates:
-        if os.path.exists(os.path.join(path, 'lib', 'libomp.dylib')):
-            return (os.path.join(path, 'include'), os.path.join(path, 'lib'))
+    path = "/opt/homebrew/opt/libomp"
+    if os.path.exists(os.path.join(path, "lib", "libomp.dylib")):
+        return (os.path.join(path, "include"), os.path.join(path, "lib"))
     return (None, None)
 
 
@@ -1645,7 +1641,6 @@ class _CLibrary(_CompiledCode):
         return paths
 
 
-# TODO: Doesn't produce arm64/x86_64 executables on macOS
 class _CExecutable(_CompiledCode):
     install_dir = "src/bin"
     output_dir = "src/bin"
@@ -1664,16 +1659,6 @@ class _CExecutable(_CompiledCode):
         compiler.mkpath(self.output_dir)
         if sys.platform == "darwin":
             extra_link_args.extend(["-Wl,-rpath,@loader_path"])
-            if "universal2" in sysconfig.get_platform():
-                # Don't try to compile ARM binaries on versions of macOS that aren't
-                # compatible with Xcode >= 12, the first version that had universal2
-                # support, even though universal2 Python can run on macOS as old as
-                # 10.9
-                mac_ver = platform.mac_ver()[0].split(".")
-                mac_ver_major = int(mac_ver[0])
-                mac_ver_minor = int(mac_ver[1])
-                if (mac_ver_major == 10 and mac_ver_minor > 14) or mac_ver_major > 10:
-                    extra_link_args.extend(["-arch", "arm64", "-arch", "x86_64"])
         elif sys.platform == "win32":
             # Remove .exe suffix because it will be added
             if self.name.endswith(".exe"):
