@@ -26,3 +26,25 @@ def test_xml_to_toml(bundle, monkeypatch):
     expected = expected.replace("CURRENT_NUMPY_VERSION", numpy_version)
     expected = expected.replace("CURRENT_BUNDLE_BUILDER_VERSION", __version__)
     assert xml_to_toml(str(source), quiet=True).strip() == expected.strip()
+
+
+def test_converter_preserves_platform_specific_build_arguments(tmp_path):
+    import tomllib
+    from xml.etree import ElementTree
+
+    manifest = ElementTree.parse(fixtures / "xml" / "arrays.xml")
+    module = manifest.find("CModule")
+    for tag, platform, value in (("CompileArgument", "windows", "/Od"),
+                                 ("CompileArgument", "win32", "/Zi"),
+                                 ("Define", "macos", "OSX"),
+                                 ("LinkArgument", "linux", "-pthread")):
+        ElementTree.SubElement(module, tag, platform=platform).text = value
+    source = tmp_path / "bundle_info.xml"
+    manifest.write(source)
+
+    tables = tomllib.loads(xml_to_toml(str(source), quiet=True))
+    extension = tables["tool"]["chimerax"]["extension"]["_arrays"]
+    assert extension["win32"]["extra-compile-args"] == ["/Od", "/Zi"]
+    assert extension["mac"]["define-macros"] == ["OSX"]
+    assert extension["linux"]["extra-link-args"] == ["-pthread"]
+    assert "extra-compile-args" not in extension
