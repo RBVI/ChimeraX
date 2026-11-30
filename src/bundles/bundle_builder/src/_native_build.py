@@ -1,10 +1,66 @@
 """Native library build support shared by the XML and TOML backends."""
 
 import os
+import sys
 import threading
 
 from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
+
+
+class _NativeLibrary:
+    def compile(self, logger, dependencies, debug=False):
+        compiler, objs, extra_link_args = self.compile_objects(
+            logger, dependencies, self.static, debug
+        )
+        return self.link(compiler, objs, extra_link_args, debug)
+
+    def paths(self):
+        import distutils.ccompiler
+        import distutils.sysconfig
+
+        compiler = distutils.ccompiler.new_compiler()
+        distutils.sysconfig.customize_compiler(compiler)
+        if sys.platform == "win32":
+            lib_name = "lib" + self.name
+        else:
+            lib_name = self.name
+        if self.install_dir:
+            lib_name = os.path.join(self.install_dir, lib_name)
+        paths = []
+        if self.static:
+            paths.append(compiler.library_filename(lib_name, lib_type="static"))
+        else:
+            if sys.platform == "darwin":
+                paths.append(compiler.library_filename(lib_name, lib_type="dylib"))
+            elif sys.platform == "win32":
+                # On Windows we want both .lib and .dll
+                paths.append(compiler.shared_object_filename(lib_name))
+                paths.append(compiler.library_filename(lib_name, lib_type="static"))
+            else:
+                paths.append(compiler.library_filename(lib_name, lib_type="shared"))
+        return paths
+
+    def _link_shared(self, compiler, objs, args, name, output_dir, install_dir, debug):
+        if sys.platform == "darwin":
+            # A bundle's shared libraries must be dylibs, even when Python builds modules.
+            for linker in (compiler.linker_so, compiler.linker_so_cxx):
+                if "-bundle" in linker:
+                    linker[linker.index("-bundle")] = "-dynamiclib"
+            lib = compiler.library_filename(name, lib_type="dylib")
+            args.extend(["-Wl,-rpath,@loader_path", "-Wl,-install_name,@rpath/%s" % lib])
+        elif sys.platform == "win32":
+            link_lib = compiler.library_filename(name, lib_type="static")
+            args.append("/LIBPATH:%s" % link_lib)
+            lib = compiler.shared_object_filename(name)
+        else:
+            lib = compiler.library_filename(name, lib_type="shared")
+            args.append("-Wl,-rpath,$ORIGIN%s" % install_dir)
+        compiler.link_shared_object(
+            objs, lib, output_dir=output_dir, extra_preargs=args,
+            target_lang=self.target_lang, debug=debug,
+        )
+        return lib
 
 
 def _compile_libraries(libraries, logger, dependencies, debug=False):
