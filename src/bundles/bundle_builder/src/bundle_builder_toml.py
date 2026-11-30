@@ -71,7 +71,7 @@ from packaging.specifiers import SpecifierSet, InvalidSpecifier
 from importlib.metadata import version
 
 
-from setuptools import Extension, find_packages
+from setuptools import Extension
 
 # From https://stackoverflow.com/questions/35112511/pip-setup-py-bdist-wheel-no-longer-builds-forced-non-pure-wheels
 from setuptools.dist import Distribution
@@ -79,12 +79,6 @@ from setuptools.extension import Library  # noqa
 from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
 
-# Even setuptools.build_meta runs setup() behind the scenes...
-from setuptools.build_meta import (
-    suppress_known_deprecation,
-)  # noqa import not in __all__
-
-from ._entry_points import cached_entry_points
 from ._native_build import (
     _BackgroundBuild, _Build, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
@@ -117,36 +111,9 @@ try:
 except:
     pass
 
-# TODO Fact check
-# The compile process is initiated by setuptools and handled
-# by distutils, which eventually calls subprocess.
-# On Windows, subprocess invokes CreateProcess.  If a shell
-# is used, subprocess sets the STARTF_USESHOWWINDOW flag
-# to CreateProcess, assuming that "cmd" is going to create
-# a window; otherwise, it does not set the flag and a window
-# gets created for each compile and link process.  The code
-# below is used to make STARTF_USESHOWWINDOW be set by
-# default (written after examining subprocess.py).  The
-# default STARTUPINFO class is replaced before calling
-# setuptools.setup() and reset after it returns.
+import subprocess
 
-import subprocess  # noqa
-
-try:
-    from subprocess import STARTUPINFO
-except ImportError:
-    MySTARTUPINFO = None
-else:
-    import _winapi
-
-    class MySTARTUPINFO(STARTUPINFO):
-        _original = STARTUPINFO
-
-        def __init__(self, *args, **kw):
-            super().__init__(*args, **kw)
-            self.dwFlags |= _winapi.STARTF_USESHOWWINDOW
-
-
+from ._setup import install_wheel, package_arguments, run_setup
 from .metadata_templates import metadata_preamble, pure_wheel_platforms  # noqa
 from .classifiers import (  # noqa
     Tool,
@@ -589,29 +556,8 @@ class Bundle:
             wheel = self.build_editable()
         else:
             wheel = self.build_wheel()
-        from chimerax.core.commands import run, FileNameArg
-
-        cmd = "toolshed install %s" % FileNameArg.unparse(
-            os.path.join(self.path, "dist", wheel)
-        )
-        if user is not None:
-            if user:
-                cmd += " user true"
-            else:
-                cmd += " user false"
-        if no_deps is not None:
-            if no_deps:
-                cmd += " noDeps true"
-            else:
-                cmd += " noDeps false"
-        from chimerax.core import toolshed
-
-        ts = toolshed.get_toolshed()
-        bundle = ts.find_bundle(self.name, session.logger)
-        # version is set in make_wheel()
-        if bundle is not None and bundle.version == self.version:
-            cmd += " reinstall true"
-        run(session, cmd)
+        path = os.path.join(self.path, "dist", wheel)
+        install_wheel(self, session, path, user, no_deps)
 
     def make_clean(self):
         shutil.rmtree(os.path.join(self.path, "build"), ignore_errors=True)
@@ -793,57 +739,10 @@ class Bundle:
                         os.remove(destination)
 
     def _make_package_arguments(self):
-        def add_package(base_package, folder):
-            if sys.platform == "win32":
-                folder.rstrip("/")
-            package_dir[base_package] = folder
-            packages.append(base_package)
-            # I have no idea why find_packages complains about trailing
-            # slashes on Win32 and not Unix
-            for sub_pkg in find_packages(folder):
-                packages.append(base_package + "." + sub_pkg)
-
-        package_dir = {}
-        packages = []
-        for name, folder in self.packages:
-            add_package(name, folder)
-        return package_dir, packages
+        return package_arguments(self.packages)
 
     def _run_setup(self, cmd, background=None):
-        cwd = os.getcwd()
-        save = sys.argv
-        try:
-            if MySTARTUPINFO:
-                subprocess.STARTUPINFO = MySTARTUPINFO
-            os.chdir(self.path)
-            kw = self.setup_arguments.copy()
-            kw["package_dir"], kw["packages"] = self._make_package_arguments()
-            # So far as I can tell this instructs setuptools to stop sticking its
-            # nose where it doesn't belong and trust that we've set up our packages
-            # and package data correctly.
-            kw["include_package_data"] = False
-            sys.argv = ["setup.py"] + cmd
-            if background is not None:
-                build_ext = type(
-                    "build_ext", (_BuildExt,), {"background": background}
-                )
-                kw["cmdclass"] = dict(kw["cmdclass"], build_ext=build_ext)
-                background.start()
-            with suppress_known_deprecation(), cached_entry_points():
-                dist = setuptools.setup(**kw)
-            if background is not None:
-                background.wait()
-            return dist, True
-        except SystemExit:
-            return None, False
-        finally:
-            if background is not None:
-                # It builds relative to the bundle directory
-                background.join()
-            sys.argv = save
-            os.chdir(cwd)
-            if MySTARTUPINFO:
-                subprocess.STARTUPINFO = MySTARTUPINFO._original  # noqa we don't care this is protected
+        return run_setup(self, cmd, background, _BuildExt, include_package_data=False)
 
     def _clear_distutils_dir_and_prep_srcdir(self, build_exts=False):
         # HACK: distutils uses a cache to track created directories
