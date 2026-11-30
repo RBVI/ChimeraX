@@ -177,6 +177,7 @@ def test_xml_core_build_requirement_accepts_prerelease(monkeypatch):
         'version=">=1" build="true" /></Dependencies></BundleInfo>'
     )
     builder = BundleBuilder.__new__(BundleBuilder)
+    builder.check_build_dependencies = True
     builder._used_elements = set()
     builder._platform_names = ()
     monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.1rc1")
