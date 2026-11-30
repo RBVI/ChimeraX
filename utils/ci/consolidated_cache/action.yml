@@ -181,15 +181,6 @@ runs:
           prereqs/ffmpeg/ffmpeg-6.1.1-DarwinArm64.exe
         key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
 
-    - name: Restore cached ffmpeg (macOS Intel)
-      id: cache-ffmpeg-macos-x86_64
-      if: ${{ inputs.platform == 'macos' && inputs.architecture == 'x86_64' }}
-      uses: actions/cache@v6
-      with:
-        path: |
-          prereqs/ffmpeg/ffmpeg-6.1.1-DarwinIntel64.exe
-        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
-
     # Single source of truth for the segger archive name is the segger bundle
     # Makefile. Parse SEGGER_SRC so cache paths and fetch URLs stay in sync.
     - name: Resolve pinned segger source archive from the build config
@@ -260,11 +251,7 @@ runs:
           curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.1.1-Linux64.exe -O -J
         fi
         if [ "${{ inputs.platform }}" = "macos" ] ; then
-          if [ "${{ inputs.architecture }}" = "arm64" ] ; then
-            curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.1.1-DarwinArm64.exe -O -J
-          else
-            curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.6.1-DarwinIntel64.exe -O -J
-          fi
+          curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.1.1-DarwinArm64.exe -O -J
         fi
         if [ "${{ inputs.platform }}" = "windows" ] ; then
           curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.6.1-Windows64.exe -O -J
@@ -315,7 +302,6 @@ runs:
         PYVER=${{ steps.python.outputs.patch }}
         PBS_RELEASE=${{ steps.python.outputs.release }}
         case "${{ inputs.platform }}-${{ inputs.architecture }}" in
-          macos-x86_64)   TRIPLE=x86_64-apple-darwin ;;
           macos-arm64)    TRIPLE=aarch64-apple-darwin ;;
           windows-x86_64) TRIPLE=x86_64-pc-windows-msvc ;;
           windows-arm64)  TRIPLE=aarch64-pc-windows-msvc ;;

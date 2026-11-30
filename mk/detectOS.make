@@ -55,17 +55,15 @@ ifeq ($(OS),Linux)
 	endif
 endif
 
-# Mac OS 10, Aqua or X11 windowing systems
+# macOS
 ifeq ($(OS),Darwin)
 	UNIX	= macos
-	OSXVER = $(shell sw_vers -productVersion | awk -F. '{ print $$1"."$$2 }')
 	MACOSV1 = $(shell sw_vers -productVersion | awk -F. '{ print $$1 }')
 	MACHINE	:= $(shell uname -m)
-	ifeq ($(MACHINE),x86_64)
-		OSARCH = DarwinIntel64
-	else ifeq ($(MACHINE),arm64)
-		OSARCH = DarwinArm64
+	ifneq ($(MACHINE),arm64)
+$(error macOS builds require arm64, found $(MACHINE))
 	endif
+	OSARCH = DarwinArm64
 endif
 
 # Cygwin environment on Windows, don't care if NT versus 2000 ...

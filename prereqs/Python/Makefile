@@ -53,9 +53,6 @@ else
 ifeq ($(OSARCH),DarwinArm64)
 PBS_TRIPLE = aarch64-apple-darwin
 endif
-ifeq ($(OSARCH),DarwinIntel64)
-PBS_TRIPLE = x86_64-apple-darwin
-endif
 ifeq ($(OSARCH),Windows64)
 PBS_TRIPLE = x86_64-pc-windows-msvc
 endif

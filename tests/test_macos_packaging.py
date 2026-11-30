@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -30,10 +31,27 @@ def test_packaging_removes_regenerated_cache(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("workflow,after,before", [
     ("mac_arm_build", "make report-coverage", "notarize.py sign"),
-    ("mac_intel_build", "make report-coverage", "notarize.py sign"),
-    ("mac_universal_build", "make_universal.py", "notarize.py sign"),
     ("package-size", "make report-coverage", " -m dmgbuild"),
 ])
 def test_clean_staged_app_before_packaging(workflow, after, before):
     source = (ROOT / ".github/workflows" / (workflow + ".yml")).read_text()
     assert source.index(after) < source.index(CLEAN) < source.index(before)
+
+
+@pytest.mark.parametrize("machine", ["arm64", "x86_64"])
+def test_macos_build_architecture(machine):
+    make = shutil.which("gmake") or shutil.which("make")
+    if not make:
+        pytest.skip("GNU make is required")
+    result = subprocess.run(
+        [make, "--no-print-directory", "-f", "-", "platform", "TOP=.",
+         "OS=Darwin", f"MACHINE={machine}", "MACOSX_DEPLOYMENT_TARGET=13.0"],
+        cwd=ROOT, input="include mk/os.make\nplatform:\n\t@echo $(OSARCH) $(BIN_PLATFORM)\n",
+        capture_output=True, text=True,
+    )
+    if machine == "arm64":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "DarwinArm64 macosx_13_0_arm64"
+    else:
+        assert result.returncode != 0
+        assert "macOS builds require arm64" in result.stderr

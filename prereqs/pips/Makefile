@@ -14,11 +14,6 @@ SOURCE_WHEELS =
 SOURCE_VERSIONS =
 WHEEL_CFLAGS ?=
 
-# On Intel macOS, Cython's only compiled wheel is tagged cp39-abi3, which pip
-# passes over for the pure Python wheel. Universal builds then lipo the ARM
-# build's compiled modules in next to Intel's .py files, and the arm64-only
-# extensions fail to load on Intel (#21074). Fetch the x86_64 wheel explicitly.
-CYTHON_VERSION = $(shell grep Cython $(TOP)/pyproject.toml  | sed -e 's/ ;.*//' -e 's/.*=//' -e 's/.*=//' -e 's/",//')
 CXSERVICES_VER = 1.2.3
 CXSERVICES_DEPLOYMENT_VER ?= production
 
@@ -36,12 +31,8 @@ PATCHES += openmm_metadata.patch
 endif
 endif
 
-ifneq (,$(filter $(OSARCH),LinuxArm64 DarwinIntel64))
-# Two packages build from their sdists with the maturin backend, each on one
-# platform only:
-# - pynmrstar publishes no Linux aarch64 wheel
-# - cryptography (which mcp requires, through pyjwt) publishes no Intel macOS
-#   wheel; its build needs cffi as well
+ifeq ($(OSARCH),LinuxArm64)
+# pynmrstar publishes no Linux aarch64 wheel.
 # Since we use --no-build-isolation, maturin has to be installed beforehand,
 # along with puccinialin (which bootstraps a Rust toolchain when none is
 # present). The backend shells out to the `maturin` console script by bare
@@ -52,25 +43,9 @@ endif
 
 CXSERVICES_WHEEL = cxservices-$(CXSERVICES_VER)-py3-none-any.whl
 
-ifeq ($(OS),Windows)
-else
-ifeq ($(OS),Linux)
-ifeq ($(OSARCH),LinuxArm64)
-else
-endif
-else
 ifeq ($(OS),Darwin)
 WHEEL_CFLAGS="-Wno-error=int-conversion"
-ifeq ($(OSARCH),DarwinArm64)
 SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp314-cp314-macosx_12_0_arm64.whl
-else
-ifeq ($(OSARCH),DarwinIntel64)
-SCIPY_WHEEL = $(subst ==,-,$(shell grep '"scipy' $(TOP)/pyproject.toml | sed -e 's/[\ ",]//g'))-cp314-cp314-macosx_10_15_x86_64.whl
-CYTHON_WHEEL = cython-$(CYTHON_VERSION)-cp39-abi3-macosx_10_9_x86_64.whl
-endif
-endif
-endif
-endif
 endif
 PLATO_WHEELS = $(CXSERVICES_WHEEL)
 
@@ -86,24 +61,18 @@ app-list:
 
 upgrade:
 
-ifeq ($(OS),Darwin)
-app-install: app_requirements.txt $(PLATO_WHEELS) $(SCIPY_WHEEL) $(CYTHON_WHEEL)
-else
-app-install: app_requirements.txt $(PLATO_WHEELS)
-endif
+app-install: app_requirements.txt $(PLATO_WHEELS) $(SCIPY_WHEEL)
 	# What the builds of packages in app_requirements.txt need, installed first
 	# (in one install, since each takes a while to start):
 	# - Cython, so ndindex builds on Linux ARM64
 	# - numpy
 	# - On Linux ARM64, what pynmrstar's sdist needs
-	# - On Darwin Intel, what cryptography's sdist needs, cffi included
 	# - On macOS, our scipy wheel, rather than the one the requirements would
 	#   pick
 	$(APP_PIP_INSTALL) \
-		$(if $(CYTHON_WHEEL),./$(CYTHON_WHEEL),$(shell grep Cython $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g')) \
+		$(shell grep Cython $(TOP)/pyproject.toml | sed -e 's/[\ #",]//g') \
 		$(shell grep numpy app_requirements.txt | sed -e 's/[\ #",]//g') \
 		$(MATURIN_BUILD_TOOLS) \
-		$(if $(filter DarwinIntel64,$(OSARCH)),cffi) \
 		$(if $(filter Darwin,$(OS)),./$(SCIPY_WHEEL))
 	# With our own wheels too, in the same install
 ifeq ($(OS),Windows)
@@ -203,16 +172,10 @@ src-outdated:
 
 # uv has no "pip download" equivalent (astral-sh/uv#3163), so fetch the
 # cross-platform scipy wheel with real pip, which the app Python still ships.
+ifeq ($(OS),Darwin)
 $(SCIPY_WHEEL):
-ifeq ($(OSARCH),DarwinArm64)
 	$(APP_PYTHON_EXE) -m pip download --platform=macosx_12_0_arm64 --no-deps $(shell grep '"scipy' $(TOP)/pyproject.toml | sed 's/[\ ",]//g')
 endif
-ifeq ($(OSARCH),DarwinIntel64)
-	$(APP_PYTHON_EXE) -m pip download --platform=macosx_10_15_x86_64 --no-deps $(shell grep '"scipy' $(TOP)/pyproject.toml | sed 's/[\ ",]//g')
-endif
-
-$(CYTHON_WHEEL):
-	$(APP_PYTHON_EXE) -m pip download --platform=macosx_10_9_x86_64 --only-binary=:all: --no-deps Cython==$(CYTHON_VERSION)
 
 $(CXSERVICES_WHEEL):
 	$(call FETCH_PREREQ_TO,$@,$(PREREQS_ARCHIVE)/cxservices/cxservices-$(CXSERVICES_VER)-$(CXSERVICES_DEPLOYMENT_VER)-py3-none-any.whl)
