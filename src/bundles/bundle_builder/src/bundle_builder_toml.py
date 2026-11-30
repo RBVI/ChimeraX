@@ -86,111 +86,19 @@ from setuptools.build_meta import (
 
 from ._entry_points import cached_entry_points
 from ._native_build import (
-    _BackgroundBuild, _Build, _compile_libraries, _debug_info_args, _find_openmp_mac,
+    _BackgroundBuild, _Build, _NativeBuildExt, _clear_distutils_cache,
+    _compile_libraries, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
 cpu_count = os.cpu_count()
 
 
 def _compile_in_parallel(compiler, jobs, **kw):
-    """Compile each (source file, extra_preargs) in jobs with its own compiler
-    and return the object files, in the order of jobs.
-
-    distutils compiles the sources it is given one at a time, so give it one
-    source per call, from a thread per CPU.  Largest files go first so a long
-    one does not start last."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    if not getattr(compiler, "initialized", True):
-        # MSVCCompiler initializes itself on its first compile; don't let the
-        # threads race to do it
-        compiler.initialize()
-
-    def size(i):
-        try:
-            return os.path.getsize(jobs[i][0])
-        except OSError:
-            return 0
-
-    with ThreadPoolExecutor(max_workers=cpu_count) as pool:
-        futures = {
-            i: pool.submit(compiler.compile, [jobs[i][0]], extra_preargs=jobs[i][1], **kw)
-            for i in sorted(range(len(jobs)), key=size, reverse=True)
-        }
-        try:
-            for future in futures.values():
-                future.result()
-        except BaseException:
-            # Don't compile the rest of a library that has already failed
-            pool.shutdown(cancel_futures=True)
-            raise
-    return [obj for i in range(len(jobs)) for obj in futures[i].result()]
+    return _compile_sources(compiler, jobs, cpu_count, kw)
 
 
-class _BuildExt(_build_ext):
-    """build_ext that compiles each extension's sources in parallel, leaves
-    out debug information unless --debug is given, compiles each extension
-    into its own folder of object files, and waits for the bundle's C
-    libraries before linking."""
-
-    # The _BackgroundBuild of the bundle's C libraries and executables, if any
-    background = None
-
-    def build_extensions(self):
-        compiler = self.compiler
-        compile = compiler.compile
-
-        def compile_sources(
-            sources, *args, debug=False, extra_preargs=None, extra_postargs=None,
-            **kw
-        ):
-            if len(sources) > 1 and not args:
-                # build_ext -j builds extensions in parallel, but compiles the
-                # sources of each one after another.  This calls back here for
-                # each source.  (Each gets its own extra_preargs, which MSVC's
-                # compile() appends to.)
-                jobs = [
-                    (source, None if extra_preargs is None else list(extra_preargs))
-                    for source in sources
-                ]
-                return _compile_in_parallel(
-                    compiler, jobs, debug=debug, extra_postargs=extra_postargs, **kw
-                )
-            extra_postargs = list(extra_postargs or [])
-            extra_postargs += _debug_info_args(compiler, debug)
-            return compile(
-                sources, *args, debug=debug, extra_preargs=extra_preargs,
-                extra_postargs=extra_postargs, **kw
-            )
-
-        compiler.compile = compile_sources
-        background = self.background
-        if background is not None:
-            link = compiler.link_shared_object
-
-            def link_after_libraries(*args, **kw):
-                background.wait()
-                return link(*args, **kw)
-
-            compiler.link_shared_object = link_after_libraries
-        super().build_extensions()
-
-    def build_extension(self, ext):
-        # Extensions that list the same source file would otherwise write the
-        # same object file, at the same time under build_ext -j.  build_temp
-        # is an option of the command, which the build_ext -j threads share,
-        # so change it on a copy.
-        from copy import copy
-
-        command = copy(self)
-        command.build_temp = os.path.join(self.build_temp, ext.name)
-        return super(_BuildExt, command).build_extension(ext)
-
-    def run(self):
-        super().run()
-        if self.background is not None:
-            # build_py, which runs next, packages the libraries
-            self.background.wait()
+class _BuildExt(_NativeBuildExt):
+    _compile_in_parallel = staticmethod(_compile_in_parallel)
 
 
 try:
@@ -657,36 +565,7 @@ class Bundle:
         dist_info_name = name.replace("-", "_")
         return bundle_base_name, module_name, dist_info_name
 
-    @staticmethod
-    def _clear_distutils_cache():
-        """Clear distutils/setuptools directory creation cache.
-
-        Modern setuptools vendors its own distutils at setuptools._distutils,
-        which uses a SkipRepeatAbsolutePaths class to cache created directories.
-        Older versions used a _path_created dict. We try to clear both.
-        """
-        # Clear modern setuptools cache (SkipRepeatAbsolutePaths)
-        # The cache is a set instance stored as a class attribute
-        try:
-            from setuptools._distutils import dir_util as st_dir_util
-
-            cache_class = getattr(st_dir_util, "SkipRepeatAbsolutePaths", None)
-            if cache_class is not None:
-                instance = getattr(cache_class, "instance", None)
-                if instance is not None:
-                    # Directly clear the set (SkipRepeatAbsolutePaths extends set)
-                    set.clear(instance)
-        except Exception:
-            pass
-        # Clear legacy distutils cache (_path_created dict)
-        try:
-            import distutils.dir_util
-
-            cache = getattr(distutils.dir_util, "_path_created", None)
-            if cache is not None:
-                cache.clear()
-        except Exception:
-            pass
+    _clear_distutils_cache = staticmethod(_clear_distutils_cache)
 
     @classmethod
     def from_toml_file(cls, logger, toml_file):
