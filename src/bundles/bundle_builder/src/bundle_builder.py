@@ -1172,26 +1172,17 @@ class _CompiledCode:
                     return p
             return None
 
-        inc = bundle_path(inc_name)
-        lib = bundle_path(lib_name)
-        if not inc:
+        def native_directory(dirname, getter):
+            path = bundle_path(dirname)
+            if path:
+                return path
             try:
                 mod = importlib.import_module(package_name)
-                inc = mod.get_include()
-            # This code does not distinguish between build dependencies and
-            # regular dependencies, so must gracefully fail either way
+                return getattr(mod, getter)()
             except (AttributeError, ModuleNotFoundError):
-                return inc, None
-        if not lib:
-            try:
-                mod = importlib.import_module(package_name)
-                lib = mod.get_lib()
-            # This code does not distinguish between build dependencies and
-            # regular dependencies, so must gracefully fail either way
-            except (AttributeError, ModuleNotFoundError):
-                return None, lib
+                return None
 
-        return inc, lib
+        return native_directory(inc_name, "get_include"), native_directory(lib_name, "get_lib")
 
     def compile_objects(self, logger, dependencies, static, debug):
         import os
