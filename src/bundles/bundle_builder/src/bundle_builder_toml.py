@@ -547,7 +547,8 @@ class Bundle:
         arch = "x86_64" if platform.machine() == "x86_64" else "aarch64"
         tag = f"{CHIMERAX_LCD_LINUX_TAG}_{arch}"
         env = os.environ.copy()
-        directories = [path for target in (*self.c_modules, *self.c_libraries) for path in target.library_dirs]
+        directories = [path for target in (*self.c_modules, *self.c_libraries)
+                       for path in getattr(target, "_link_library_dirs", target.library_dirs)]
         if env.get("LD_LIBRARY_PATH"):
             directories.append(env["LD_LIBRARY_PATH"])
         env["LD_LIBRARY_PATH"] = os.pathsep.join(directories)
@@ -721,7 +722,9 @@ class _CompiledCode(_NativeTarget):
         prefix = "/std:" if sys.platform == "win32" else "-std="
         if not any(flag.startswith(prefix) for flag in self.compile_arguments):
             flags.append(prefix + "c++11")
-        return self._platform_options(inc_dirs, lib_dirs, cpp_flags=flags, openmp_subdir="")
+        options = self._platform_options(inc_dirs, lib_dirs, cpp_flags=flags, openmp_subdir="")
+        self._link_library_dirs = lib_dirs  # auditwheel also needs directories supplied by library-modules.
+        return options
 
     def compile_objects(self, logger, dependencies, static, debug=False):
         return _compile_objects(self, logger, dependencies, static, debug, _compile_in_parallel)
