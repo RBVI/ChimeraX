@@ -1,6 +1,6 @@
 APPNAME = edu.ucsf.rbvi.ChimeraX
 BUILD_DIR = fp-build.tmp
-RUNTIME_VER = 24.08
+RUNTIME_VER = 26.08
 BRANCH = $(shell \
     branch=$$(awk '$$1 == "branch:" { print $$2; exit } { exit }' last-commit 2> /dev/null) ; \
     if [ -z "$$branch" ]; then branch=$$(git branch --show-current); fi ; \
@@ -42,7 +42,7 @@ prereqs:
 	mv build/sync wheels
 	mv build/include .
 
-${APPNAME}.yaml: flatpak-app.yaml.in
+${APPNAME}.yaml: flatpak-app.yaml.in Makefile.flatpak
 	sed -e 's:APPNAME:${APPNAME}:' -e 's:RUNTIME_VER:${RUNTIME_VER}:' -e 's:BRANCH:${BRANCH}:' -e 's:COMMIT:${COMMIT}:' -e 's:BUILD_TYPE:BUILD_TYPE=${BUILD_TYPE}:' $< > $@ || rm $@
 
 clean:
