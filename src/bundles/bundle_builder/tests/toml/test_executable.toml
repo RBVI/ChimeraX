@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools", "ChimeraX-BundleBuilder"]
+build-backend = "chimerax.bundle_builder.cx_pep517"
+
+[project]
+name = "ChimeraX-Test"
+version = "1.0"
+description = "Test bundle with a native executable"
+dependencies = ["ChimeraX-Core ~=1.0"]
+dynamic = ["classifiers", "requires-python"]
+
+[tool.chimerax]
+min-session-version = 1
+max-session-version = 1
+categories = ["General"]
+
+[tool.chimerax.executable."exectest.exe"]
+sources = ["exectest/exectest.cpp"]
