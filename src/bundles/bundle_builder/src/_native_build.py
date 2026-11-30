@@ -19,6 +19,64 @@ def _macro_options(defines, undefines):
     return macros
 
 
+class _NativeTarget:
+    def _compiler_dirs(self):
+        if any(not os.path.exists(req) for req in self.requires):
+            raise ValueError("unused on this platform")
+        root = os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
+        return [os.path.join(root, "include")], [os.path.join(root, "lib")]
+
+    def _platform_options(self, inc_dirs, lib_dirs, *, cpp_flags, openmp_subdir):
+        libraries = list(self.libraries)
+        link_args = []
+        if sys.platform == "darwin":
+            link_args.extend("-F" + d for d in self.framework_dirs)
+            for framework in self.frameworks:
+                link_args.extend(["-framework", framework])
+        elif sys.platform == "win32":
+            libraries = self._windows_libraries()
+
+        if self.uses_openmp:
+            if sys.platform == "darwin":
+                omp_inc, omp_lib = _find_openmp_mac()
+                if omp_inc:
+                    inc_dirs.append(omp_inc)
+                    lib_dirs.append(os.path.join("src", "lib") if openmp_subdir else omp_lib)
+                    cpp_flags.extend(["-Xpreprocessor", "-fopenmp"])
+                    libraries.append("omp")
+                    link_args.append("-Wl,-rpath,@loader_path" + openmp_subdir)
+            elif sys.platform == "win32":
+                cpp_flags.append("/openmp")
+            else:
+                cpp_flags.append("-fopenmp")
+                link_args.append("-fopenmp")
+        inc_dirs.extend(self.include_dirs)
+        lib_dirs.extend(self.library_dirs)
+        return inc_dirs, lib_dirs, list(self.macros), link_args + self.link_arguments, libraries, cpp_flags
+
+    def _set_compiler_dirs(self, compiler, inc_dirs, lib_dirs):
+        if inc_dirs:
+            compiler.set_include_dirs(inc_dirs)
+        if lib_dirs:
+            compiler.set_library_dirs(lib_dirs)
+
+
+def _copy_openmp_library(builder, copy):
+    import subprocess
+
+    _, lib_dir = _find_openmp_mac()
+    if not lib_dir:
+        return
+    destination = os.path.join("src", "lib", "libomp.dylib")
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    copy(os.path.join(lib_dir, "libomp.dylib"), destination)
+    # Record the bundled library's install name instead of its Homebrew path.
+    subprocess.run(["install_name_tool", "-id", "@rpath/libomp.dylib", destination], check=True)
+    files = builder.setup_arguments["package_data"].setdefault(builder.package, [])
+    if "lib/libomp.dylib" not in files:
+        files.append("lib/libomp.dylib")
+
+
 def _extension_options(module, logger, dependencies, library_path):
     try:
         includes, lib_dirs, macros, link_args, libs, cpp_flags = module._compile_options(logger, dependencies)

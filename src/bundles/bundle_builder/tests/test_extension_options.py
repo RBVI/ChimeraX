@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 from xml.etree.ElementTree import fromstring
 
 import pytest
@@ -42,3 +43,37 @@ def test_extension_options(toml, tmp_path, monkeypatch):
         assert ext.extra_link_args[-1] == f"-Wl,-rpath,{origin}/{'lib' if toml else 'custom_lib'}"
     module.requires.append("absent")
     assert module.ext_mod(None, "example", []) is None
+
+
+@pytest.mark.parametrize("toml", [False, True], ids=["xml", "toml"])
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_repeat_native_compile_options(toml, platform, tmp_path, monkeypatch):
+    from chimerax.bundle_builder import _native_build, bundle_builder as xml, bundle_builder_toml
+
+    monkeypatch.setattr(sys, "platform", platform)
+    if toml:
+        target = bundle_builder_toml._CModule("mesh", {"uses-openmp": True})
+    else:
+        target = xml._CModule("mesh", False, True, 1, 0, None, None)
+    target.library_dirs.append(str(tmp_path))
+    (tmp_path / "mesh.lib").touch()
+    target.libraries.append("mesh")
+    target.frameworks.append("Metal")
+    monkeypatch.setattr(_native_build, "_find_openmp_mac", lambda: ("omp-include", "omp-lib"))
+    options = target._compile_options(None, [])
+    includes, lib_dirs, macros, links, libs, flags = options
+    if platform == "darwin":
+        assert "omp-include" in includes
+        assert ("omp-lib" if toml else str(Path("src", "lib"))) in lib_dirs
+        assert libs == ["mesh", "omp"]
+        assert links[:2] == ["-framework", "Metal"]
+        assert flags[-2:] == ["-Xpreprocessor", "-fopenmp"]
+    elif platform == "win32":
+        assert libs == (["mesh"] if toml else ["libmesh"])
+        assert flags[-1] == "/openmp"
+    else:
+        assert flags[-1] == links[-1] == "-fopenmp"
+    macros.append(("TEST_ONLY", 1))
+    assert target.macros == []
+    assert target.libraries == ["mesh"]
+    assert target._compile_options(None, [])[3:] == options[3:]

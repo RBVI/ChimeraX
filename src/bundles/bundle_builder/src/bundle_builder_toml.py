@@ -81,7 +81,7 @@ from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._native_build import (
     _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
-    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
+    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _NativeTarget, _copy_openmp_library,
 )
 
 cpu_count = os.cpu_count()
@@ -547,22 +547,7 @@ class Bundle:
                         shutil.copy2(entry, destination)
 
     def _copy_openmp_lib(self):
-        omp_inc, omp_lib = _find_openmp_mac()
-        if not omp_lib:
-            return
-        src = os.path.join(omp_lib, 'libomp.dylib')
-        dst = os.path.join("src", "lib", "libomp.dylib")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-        # Change the library's install_name so binaries linking against it
-        # record @rpath/libomp.dylib instead of the absolute Homebrew path
-        subprocess.run(
-            ["install_name_tool", "-id", "@rpath/libomp.dylib", dst],
-            check=True
-        )
-        if self.package not in self.setup_arguments["package_data"]:
-            self.setup_arguments["package_data"][self.package] = []
-        self.setup_arguments["package_data"][self.package].append("lib/libomp.dylib")
+        _copy_openmp_library(self, shutil.copy2)
 
     # Since we aren't trusting setuptools to compile libraries properly we have
     # to remove them ourselves. Work around the prepare_metadata_for_build_editable
@@ -700,7 +685,7 @@ class Bundle:
         )
 
 
-class _CompiledCode:
+class _CompiledCode(_NativeTarget):
     install_dir = "src"
     output_dir = "src"
 
@@ -781,107 +766,33 @@ class _CompiledCode:
     def add_library_dir(self, d):
         self.library_dirs.append(d)
 
-    def _compile_options(self, logger, dependencies):
-        for req in self.requires:
-            if not os.path.exists(req):
-                raise ValueError("unused on this platform")
-        # Add the internal Python include and lib directories
-        root = os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
-        inc_dirs = [os.path.join(root, "include")]
-        lib_dirs = [os.path.join(root, "lib")]
-        # Automatically add this bundle's library directory to lib dirs
-        for module in self.include_modules:
-            mod = importlib.import_module(module)
-            inc_dirs.extend([mod.get_include()])
-        for module in self.include_libraries:
-            mod = importlib.import_module(module)
-            lib_dirs.extend([mod.get_lib()])
-        if sys.platform == "darwin":
-            libraries = self.libraries
-            # Unfortunately, clang on macOS (for now) exits
-            # when receiving a -std=c++11 option when compiling
-            # a C (not C++) source file, which is why this value
-            # is named "cpp_flags" not "compile_flags"
-            cpp_flags = ["-stdlib=libc++"]
-            if not any([flag.startswith("-std=") for flag in self.compile_arguments]):
-                cpp_flags.append("-std=c++11")
-            extra_link_args = ["-F" + d for d in self.framework_dirs]
-            for fw in self.frameworks:
-                extra_link_args.extend(["-framework", fw])
-        elif sys.platform == "win32":
-            libraries = []
-            # Try to find the actual library file in library_dirs
-            # Check for both "Foo.lib" and "libFoo.lib" patterns
-            for lib in self.libraries:
-                found = False
-                if lib.lower().endswith(".lib"):
-                    # Strip the .lib since suffixes are handled automatically
-                    tentative_name = lib[:-4]
-                else:
-                    tentative_name = lib
-                for lib_dir in self.library_dirs:
-                    if os.path.exists(lib_dir):
-                        # First try without "lib" prefix (e.g., OpenMM.lib)
-                        if os.path.exists(
-                            os.path.join(lib_dir, f"{tentative_name}.lib")
-                        ):
-                            libraries.append(lib)
-                            found = True
-                            break
-                        # Then try with "lib" prefix (e.g., libOpenMM.lib)
-                        if os.path.exists(
-                            os.path.join(lib_dir, f"lib{tentative_name}.lib")
-                        ):
-                            libraries.append(f"lib{lib}")
-                            found = True
-                            break
-                if not found:
-                    # Fall back to old behavior: prepend "lib"
-                    libraries.append("lib" + lib)
-            cpp_flags = []
-            if not any([flag.startswith("/std:") for flag in self.compile_arguments]):
-                cpp_flags.append("/std:c++11")
-            extra_link_args = []
-        else:
-            libraries = self.libraries
-            cpp_flags = []
-            if not any([flag.startswith("-std=") for flag in self.compile_arguments]):
-                cpp_flags.append("-std=c++11")
-            extra_link_args = []
-        if self.uses_openmp:
-            if sys.platform == "darwin":
-                omp_inc, omp_lib = _find_openmp_mac()
-                if omp_inc:
-                    inc_dirs.append(omp_inc)
-                    lib_dirs.append(omp_lib)
-                    cpp_flags.extend(['-Xpreprocessor', '-fopenmp'])
-                    libraries.append('omp')
-                    extra_link_args.append('-Wl,-rpath,@loader_path')
-                # else: silently skip, pragmas become no-ops
-            elif sys.platform == "win32":
-                cpp_flags.append('/openmp')
+    def _windows_libraries(self):
+        names = []
+        for lib in self.libraries:
+            stem = lib[:-4] if lib.lower().endswith(".lib") else lib
+            for directory in self.library_dirs:
+                if os.path.exists(os.path.join(directory, stem + ".lib")):
+                    names.append(lib)
+                    break
+                if os.path.exists(os.path.join(directory, "lib" + stem + ".lib")):
+                    names.append("lib" + lib)
+                    break
             else:
-                cpp_flags.append('-fopenmp')
-                extra_link_args.append('-fopenmp')
-        for req in self.requires:
-            if not os.path.exists(req):
-                return None
-        inc_dirs.extend(self.include_dirs)
-        lib_dirs.extend(self.library_dirs)
-        extra_link_args.extend(self.link_arguments)
-        return (inc_dirs, lib_dirs, self.macros, extra_link_args, libraries, cpp_flags)
+                names.append("lib" + lib)
+        return names
+
+    def _compile_options(self, logger, dependencies):
+        inc_dirs, lib_dirs = self._compiler_dirs()
+        inc_dirs.extend(importlib.import_module(m).get_include() for m in self.include_modules)
+        lib_dirs.extend(importlib.import_module(m).get_lib() for m in self.include_libraries)
+        flags = ["-stdlib=libc++"] if sys.platform == "darwin" else []
+        prefix = "/std:" if sys.platform == "win32" else "-std="
+        if not any(flag.startswith(prefix) for flag in self.compile_arguments):
+            flags.append(prefix + "c++11")
+        return self._platform_options(inc_dirs, lib_dirs, cpp_flags=flags, openmp_subdir="")
 
     def compile_objects(self, logger, dependencies, static, debug=False):
         return _compile_objects(self, logger, dependencies, static, debug, _compile_in_parallel)
-
-    def _set_compiler_dirs(self, compiler, inc_dirs, lib_dirs):
-        if inc_dirs:
-            compiler.set_include_dirs(inc_dirs)
-            self.include_dirs = lib_dirs
-        if lib_dirs:
-            compiler.set_library_dirs(lib_dirs)
-            self.library_dirs = lib_dirs
-
 
 class _CModule(_CompiledCode):
     def __init__(self, name, attrs):
