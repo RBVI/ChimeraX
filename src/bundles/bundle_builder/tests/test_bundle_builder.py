@@ -72,6 +72,30 @@ def temp_bundle():
         yield bundle_dir, toml_path
 
 
+def test_platform_package_and_extra_files_in_wheel(temp_bundle):
+    from pathlib import Path
+    import subprocess
+    import sys
+    from zipfile import ZipFile
+
+    bundle_dir, manifest = map(Path, temp_bundle)
+    with manifest.open("a") as f:
+        print('[tool.chimerax.package-data]\n"src/base/" = ["base.txt"]', file=f)
+        print(f'[tool.chimerax.package-data.platform.{sys.platform}]\n"src/assets/" = ["local.txt"]', file=f)
+        print(f'[tool.chimerax.extra-files.platform.{sys.platform}]\n"src/assets/" = ["external/extra.txt"]', file=f)
+        print('[tool.chimerax.extra-files.platform.other]\n"src/assets/" = ["external/skipped.txt"]', file=f)
+    for path in ("src/base/base.txt", "src/assets/local.txt", "external/extra.txt", "external/skipped.txt"):
+        source = bundle_dir / path
+        source.parent.mkdir(exist_ok=True)
+        source.write_text(path)
+    subprocess.run([sys.executable, "-I", "-m", "chimerax.bundle_builder", "--build", "."], cwd=bundle_dir, check=True)
+    wheel, = (bundle_dir / "dist").glob("*.whl")
+    with ZipFile(wheel) as archive:
+        texts = {name.split("/")[-1]: archive.read(name).decode() for name in archive.namelist()
+                 if name.endswith(".txt") and ".dist-info/" not in name}
+    assert texts == {"base.txt": "src/base/base.txt", "local.txt": "src/assets/local.txt", "extra.txt": "external/extra.txt"}
+
+
 def test_from_path_uses_bundle_path_not_cwd(temp_bundle):
     """Test that Bundle.from_path uses the specified bundle path, not os.getcwd().
 
