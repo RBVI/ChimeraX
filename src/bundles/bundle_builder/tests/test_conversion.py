@@ -48,3 +48,29 @@ def test_converter_preserves_platform_specific_build_arguments(tmp_path):
     assert extension["mac"]["define-macros"] == ["OSX"]
     assert extension["linux"]["extra-link-args"] == ["-pthread"]
     assert "extra-compile-args" not in extension
+
+
+def test_converter_quotes_names_and_preserves_build_inputs(tmp_path):
+    import tomllib
+    from xml.etree import ElementTree as ET
+
+    manifest = ET.parse(fixtures / "xml" / "arrays.xml")
+    ET.SubElement(manifest.find("Classifiers"), "ChimeraXClassifier").text = (
+        """Tool :: Match→Align :: Sequence :: Try "Tom's tool" """)
+    manifest.find("CModule").set("usesOpenMP", "true")
+    deps = ET.SubElement(manifest.getroot(), "Dependencies")
+    ET.SubElement(deps, "Dependency",
+                  name="Unavailable-Test-Dependency", version=">=1", build="true")
+    group = manifest.find("DataFiles")
+    if group is None:
+        group = ET.SubElement(manifest.getroot(), "DataFiles")
+    ET.SubElement(group, "DataFile").text = "v1.0/LICENSE"
+    path = tmp_path / "bundle_info.xml"
+    manifest.write(path)
+
+    doc = tomllib.loads(xml_to_toml(str(path), quiet=True))
+    cx = doc["tool"]["chimerax"]
+    assert cx["tool"]["Match→Align"]["description"] == 'Try "Tom\'s tool"'
+    assert cx["extension"]["_arrays"]["uses-openmp"] is True
+    assert "LICENSE" in cx["package-data"]["src/v1.0"]
+    assert "Unavailable-Test-Dependency >=1" in doc["build-system"]["requires"]
