@@ -183,3 +183,9 @@ def test_xml_core_build_requirement_accepts_prerelease(monkeypatch):
 
     builder._get_dependencies(xml)
     assert builder.dependencies == ["ChimeraX-Core >=1"]
+
+
+def test_toml_classifier_quoting():
+    assert bundle_builder_toml.quote_if_necessary("") == '""'
+    assert bundle_builder_toml.quote_if_necessary("a b") == '"a b"'
+    assert bundle_builder_toml.quote_if_necessary("a,b", {",": ":"}) == '"a:b"'

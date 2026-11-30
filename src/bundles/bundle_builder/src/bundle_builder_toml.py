@@ -54,7 +54,6 @@ import re
 import shutil
 import sys
 import sysconfig
-import threading
 from typing import Optional
 from pathlib import Path
 
@@ -62,7 +61,6 @@ if sys.version_info < (3, 11, 0):
     import tomli as tomllib
 else:
     import tomllib
-import unicodedata
 import warnings
 
 from Cython.Build import cythonize
@@ -87,6 +85,9 @@ from setuptools.build_meta import (
 )  # noqa import not in __all__
 
 from ._entry_points import cached_entry_points
+from ._native_build import (
+    _BackgroundBuild, _Build, _compile_libraries, _debug_info_args, _find_openmp_mac,
+)
 
 cpu_count = os.cpu_count()
 
@@ -124,82 +125,6 @@ def _compile_in_parallel(compiler, jobs, **kw):
             pool.shutdown(cancel_futures=True)
             raise
     return [obj for i in range(len(jobs)) for obj in futures[i].result()]
-
-
-def _compile_libraries(libraries, logger, dependencies, debug=False):
-    """Compile and link a bundle's C libraries
-
-    Compiling needs only headers, so all of the libraries' sources compile at
-    once; linking can need the libraries before it, so that is done after,
-    in order."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    if len(libraries) < 2:
-        for lib in libraries:
-            lib.compile(logger, dependencies, debug=debug)
-        return
-
-    def compile_objects(lib):
-        return lib.compile_objects(logger, dependencies, lib.static, debug)
-
-    with ThreadPoolExecutor(max_workers=len(libraries)) as pool:
-        compiled = list(pool.map(compile_objects, libraries))
-    for lib, (compiler, objs, extra_link_args) in zip(libraries, compiled):
-        lib.link(compiler, objs, extra_link_args, debug)
-
-
-def _debug_info_args(compiler, debug):
-    """Return the compile arguments that leave out debug information unless
-    debug is true.
-
-    Python's compile flags, which every compile starts with, include -g, which
-    makes compiling slower.  On macOS its output stays in the object files and
-    never reaches the wheel."""
-    if not debug and compiler.compiler_type in ("unix", "cygwin", "mingw32"):
-        return ["-g0"]
-    return []
-
-
-class _BackgroundBuild:
-    """Build a bundle's C libraries and executables in a thread while setup()
-    compiles its C modules, which only need the libraries when they link."""
-
-    def __init__(self, work):
-        self._work = work
-        self._error = None
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def _run(self):
-        try:
-            self._work()
-        except BaseException as e:
-            self._error = e
-
-    def start(self):
-        self._thread.start()
-
-    def join(self):
-        if self._thread.ident is not None:
-            self._thread.join()
-
-    def wait(self):
-        """Wait for the build to finish and raise any error it had."""
-        self._thread.join()
-        if self._error is not None:
-            raise RuntimeError(
-                "building the bundle's C libraries failed"
-            ) from self._error
-
-
-class _Build(_build):
-    """build that runs build_ext first.
-
-    build_ext waits for the bundle's C libraries (see _BackgroundBuild), which
-    build_py, which build would otherwise run first, packages."""
-
-    sub_commands = sorted(
-        _build.sub_commands, key=lambda command: command[0] != "build_ext"
-    )
 
 
 class _BuildExt(_build_ext):
@@ -268,18 +193,6 @@ class _BuildExt(_build_ext):
             self.background.wait()
 
 
-def _find_openmp_mac():
-    """Return (include_dir, lib_dir) for libomp on macOS, or (None, None) if not found."""
-    candidates = [
-        '/opt/homebrew/opt/libomp',  # Apple Silicon
-        '/usr/local/opt/libomp',      # Intel
-    ]
-    for path in candidates:
-        if os.path.exists(os.path.join(path, 'lib', 'libomp.dylib')):
-            return (os.path.join(path, 'include'), os.path.join(path, 'lib'))
-    return (None, None)
-
-
 try:
     from pybind11.setup_helpers import Pybind11Extension
 except:
@@ -344,6 +257,7 @@ from .classifiers import (  # noqa
     Initialization,
     IncludeDirectory,
     LibraryDirectory,
+    quote_if_necessary,
 )
 
 # Python version was 3.7 in ChimeraX 1.0
@@ -1697,61 +1611,3 @@ class _CExecutable(_CompiledCode):
         if self.install_dir:
             exec_name = os.path.join(self.install_dir, exec_name)
         return compiler.executable_filename(exec_name)
-
-
-def quote_if_necessary(s, additional_special_map={}):
-    """quote a string
-
-    So :py:class:`StringArg` treats it like a single value"""
-    _internal_single_quote = re.compile(r"'\s")
-    _internal_double_quote = re.compile(r'"\s')
-    if not s:
-        return '""'
-    has_single_quote = s[0] == "'" or _internal_single_quote.search(s) is not None
-    has_double_quote = s[0] == '"' or _internal_double_quote.search(s) is not None
-    has_special = False
-    use_single_quote = not has_single_quote and has_double_quote
-    special_map = {
-        "\a": "\\a",
-        "\b": "\\b",
-        "\f": "\\f",
-        "\n": "\\n",
-        "\r": "\\r",
-        "\t": "\\t",
-        "\v": "\\v",
-        "\\": "\\\\",
-        ";": ";",
-        " ": " ",
-    }
-    special_map.update(additional_special_map)
-
-    result = []
-    for ch in s:
-        i = ord(ch)
-        if ch == "'":
-            result.append(ch)
-        elif ch == '"':
-            if use_single_quote:
-                result.append('"')
-            elif has_double_quote:
-                result.append('\\"')
-            else:
-                result.append('"')
-        elif ch in special_map:
-            has_special = True
-            result.append(special_map[ch])
-        elif i < 32:
-            has_special = True
-            result.append("\\x%02x" % i)
-        elif ch.strip() == "":
-            # non-space and non-newline spaces
-            has_special = True
-            result.append("\\N{%s}" % unicodedata.name(ch))
-        else:
-            result.append(ch)
-    if has_single_quote or has_double_quote or has_special:
-        if use_single_quote:
-            return "'%s'" % "".join(result)
-        else:
-            return '"%s"' % "".join(result)
-    return "".join(result)
