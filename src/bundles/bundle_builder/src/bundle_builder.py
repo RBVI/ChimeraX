@@ -14,7 +14,7 @@ from numpy import get_include as get_numpy_include_dirs
 from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
 
-from ._setup import install_wheel, package_arguments, run_setup
+from ._setup import build_archive, install_wheel, package_arguments, run_setup
 from ._native_build import (
     _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
@@ -65,25 +65,7 @@ class BundleBuilder:
         return cls(logger, bundle_path, **kw)
 
     def make_wheel(self, debug=False, release=False):
-        # The release keyword does nothing and is only here to conform to the API
-        # HACK: distutils uses a cache to track created directories
-        # for a single setup() run.  We want to run setup() multiple
-        # times which can remove/create the same directories.
-        # So we need to flush the cache before each run.
-        self._make_setup_arguments()
-        self._clear_distutils_cache()
-        # Copy additional files into package source tree
-        self._copy_extrafiles(self.extrafiles)
-        # Copy libomp.dylib on macOS if any module uses OpenMP
-        uses_openmp = any(
-            getattr(cm, "uses_openmp", False) for cm in self.c_modules
-        ) or any(getattr(cl, "uses_openmp", False) for cl in self.c_libraries)
-        if sys.platform == "darwin" and uses_openmp:
-            self._copy_openmp_lib()
-        # Build C libraries and executables, in the background of _run_setup
-        import os
-
-        background = self._background_build(debug)
+        background = self._prepare_wheel(debug)
         setup_args = ["--no-user-cfg", "build", f"-j{cpu_count}"]
         if debug:
             setup_args.append("--debug")
@@ -116,32 +98,19 @@ class BundleBuilder:
         _build_selected_extensions(self, names, debug, self.package, _BuildExt, cpu_count)
 
     def make_editable_wheel(self, debug=False):
-        # HACK: distutils uses a cache to track created directories
-        # for a single setup() run.  We want to run setup() multiple
-        # times which can remove/create the same directories.
-        # So we need to flush the cache before each run.
+        background = self._prepare_wheel(debug)
+        setup_args = ["build_ext", f"-j{cpu_count}", "--inplace", "editable_wheel"]
+        _, path = build_archive(self, setup_args, background)
+        return path
+
+    def _prepare_wheel(self, debug):
         self._make_setup_arguments()
         self._clear_distutils_cache()
-        # Copy additional files into package source tree
         self._copy_extrafiles(self.extrafiles)
-        # Copy libomp.dylib on macOS if any module uses OpenMP
-        uses_openmp = any(
-            getattr(cm, "uses_openmp", False) for cm in self.c_modules
-        ) or any(getattr(cl, "uses_openmp", False) for cl in self.c_libraries)
-        if sys.platform == "darwin" and uses_openmp:
+        if sys.platform == "darwin" and any(getattr(target, "uses_openmp", False)
+                for target in (*self.c_modules, *self.c_libraries)):
             self._copy_openmp_lib()
-        # Build C libraries and executables, in the background of _run_setup
-        import os
-
-        background = self._background_build(debug)
-        setup_args = ["build_ext", f"-j{cpu_count}", "--inplace", "editable_wheel"]
-        dist, built = self._run_setup(setup_args, background)
-        import glob
-
-        whl_path = glob.glob(os.path.join(self.path, "dist", "*editable*.whl"))
-        if not built or not whl_path:
-            raise RuntimeError(f"Building editable wheel failed")
-        return whl_path[0]
+        return self._background_build(debug)
 
     def make_install(
         self, session, debug=False, user=None, no_deps=None, editable=False

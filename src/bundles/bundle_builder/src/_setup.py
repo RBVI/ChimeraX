@@ -71,6 +71,23 @@ def run_setup(builder, cmd, background, build_ext_class, *, report_errors=False,
             subprocess.STARTUPINFO = MySTARTUPINFO._original
 
 
+def build_archive(builder, args, background=None):
+    """Publish only the archive produced by this setuptools command."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    destination = Path(builder.path).resolve() / "dist"
+    destination.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=destination) as stage:
+        dist, built = builder._run_setup([*args, "--dist-dir", stage], background)
+        archives = [path for path in Path(stage).iterdir() if path.is_file()]
+        if not built or len(archives) != 1:
+            raise RuntimeError(f"Failed to build distribution for {builder.name} with {args}")
+        path = destination / archives[0].name
+        os.replace(archives[0], path)
+    return dist, str(path)
+
+
 def install_wheel(builder, session, path, user, no_deps):
     from chimerax.core import toolshed
     from chimerax.core.commands import FileNameArg, run
