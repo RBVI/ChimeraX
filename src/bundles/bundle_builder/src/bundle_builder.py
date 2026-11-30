@@ -16,7 +16,7 @@ from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._setup import build_archive, install_wheel, package_arguments, run_setup
 from ._native_build import (
-    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
+    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
@@ -1012,66 +1012,10 @@ class _CLibrary(_NativeLibrary, _CompiledCode):
         super().__init__(name, uses_numpy, uses_openmp, libdir, limited_api)
         self.static = static
 
-    def link(self, compiler, objs, extra_link_args, debug=False):
-        """Link (or archive) what compile_objects() compiled"""
-        output_dir, install_dir = self.install_locations()
-        compiler.mkpath(output_dir)
-        if sys.platform == "win32":
-            # # Link library directory for Python on Windows
-            # compiler.add_library_dir(os.path.join(sys.exec_prefix, 'libs'))
-            lib_name = "lib" + self.name
-        else:
-            lib_name = self.name
-        if self.static:
-            return self._archive(compiler, objs, lib_name, output_dir, debug)
-        return self._link_shared(
-            compiler, objs, extra_link_args, lib_name, output_dir, install_dir, debug
-        )
 
-
-class _CExecutable(_CompiledCode):
+class _CExecutable(_NativeExecutable, _CompiledCode):
     def __init__(self, name, execdir, limited_api):
-        if sys.platform == "win32":
-            # Remove .exe suffix because it will be added
-            if name.endswith(".exe"):
-                name = name[:-4]
         super().__init__(name, False, False, execdir, limited_api)
-
-    def compile(self, logger, dependencies, debug=False):
-        compiler, objs, extra_link_args = self.compile_objects(
-            logger, dependencies, False, debug
-        )
-        output_dir, install_dir = self.install_locations()
-        compiler.mkpath(output_dir)
-        if sys.platform == "darwin":
-            extra_link_args.append("-Wl,-rpath,@loader_path")
-        elif sys.platform == "win32":
-            # Remove .exe suffix because it will be added
-            if self.name.endswith(".exe"):
-                self.name = self.name[:-4]
-        else:
-            extra_link_args.append("-Wl,-rpath,$ORIGIN%s" % install_dir)
-        compiler.link_executable(
-            objs,
-            self.name,
-            output_dir=output_dir,
-            extra_preargs=extra_link_args,
-            target_lang=self.target_lang,
-            debug=debug,
-        )
-        return compiler.executable_filename(self.name)
-
-    def path(self):
-        import os
-        import distutils.ccompiler
-        import distutils.sysconfig
-
-        compiler = distutils.ccompiler.new_compiler()
-        distutils.sysconfig.customize_compiler(compiler)
-        exec_name = self.name
-        if self.install_dir:
-            exec_name = os.path.join(self.install_dir, exec_name)
-        return compiler.executable_filename(exec_name)
 
 
 if __name__ == "__main__" or __name__.startswith("ChimeraX_sandbox"):

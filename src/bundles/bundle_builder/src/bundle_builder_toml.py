@@ -80,7 +80,7 @@ from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._native_build import (
-    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
+    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
@@ -458,13 +458,6 @@ class Bundle:
             if value:
                 self.setup_arguments[name] = value
 
-        # Make sure C/C++ libraries (DLLs, shared objects or dynamic
-        # libraries) and executables are on the install list
-        for lib in self.c_libraries:
-            for lib_path in lib.paths():
-                self.datafiles[self.module_name + ".lib"].add(lib_path)
-        for executable in self.c_executables:
-            self.datafiles[self.module_name + ".bin"].add(executable.path())
         self.setup_arguments = {
             "name": self.name,
             "python_requires": str(self.python_requirement),
@@ -576,32 +569,8 @@ class Bundle:
     # bug.
     def _remove_libraries(self):
         for lib in self.c_libraries:
-            if lib.static:
-                if sys.platform == "win32":
-                    try:
-                        os.remove(os.path.join("src/lib/", "".join([lib.name, ".lib"])))
-                    except FileNotFoundError:
-                        pass
-                else:
-                    try:
-                        os.remove(
-                            os.path.join("src/lib/", "".join(["lib", lib.name, ".a"]))
-                        )
-                    except FileNotFoundError:
-                        pass
-            else:
-                if sys.platform == "darwin":
-                    try:
-                        os.remove(
-                            os.path.join("src/lib/", "".join([lib.name, ".dylib"]))
-                        )
-                    except FileNotFoundError:
-                        pass
-                elif sys.platform == "linux":
-                    try:
-                        os.remove(os.path.join("src/lib/", "".join([lib.name, ".so"])))
-                    except FileNotFoundError:
-                        pass
+            for path in lib.paths():
+                (Path(self.path) / path).unlink(missing_ok=True)
 
     def _clean_extrafiles(self):
         for pkg_name, items in self.extra_files.items():
@@ -734,6 +703,9 @@ class Bundle:
 class _CompiledCode:
     install_dir = "src"
     output_dir = "src"
+
+    def install_locations(self):
+        return self.output_dir, ""
 
     def __init__(self, name, attrs):
         self.name = name
@@ -934,72 +906,11 @@ class _CLibrary(_NativeLibrary, _CompiledCode):
     output_dir = "src/lib"
 
     def __init__(self, name, attrs):
-        if sys.platform == "win32":
-            name = "lib" + name
-        else:
-            name = name
         super().__init__(name, attrs)
         self.static = attrs.get("static", False)
 
-    def link(self, compiler, objs, extra_link_args, debug=False):
-        """Link (or archive) what compile_objects() compiled"""
-        compiler.mkpath(self.output_dir)
-        if self.static:
-            return self._archive(compiler, objs, self.name, self.output_dir, debug)
-        return self._link_shared(
-            compiler, objs, extra_link_args, self.name, self.output_dir, "", debug
-        )
 
-
-# TODO: Doesn't produce arm64/x86_64 executables on macOS
-class _CExecutable(_CompiledCode):
+class _CExecutable(_NativeExecutable, _CompiledCode):
     install_dir = "src/bin"
     output_dir = "src/bin"
-
-    def __init__(self, name, attrs):
-        if sys.platform == "win32":
-            # Remove .exe suffix because it will be added
-            if name.endswith(".exe"):
-                name = name[:-4]
-        super().__init__(name, attrs)
-
-    def compile(self, logger, dependencies, debug=False):
-        compiler, objs, extra_link_args = self.compile_objects(
-            logger, dependencies, False, debug
-        )
-        compiler.mkpath(self.output_dir)
-        if sys.platform == "darwin":
-            extra_link_args.extend(["-Wl,-rpath,@loader_path"])
-            if "universal2" in sysconfig.get_platform():
-                # Don't try to compile ARM binaries on versions of macOS that aren't
-                # compatible with Xcode >= 12, the first version that had universal2
-                # support, even though universal2 Python can run on macOS as old as
-                # 10.9
-                mac_ver = platform.mac_ver()[0].split(".")
-                mac_ver_major = int(mac_ver[0])
-                mac_ver_minor = int(mac_ver[1])
-                if (mac_ver_major == 10 and mac_ver_minor > 14) or mac_ver_major > 10:
-                    extra_link_args.extend(["-arch", "arm64", "-arch", "x86_64"])
-        elif sys.platform == "win32":
-            # Remove .exe suffix because it will be added
-            if self.name.endswith(".exe"):
-                self.name = self.name[:-4]
-        else:
-            extra_link_args.append("-Wl,-rpath,$ORIGIN")
-        compiler.link_executable(
-            objs,
-            self.name,
-            output_dir=self.output_dir,
-            extra_preargs=extra_link_args,
-            target_lang=self.target_lang,
-            debug=debug,
-        )
-        return compiler.executable_filename(self.name)
-
-    def path(self):
-        compiler = distutils.ccompiler.new_compiler()
-        distutils.sysconfig.customize_compiler(compiler)
-        exec_name = self.name
-        if self.install_dir:
-            exec_name = os.path.join(self.install_dir, exec_name)
-        return compiler.executable_filename(exec_name)
+    universal2 = True

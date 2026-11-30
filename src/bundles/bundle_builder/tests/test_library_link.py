@@ -38,3 +38,28 @@ def test_shared_library_link(monkeypatch, toml, platform):
         ["file.o"], name, output_dir="src/lib" if toml else os.path.join("src", "lib"), extra_preargs=args,
         target_lang=lib.target_lang, debug=True,
     )
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_toml_clean_uses_linked_filename(tmp_path, static):
+    from distutils.ccompiler import new_compiler
+    from chimerax.bundle_builder import bundle_builder_toml as backend
+
+    target = backend._CLibrary("sample", {"static": static})
+    folder = tmp_path / "src" / "lib"
+    folder.mkdir(parents=True)
+    compiler = new_compiler()
+    name = "libsample" if sys.platform == "win32" else "sample"
+    if static:
+        output = compiler.library_filename(name, lib_type="static")
+    elif sys.platform == "win32":
+        output = compiler.shared_object_filename(name)
+    else:
+        output = compiler.library_filename(name, lib_type="dylib" if sys.platform == "darwin" else "shared")
+    (folder / output).touch()
+    neighbor = folder / ("sample.so" if sys.platform == "linux" else "unrelated.data")
+    neighbor.touch()
+    bundle = Mock(path=tmp_path, c_libraries=[target])
+    backend.Bundle._remove_libraries(bundle)
+    backend.Bundle._remove_libraries(bundle)
+    assert list(folder.iterdir()) == [neighbor]
