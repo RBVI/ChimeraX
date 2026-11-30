@@ -17,7 +17,7 @@ from setuptools.command.build_ext import build_ext as _build_ext
 from ._setup import build_archive, install_wheel, package_arguments, run_setup
 from ._native_build import (
     _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeExecutable, _NativeLibrary, _clear_distutils_cache,
-    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
+    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _NativeTarget, _copy_openmp_library,
 )
 
 cpu_count = os.cpu_count()
@@ -602,27 +602,8 @@ class BundleBuilder:
                     shutil.copytree(src, dstdir)
 
     def _copy_openmp_lib(self):
-        omp_inc, omp_lib = _find_openmp_mac()
-        # For this library, we'll just return if we don't have it,
-        # and OpenMP code will run single-threaded
-        if not omp_lib:
-            return
         import shutil
-        import subprocess
-
-        src = os.path.join(omp_lib, "libomp.dylib")
-        dst = os.path.join("src", "lib", "libomp.dylib")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(src, dst)
-        # Change the library's install_name so binaries linking against it
-        # record @rpath/libomp.dylib instead of the absolute Homebrew path
-        subprocess.run(
-            ["install_name_tool", "-id", "@rpath/libomp.dylib", dst],
-            check=True
-        )
-        if self.package not in self.setup_arguments["package_data"]:
-            self.setup_arguments["package_data"][self.package] = []
-        self.setup_arguments["package_data"][self.package].append("lib/libomp.dylib")
+        _copy_openmp_library(self, shutil.copyfile)
 
     def _expand_datafiles(self, files):
         import os
@@ -817,7 +798,7 @@ class BundleBuilder:
                 print("WARNING: unsupported element:", node.tag)
 
 
-class _CompiledCode:
+class _CompiledCode(_NativeTarget):
     def __init__(self, name, uses_numpy, uses_openmp, install_dir, limited_api):
         self.name = name
         self.uses_numpy = uses_numpy
@@ -836,80 +817,29 @@ class _CompiledCode:
         self.target_lang = None
         self.limited_api = limited_api
 
-    def _compile_options(self, logger, dependencies):
-        import os
+    def _windows_libraries(self):
+        return [lib[:-4] if lib.lower().endswith(".lib") else "lib" + lib for lib in self.libraries]
 
-        for req in self.requires:
-            if not os.path.exists(req):
-                raise ValueError("unused on this platform")
-        # platform-specific
-        # Assume Python executable is in ROOT/bin/python
-        # and make include directory be ROOT/include
-        root = os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
-        inc_dirs = [os.path.join(root, "include")]
-        lib_dirs = [os.path.join(root, "lib")]
-        if self.uses_numpy:
-            inc_dirs.extend([get_numpy_include_dirs()])
-        if sys.platform == "darwin":
-            libraries = self.libraries
-            # Unfortunately, clang on macOS (for now) exits
-            # when receiving a -std=c++11 option when compiling
-            # a C (not C++) source file, which is why this value
-            # is named "cpp_flags" not "compile_flags"
-            cpp_flags = ["-std=c++11", "-stdlib=libc++"]
-            extra_link_args = ["-F" + d for d in self.framework_dirs]
-            for fw in self.frameworks:
-                extra_link_args.extend(["-framework", fw])
-        elif sys.platform == "win32":
-            libraries = []
-            for lib in self.libraries:
-                if lib.lower().endswith(".lib"):
-                    # Strip the .lib since suffixes are handled automatically
-                    libraries.append(lib[:-4])
-                else:
-                    libraries.append("lib" + lib)
-            cpp_flags = []
-            extra_link_args = []
-        else:
-            libraries = self.libraries
-            cpp_flags = ["-std=c++11"]
-            extra_link_args = []
-        if self.uses_openmp:
-            if sys.platform == "darwin":
-                omp_inc, omp_lib = _find_openmp_mac()
-                if omp_inc:
-                    inc_dirs.append(omp_inc)
-                    # Link against our local copy in src/lib which has the
-                    # install_name changed to @rpath/libomp.dylib
-                    lib_dirs.append(os.path.join("src", "lib"))
-                    cpp_flags.extend(["-Xpreprocessor", "-fopenmp"])
-                    libraries.append("omp")
-                    extra_link_args.append("-Wl,-rpath,@loader_path/lib")
-                # else: silently skip, pragmas become no-ops
-            elif sys.platform == "win32":
-                cpp_flags.append("/openmp")
-            else:
-                cpp_flags.append("-fopenmp")
-                extra_link_args.append("-fopenmp")
-        for req in self.requires:
-            if not os.path.exists(req):
-                return None
-        inc_dirs.extend(self.include_dirs)
-        lib_dirs.extend(self.library_dirs)
+    def _compile_options(self, logger, dependencies):
         from importlib.metadata import PackageNotFoundError
 
+        inc_dirs, lib_dirs = self._compiler_dirs()
+        if self.uses_numpy:
+            inc_dirs.append(get_numpy_include_dirs())
+        flags = [] if sys.platform == "win32" else ["-std=c++11"]
+        if sys.platform == "darwin":
+            flags.append("-stdlib=libc++")
+        options = self._platform_options(inc_dirs, lib_dirs, cpp_flags=flags, openmp_subdir="/lib")
         for dep in dependencies:
             try:
-                d_inc, d_lib = self._get_bundle_dirs(logger, dep)
+                inc, lib = self._get_bundle_dirs(logger, dep)
             except (RuntimeError, PackageNotFoundError):
-                pass
-            else:
-                if d_inc:
-                    inc_dirs.append(d_inc)
-                if d_lib:
-                    lib_dirs.append(d_lib)
-        extra_link_args.extend(self.link_arguments)
-        return (inc_dirs, lib_dirs, self.macros, extra_link_args, libraries, cpp_flags)
+                continue
+            if inc:
+                inc_dirs.append(inc)
+            if lib:
+                lib_dirs.append(lib)
+        return options
 
     def _get_bundle_dirs(self, logger, dep):
         # Read the dependency's ChimeraX classifiers directly instead of
@@ -970,12 +900,6 @@ class _CompiledCode:
 
     def compile_objects(self, logger, dependencies, static, debug):
         return _compile_objects(self, logger, dependencies, static, debug, _compile_in_parallel)
-
-    def _set_compiler_dirs(self, compiler, inc_dirs, lib_dirs):
-        if inc_dirs:
-            compiler.set_include_dirs(inc_dirs)
-        if lib_dirs:
-            compiler.set_library_dirs(lib_dirs)
 
     def install_locations(self):
         if self.install_dir:
