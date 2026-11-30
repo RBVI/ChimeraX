@@ -1,4 +1,4 @@
-"""Native library build support shared by the XML and TOML backends."""
+"""Native build support shared by the XML and TOML backends."""
 
 import os
 import sys
@@ -6,6 +6,32 @@ import threading
 
 from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
+
+
+def _macro_options(defines, undefines):
+    macros = []
+    for definition in defines:
+        name, separator, value = definition.partition("=")
+        if "=" in value:
+            raise TypeError("Too many arguments for macro definition: %s" % definition.split("="))
+        macros.append((name, value if separator else None))
+    macros.extend((name,) for name in undefines)
+    return macros
+
+
+def _extension_options(module, logger, dependencies, library_path):
+    try:
+        includes, lib_dirs, macros, link_args, libs, cpp_flags = module._compile_options(logger, dependencies)
+    except ValueError:
+        return None
+    macros.extend([("MAJOR_VERSION", module.major), ("MINOR_VERSION", module.minor)])
+    if sys.platform == "linux":
+        link_args.append("-Wl,-rpath,$ORIGIN" + library_path)
+    elif sys.platform == "darwin":
+        link_args.append("-Wl,-rpath,@loader_path" + library_path)
+    return dict(define_macros=macros, extra_compile_args=cpp_flags + module.compile_arguments,
+                include_dirs=includes, library_dirs=lib_dirs, libraries=libs,
+                extra_link_args=link_args, sources=module.source_files)
 
 
 class _NativeLibrary:

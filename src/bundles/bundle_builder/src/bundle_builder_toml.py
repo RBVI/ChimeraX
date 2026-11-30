@@ -80,7 +80,7 @@ from setuptools.command.build import build as _build
 from setuptools.command.build_ext import build_ext as _build_ext
 
 from ._native_build import (
-    _BackgroundBuild, _Build, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
+    _BackgroundBuild, _Build, _extension_options, _macro_options, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
     _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
@@ -936,7 +936,6 @@ class _CompiledCode:
         self.library_dirs = attrs.get("library-dirs", [])
         self.framework_dirs = attrs.get("framework-dirs", [])
         self.optional = attrs.get("optional", False)
-        self.macros = []
         self.target_lang = attrs.get("target-lang", None)
         self.limited_api = attrs.get("limited-api", None)
         self.uses_openmp = attrs.get("uses-openmp", False)
@@ -958,22 +957,14 @@ class _CompiledCode:
                     else:
                         warnings.warn(error_text)
             self.source_files.extend(glob.glob(entry))
-        for def_ in defines:
-            edef = def_.split("=")
-            if len(edef) > 2:
-                raise TypeError("Too many arguments for macro definition: %s" % edef)
-            elif len(edef) == 1:
-                edef.append(None)
-            self.add_macro_define(*edef)
-        for undef_ in attrs.get("undef-macros", []):
-            self.add_macro_undef(undef_)
+        self.macros = _macro_options(defines, attrs.get("undef-macros", []))
         if self.limited_api:
             v = self.limited_api
             if v < CHIMERAX1_0_PYTHON_VERSION:
                 v = CHIMERAX1_0_PYTHON_VERSION
             hex_version = (v.major << 24) | (v.minor << 16) | (v.micro << 8)
-            self.add_macro_define("Py_LIMITED_API", hex(hex_version))
-            self.add_macro_define("CYTHON_LIMITED_API", hex(hex_version))
+            self.macros.append(("Py_LIMITED_API", hex(hex_version)))
+            self.macros.append(("CYTHON_LIMITED_API", hex(hex_version)))
 
     def get_platform_specific_args(self, attrs):
         for platform in _platforms[sys.platform]:
@@ -990,14 +981,6 @@ class _CompiledCode:
 
     def add_library_dir(self, d):
         self.library_dirs.append(d)
-
-    def add_macro_define(self, m, val):
-        # 2-tuple defines (set val to None to define without a value)
-        self.macros.append((m, val))
-
-    def add_macro_undef(self, m):
-        # 1-tuple of macro name undefines
-        self.macros.append((m,))
 
     def _compile_options(self, logger, dependencies):
         for req in self.requires:
@@ -1111,38 +1094,12 @@ class _CModule(_CompiledCode):
         # TODO: self.patch = attrs.get('patch-ver', 0)
 
     def ext_mod(self, logger, package, dependencies):
-        try:
-            (inc_dirs, lib_dirs, macros, extra_link_args, libraries, cpp_flags) = (
-                self._compile_options(logger, dependencies)
-            )
-            macros.extend(
-                [("MAJOR_VERSION", self.major), ("MINOR_VERSION", self.minor)]
-            )
-        except ValueError:
+        options = _extension_options(self, logger, dependencies, "/lib")
+        if options is None or not self.source_files:
             return None
-        if sys.platform == "linux":
-            extra_link_args.append("-Wl,-rpath,$ORIGIN/lib")
-        elif sys.platform == "darwin":
-            extra_link_args.append("-Wl,-rpath,@loader_path/lib")
-        if self.source_files:
-            if "pybind11" in self.include_modules:
-                ext_type = Pybind11Extension
-            else:
-                ext_type = Extension
-            return ext_type(
-                package + "." + self.name,
-                define_macros=macros,
-                extra_compile_args=cpp_flags + self.compile_arguments,
-                include_dirs=inc_dirs,
-                library_dirs=lib_dirs,
-                libraries=libraries,
-                extra_link_args=extra_link_args,
-                sources=self.source_files,
-                py_limited_api=self.limited_api,
-                optional=self.optional,
-            )
-        else:
-            return None
+        extension = Pybind11Extension if "pybind11" in self.include_modules else Extension
+        return extension(package + "." + self.name, py_limited_api=self.limited_api,
+                         optional=self.optional, **options)
 
 
 class _CLibrary(_NativeLibrary, _CompiledCode):
