@@ -94,7 +94,7 @@ jobs:
           patch --ignore-whitespace -d "$dmgbuild_dir" -N -p0 < utils/build/macos/dmgbuild.patch
           python3.13 -m dmgbuild -s utils/build/macos/dmgbuildsettings.json --detach-retries 30 "ChimeraX Installer" ChimeraX.dmg
           stat -f %z ChimeraX.dmg > package-bytes
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: size-${{ matrix.os }}-${{ matrix.revision }}
           path: package-bytes
