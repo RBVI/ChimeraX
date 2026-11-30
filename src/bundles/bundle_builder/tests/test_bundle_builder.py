@@ -34,6 +34,38 @@ categories = ["General"]
 classifiers = ["Development Status :: 2 - Pre-Alpha"]
 """
 
+@pytest.mark.parametrize("kind", ["wheel", "editable", "sdist"])
+def test_backend_delivers_requested_archive(temp_bundle, tmp_path, kind):
+    from pathlib import Path
+    import subprocess
+    import sys
+    import tarfile
+    import zipfile
+
+    directory, _ = temp_bundle
+    output = tmp_path / "frontend"
+    output.mkdir()
+    script = ("from chimerax.bundle_builder import cx_pep517 as backend\n"
+              "from pathlib import Path\nimport sys\n"
+              "name = getattr(backend, 'build_' + sys.argv[1])(sys.argv[2])\n"
+              "Path('result.txt').write_text(name)")
+    subprocess.run([sys.executable, "-I", "-c", script, kind, str(output)], cwd=directory, check=True)
+    archive, = output.iterdir()
+    assert archive.name == (Path(directory) / "result.txt").read_text()
+    if kind == "sdist":
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as zipped:
+                paths = zipped.namelist()
+        else:
+            with tarfile.open(archive) as tar:
+                paths = tar.getnames()
+        assert any(path.endswith("/pyproject.toml") for path in paths)
+    else:
+        with zipfile.ZipFile(archive) as wheel:
+            assert any(path.endswith(".dist-info/WHEEL") for path in wheel.namelist())
+            assert any(path.endswith(".pth") for path in wheel.namelist()) == (kind == "editable")
+
+
 MINIMAL_INIT_PY = '''
 __version__ = "1.0.0"
 '''
