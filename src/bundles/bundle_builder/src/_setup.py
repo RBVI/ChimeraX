@@ -26,6 +26,39 @@ else:
             self.dwFlags |= _winapi.STARTF_USESHOWWINDOW
 
 
+def clean_build_tree(builder, suffixes):
+    from pathlib import Path
+    import shutil
+
+    root = Path(builder.path)
+    for directory in (root / "build", root / "dist", root / "src/__pycache__", builder.egg_info):
+        shutil.rmtree(directory, ignore_errors=True)
+    for folder, _, files in os.walk(root / "src"):
+        for name in files:
+            if name.endswith(suffixes):
+                os.remove(os.path.join(folder, name))
+
+
+def configure_extensions(builder, package, pure):
+    from Cython.Build import cythonize
+    from .metadata_templates import pure_wheel_platforms, wheel_platform_classifiers
+
+    extensions = [module.ext_mod(builder.logger, package, builder.dependencies) for module in builder.c_modules]
+    extensions = [ext for ext in extensions if ext is not None]
+    builder.setup_arguments["ext_modules"] = cythonize(extensions)
+    if pure:
+        return pure_wheel_platforms.splitlines()
+    if not extensions:
+        from setuptools.dist import Distribution
+
+        class BinaryDistribution(Distribution):
+            def has_ext_modules(self):
+                return True
+
+        builder.setup_arguments["distclass"] = BinaryDistribution
+    return list(wheel_platform_classifiers.get(sys.platform, wheel_platform_classifiers["linux"]))
+
+
 def package_arguments(entries):
     directories, packages = {}, []
     for name, folder in entries:

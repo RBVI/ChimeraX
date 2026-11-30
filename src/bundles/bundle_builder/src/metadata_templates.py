@@ -28,12 +28,12 @@ Topic :: Scientific/Engineering :: Visualization
 Topic :: Scientific/Engineering :: Chemistry
 Topic :: Scientific/Engineering :: Bio-Informatics"""
 
-pure_wheel_platforms = """Environment :: MacOS X :: Aqua
-Environment :: Win32 (MS Windows)
-Environment :: X11 Applications
-Operating System :: MacOS :: MacOS X
-Operating System :: Microsoft :: Windows :: Windows 10
-Operating System :: POSIX :: Linux"""
+wheel_platform_classifiers = {
+    "darwin": ("Environment :: MacOS X :: Aqua", "Operating System :: MacOS :: MacOS X"),
+    "win32": ("Environment :: Win32 (MS Windows)", "Operating System :: Microsoft :: Windows :: Windows 10"),
+    "linux": ("Environment :: X11 Applications", "Operating System :: POSIX :: Linux"),
+}
+pure_wheel_platforms = "\n".join(value for group in zip(*wheel_platform_classifiers.values()) for value in group)
 
 wheel_file_template = """Wheel-Version: 1.0
 Generator: ChimeraX-BundleBuilder ({})

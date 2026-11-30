@@ -192,6 +192,20 @@ class _NativeLibrary:
         return lib
 
 
+def prepare_native_build(builder, build_targets, debug=False):
+    if sys.platform == "darwin" and any(target.uses_openmp for target in (*builder.c_modules, *builder.c_libraries)):
+        builder._copy_openmp_lib()
+    if not build_targets or not (builder.c_libraries or builder.c_executables):
+        return None
+
+    def build():
+        _compile_libraries(builder.c_libraries, builder.logger, builder.dependencies, debug=debug)
+        for executable in builder.c_executables:
+            executable.compile(builder.logger, builder.dependencies, debug=debug)
+
+    return _BackgroundBuild(build)
+
+
 def _build_selected_extensions(builder, names, debug, package, build_ext, jobs):
     """Build selected extensions without consulting other bundles during installation."""
     from Cython.Build import cythonize
