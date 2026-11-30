@@ -17,12 +17,14 @@ def clean_app(chimerax_root, keep_debug_info=False):
     """Clean application tree for distribution
 
     Returns whether it succeeded: prune_pyside6 fails if a Qt binding or
-    library it removed turns out to be used.
+    library it removed turns out to be used, and repack_parmed fails if a
+    new ParmEd loads its templates differently.
     """
     site_packages = sysconfig.get_path("purelib")
     # Each of these removes a different part of the tree, so they run at once
     with ThreadPoolExecutor() as pool:
         pruned = pool.submit(prune_pyside6, site_packages)
+        repacked = pool.submit(repack_parmed, site_packages)
         steps = [
             pool.submit(remove_package_tests, site_packages),
             pool.submit(remove_tkinter, sys.base_prefix,
@@ -33,6 +35,9 @@ def clean_app(chimerax_root, keep_debug_info=False):
         for step in steps:
             step.result()
         ok = pruned.result()
+        ok = repacked.result() and ok
+    if sys.platform == "linux":
+        remove_debugpy_windows_helpers(site_packages)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
@@ -77,15 +82,38 @@ def prune_pyside6(site_packages):
     return module.prune(site_packages)
 
 
+def repack_parmed(site_packages):
+    """Recompress ParmEd's nonstandard CCD residue templates with
+    prereqs/pips/repack_parmed.py, returning whether it succeeded
+    """
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        os.pardir, "prereqs", "pips", "repack_parmed.py")
+    spec = importlib.util.spec_from_file_location("repack_parmed", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.repack(site_packages)
+
+
+def remove_debugpy_windows_helpers(site_packages):
+    attach = os.path.join(site_packages, "debugpy", "_vendored", "pydevd",
+                          "pydevd_attach_to_process")
+    for name in ("winappdbg", "windows"):
+        path = os.path.join(attach, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+
+
 def remove_pycache(chimerax_root):
     """remove unwanted __pycache__ directories"""
-    # cleanup -- remove __pycache__ directories
-    cache_dirs = []
-    for root, dirs, files in os.walk(chimerax_root):
+    for root, dirs, _ in os.walk(chimerax_root):
         if "__pycache__" in dirs:
-            cache_dirs.append(os.path.join(root, "__pycache__"))
-    for d in cache_dirs:
-        shutil.rmtree(d)
+            dirs.remove("__pycache__")
+            path = os.path.join(root, "__pycache__")
+            if not os.path.islink(path):
+                shutil.rmtree(path)
+
 
 
 TEST_DIRS = ("tests", "test")
