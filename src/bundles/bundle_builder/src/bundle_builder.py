@@ -55,7 +55,7 @@ class BundleBuilder:
         if not os.path.exists(info_file):
             raise IOError("Bundle info file %s is missing" % repr(info_file))
         try:
-            self._read_bundle_info(info_file)
+            self._manifest_root = self._read_bundle_info(info_file)
         except ValueError as err:
             raise ValueError("%s: %s" % (info_file, err))
         self._make_paths()
@@ -158,6 +158,7 @@ class BundleBuilder:
         self._get_packages(bi)
         self._get_classifiers(bi)
         self._check_unused_elements(bi)
+        return bi
 
     def _get_identifiers(self, bi):
         # TODO: more syntax checking
@@ -219,86 +220,47 @@ class BundleBuilder:
 
     def _get_datafiles(self, bi):
         self.datafiles = {}
-        for dfs in self._get_elements(bi, "DataFiles"):
-            pkg_name = dfs.get("package")
-            files = []
-            for e in self._get_elements(dfs, "DataFile"):
-                filename = BundleBuilder._get_element_text(e)
-                files.append(("file", filename))
-            for e in self._get_elements(dfs, "DataDir"):
-                dirname = BundleBuilder._get_element_text(e)
-                files.append(("dir", dirname))
-            if files:
-                if not pkg_name:
-                    pkg_name = self.package
-                self.datafiles[pkg_name] = files
+        for group in self._get_elements(bi, "DataFiles"):
+            entries = [(kind, self._get_element_text(e))
+                       for tag, kind in (("DataFile", "file"), ("DataDir", "dir"))
+                       for e in self._get_elements(group, tag)]
+            if entries:
+                self.datafiles[group.get("package") or self.package] = entries
 
     def _get_extrafiles(self, bi):
-        self.extrafiles = {}
-        for dfs in self._get_elements(bi, "ExtraFiles"):
-            pkg_name = dfs.get("package")
-            files = []
-            for e in self._get_elements(dfs, "ExtraFile"):
-                source = e.get("source")
-                if source is None:
-                    raise ValueError(
-                        "Missing ExtraFiles's source at line %d" % e.sourceline
-                    )
-                filename = BundleBuilder._get_element_text(e)
-                files.append(("file", source, filename))
-            for e in self._get_elements(dfs, "ExtraFileGroup"):
-                import os
-                import glob
+        import glob
 
-                source = e.get("source")
-                if source is None:
-                    raise ValueError(
-                        "Missing ExtraFileGroup's source at line %d" % e.sourceline
-                    )
-                source_base_dir = os.path.dirname(source)
-                while "*" in source_base_dir or "?" in source_base_dir:
-                    source_base_dir = os.path.split(source_base_dir)[0]
-                dirname = BundleBuilder._get_element_text(e)
-                sourcefiles = glob.glob(source, recursive=True)
-                if not len(sourcefiles):
-                    raise RuntimeError(
-                        "ExtraFileGroup pattern {} does not match any files!".format(
-                            source
-                        )
-                    )
-                for sf in sourcefiles:
-                    files.append(
-                        (
-                            "file",
-                            sf,
-                            os.path.join(dirname, os.path.relpath(sf, source_base_dir)),
-                        )
-                    )
-            for e in self._get_elements(dfs, "ExtraDir"):
-                source = e.get("source")
-                if source is None:
-                    raise ValueError(
-                        "Missing ExtraDir's source at line %d" % e.sourceline
-                    )
-                dirname = BundleBuilder._get_element_text(e)
-                files.append(("dir", source, dirname))
-            if files:
-                if not pkg_name:
-                    pkg_name = self.package
-                self.extrafiles[pkg_name] = files
-                datafiles = [(t[0], t[2]) for t in files]
-                try:
-                    self.datafiles[pkg_name].extend(datafiles)
-                except KeyError:
-                    self.datafiles[pkg_name] = datafiles
+        self.extrafiles = {}
+        for group in self._get_elements(bi, "ExtraFiles"):
+            entries = []
+            for tag in ("ExtraFile", "ExtraFileGroup", "ExtraDir"):
+                for e in self._get_elements(group, tag):
+                    source = e.get("source")
+                    if source is None:
+                        label = "ExtraFiles" if tag == "ExtraFile" else tag
+                        raise ValueError(f"Missing {label}'s source at line {e.sourceline}")
+                    destination = self._get_element_text(e)
+                    if tag != "ExtraFileGroup":
+                        entries.append(("dir" if tag == "ExtraDir" else "file", source, destination))
+                        continue
+                    base = os.path.dirname(source)
+                    while "*" in base or "?" in base:
+                        base = os.path.dirname(base)
+                    matches = glob.glob(source, recursive=True)
+                    if not matches:
+                        raise RuntimeError(f"ExtraFileGroup pattern {source} does not match any files!")
+                    for path in matches:
+                        entries.append(("file", path, os.path.join(destination, os.path.relpath(path, base))))
+            if entries:
+                package = group.get("package") or self.package
+                self.extrafiles[package] = entries
+                self.datafiles.setdefault(package, []).extend((kind, dst) for kind, _, dst in entries)
 
     def _get_managers(self, bi):
         self.managers = {}
         for mgrs in self._get_elements(bi, "Managers"):
             for e in self._get_elements(mgrs, "Manager"):
-                keywords = {}
-                if e.attrib:
-                    keywords.update(e.attrib.items())
+                keywords = dict(e.attrib)
                 name = keywords.pop("name", None)
                 if name is None:
                     raise ValueError("Missing Manager's name at line %d" % e.sourceline)
@@ -309,13 +271,9 @@ class BundleBuilder:
         for prvs in self._get_elements(bi, "Providers"):
             default_manager = prvs.get("manager", "")
             for e in self._get_elements(prvs, "Provider"):
-                keywords = {}
-                if e.attrib:
-                    keywords.update(e.attrib.items())
-                manager = keywords.pop("manager", "")
-                if len(manager) == 0:
-                    manager = default_manager
-                if len(manager) == 0:
+                keywords = dict(e.attrib)
+                manager = keywords.pop("manager", "") or default_manager
+                if not manager:
                     raise ValueError(
                         "Missing manager from Provider at line %d" % e.sourceline
                     )
@@ -375,10 +333,7 @@ class BundleBuilder:
                     raise ValueError(
                         "Missing InitAfter's bundle at line %d" % e.sourceline
                     )
-                try:
-                    self.initializations[i_type].append(bundle)
-                except KeyError:
-                    self.initializations[i_type] = [bundle]
+                self.initializations.setdefault(i_type, []).append(bundle)
 
     def _get_c_modules(self, bi):
         self.c_modules = []

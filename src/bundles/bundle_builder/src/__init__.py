@@ -23,7 +23,9 @@
 # === UCSF ChimeraX Copyright ===
 __version__ = "1.6.1"
 import importlib.metadata
+import json
 import logging
+import re
 import sys
 
 from collections import defaultdict
@@ -232,30 +234,28 @@ toolshed_package_name_map: dict[str, str] = {
 }
 
 
-def _extract_license_from_classifiers(classifiers: list[str]) -> Optional[str]:
-    license_classifier = None
-    for classifier in classifiers:
-        if classifier.startswith("License"):
-            license_classifier = classifier
-            classifiers.remove(classifier)
-            break
-    if license_classifier:
-        license_classifier = (
-            license_classifier.replace("License ::", "").rstrip().strip()
-        )
-    return license_classifier
+def _pop_classifier(classifiers, prefix):
+    for i, classifier in enumerate(classifiers):
+        if classifier.startswith(prefix):
+            return classifiers.pop(i)
+    return None
 
 
-def _extract_development_status_from_classifiers(
-    classifiers: list[str],
-) -> Optional[str]:
-    development_classifier = None
-    for classifier in classifiers:
-        if classifier.startswith("Development Status"):
-            development_classifier = classifier
-            classifiers.remove(classifier)
-            break
-    return development_classifier
+def _toml_string(value):
+    # Prefer literal strings for text containing quotes when TOML permits it.
+    if '"' in value and "'" not in value and all(ord(c) >= 32 and ord(c) != 127 for c in value):
+        return "'" + value + "'"
+    return json.dumps(value, ensure_ascii=False).replace(chr(127), "\\u007f")
+
+
+def _toml_key(value, quote=False):
+    if not quote and re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        return value
+    return _toml_string(value)
+
+
+def _toml_array(values, indent="  "):
+    return "[\n" + "".join(indent + _toml_string(v) + ",\n" for v in values) + "]"
 
 
 def _hack_build_deps_out_of_dependency_list(bi):
@@ -298,47 +298,19 @@ def _path_to_source_tree_location(path: str, dir: bool = False) -> str:
 
 
 def _extract_data_files(bi) -> dict[str, list[str]]:
-    # Once again we are unable to use the bundle builder functions;
-    # TOML bundle builder is slightly smarter than XML bundle builder.
-    # There is no need to specify the name of an extension or library
-    # as module data. We must go through extensions and make sure to
-    # filter them out of package data, and then fix up the paths.
-    dfiles_block = list(bi.iter("DataFiles"))
     data_files = defaultdict(list)
-    if dfiles_block:
-        dfiles_block = dfiles_block[0]
-        module_and_library_names = {e.get("name") for e in bi.iter("CModule", "CLibrary")}
-        for e in list(dfiles_block.iter("DataFile")):
-            if len(BundleBuilder._get_element_text(e).split(".")) > 1:
-                file, extension = BundleBuilder._get_element_text(e).split(".", 1)
-            else:
-                file = BundleBuilder._get_element_text(e)
-                extension = ""
-            if file in module_and_library_names:
-                continue
-            elif extension in ["so", "dylib", "dll"]:
-                # These don't have to be listed as data files, they get
-                # included automatically.
-                continue
-            else:
-                fixed_path = _path_to_source_tree_location(file)
-
-                if extension == "":
-                    if len(file.split("/")) > 1:
-                        maybe_file = file.split("/")[-1]
-                        if maybe_file == "*":
-                            data_files[fixed_path].append("*")
-                else:
-                    if len(file.split("/")) > 1:
-                        # Are we dealing with a path?
-                        maybe_file = file.split("/")[-1]
-                        data_files[fixed_path].append(".".join([maybe_file, extension]))
-                    else:
-                        data_files[fixed_path].append(".".join([file, extension]))
-        for e in list(dfiles_block.iter("DataDir")):
-            source = BundleBuilder._get_element_text(e)
-            fixed_path = _path_to_source_tree_location(source, dir=True)
-            data_files[fixed_path].append("*")
+    block = next(bi.iter("DataFiles"), None)
+    if block is None:
+        return data_files
+    binaries = {e.get("name") for e in bi.iter("CModule", "CLibrary")}
+    for e in block.iter("DataFile"):
+        path = BundleBuilder._get_element_text(e)
+        folder, _, filename = path.rpartition("/")
+        if path.split(".", 1)[0] in binaries or filename.endswith((".so", ".dylib", ".dll")):
+            continue
+        data_files["src/" + folder if folder else "src"].append(filename)
+    for e in block.iter("DataDir"):
+        data_files["src/" + BundleBuilder._get_element_text(e)].append("*")
     return data_files
 
 
@@ -384,6 +356,8 @@ def _extract_c_extensions(bi, dependencies, extension_type):
     for element in bi.iter(extension_type):
         name = element.get("name")
         common = defaultdict(list, name=name)
+        if element.get("usesOpenMP") == "true":
+            common["uses-openmp"] = "true"
         if element.get("static"):
             common["static"] = element.get("static")
         overrides = {p: defaultdict(list, name=f"{name}.{p}") for p in ("win32", "mac", "linux")}
@@ -440,28 +414,18 @@ def _extract_initializations(bi) -> dict[str, list[str]]:
 def xml_to_toml(
     bundle_info, dynamic_version=False, write: bool = False, quiet: bool = False
 ) -> Optional[str]:
-    from lxml.etree import parse
-
-    bundle = BundleBuilder(logger=log, bundle_xml=bundle_info)
-    bi = parse(bundle_info).getroot()
+    bundle = BundleBuilder(logger=log, bundle_xml=bundle_info, check_build_dependencies=False)
+    bi = bundle._manifest_root
     python_classifiers = bundle.python_classifiers
-    license_classifier = _extract_license_from_classifiers(python_classifiers)
+    license_classifier = _pop_classifier(python_classifiers, "License")
     if not license_classifier:
         raise ValueError("No license PythonClassifier found in input bundle XML file")
-    development_status_classifier = _extract_development_status_from_classifiers(
-        python_classifiers
-    )
+    license_classifier = license_classifier.replace("License ::", "").strip()
+    development_status_classifier = _pop_classifier(python_classifiers, "Development Status")
     # Now filter out all the classifiers that automatically get added to bundles since
     # we're just going to add them again in TOML bundle builder
-    automatically_written_metadata = metadata_preamble.split("\n")
-    automatically_written_platforms = pure_wheel_platforms.split("\n")
-    extra_classifiers = []
-    for classifier in python_classifiers:
-        if not (
-            classifier in automatically_written_metadata
-            or classifier in automatically_written_platforms
-        ):
-            extra_classifiers.append(classifier)
+    automatic = set(metadata_preamble.splitlines() + pure_wheel_platforms.splitlines())
+    extra_classifiers = [c for c in python_classifiers if c not in automatic]
     if development_status_classifier:
         extra_classifiers.append(development_status_classifier)
 
@@ -481,19 +445,8 @@ def xml_to_toml(
     # Bundle builder will pull in the appropriate version of setuptools when
     # it is installed.
 
-    if build_dependencies:
-        toml = (
-            """[build-system]\nrequires = [\n  "ChimeraX-BundleBuilder>=%s",\n  "%s",\n]\n"""
-            % (
-                __version__,
-                '",\n  "'.join(build_dependencies),
-            )
-        )
-    else:
-        toml = (
-            """[build-system]\nrequires = [\n  "ChimeraX-BundleBuilder>=%s",\n]\n"""
-            % __version__
-        )
+    requires = [f"ChimeraX-BundleBuilder>={__version__}", *build_dependencies]
+    toml = "[build-system]\nrequires = " + _toml_array(requires) + "\n"
     toml += """build-backend = "chimerax.bundle_builder.cx_pep517"\n\n"""
     toml += """[project]\nname = "%s"\n""" % bundle.name
     if not dynamic_version:
@@ -560,94 +513,45 @@ def xml_to_toml(
     toml += "\n"
 
     initializations = _extract_initializations(bi)
+    for key, bundles in initializations.items():
+        toml += f"[tool.chimerax.initializations.{_toml_key(key)}]\nbundles = {_toml_array(bundles)}\n"
     if initializations:
-        for key, val in initializations.items():
-            toml += "[tool.chimerax.initializations.%s]\n" % key
-            toml += "bundles = [\n"
-            for bundle in val:
-                toml += '  "%s",\n' % bundle
-            toml += "]\n"
         toml += "\n"
 
-    datafiles = _extract_data_files(bi)
-    if datafiles:
-        toml += "[tool.chimerax.package-data]\n"
-        for path, files in datafiles.items():
-            if path == "src":
-                toml += '"%s/" = [\n' % path
+    for section, folders in (("package-data", _extract_data_files(bi)), ("extra-files", _extract_extra_files(bi))):
+        if folders:
+            toml += f"[tool.chimerax.{section}]\n"
+            for path, files in folders.items():
+                if section == "package-data" and path == "src":
+                    path = "src/"
+                toml += f"{_toml_string(path)} = {_toml_array(files)}\n"
+            toml += "\n"
+
+    for kind in ("Tool", "Command"):
+        for entry in _command_or_tool_classifiers(bi, kind):
+            name = _toml_key(entry["name"])
+            toml += f"[tool.chimerax.{kind.lower()}.{name}]\n"
+            for key in ("category", "description"):
+                toml += f"{key} = {_toml_string(entry[key])}\n"
+            toml += "\n"
+
+    for section in ("manager", "provider"):
+        for entry in _registrations(bi, section.title() + "s"):
+            if section == "manager":
+                name = entry.pop("name")
+                entry.pop("manager", None)
+                toml += f"[tool.chimerax.manager.{_toml_string(name)}]\n"
             else:
-                toml += '"%s" = [\n' % path
-            for file in files:
-                toml += '  "%s",\n' % file
-            toml += "]\n"
-        toml += "\n"
-
-    extrafiles = _extract_extra_files(bi)
-    if extrafiles:
-        toml += "[tool.chimerax.extra-files]\n"
-        for path, files in extrafiles.items():
-            toml += '"%s" = [\n' % path
-            for file in files:
-                toml += '  "%s",\n' % file
-            toml += "]\n"
-        toml += "\n"
-
-    tools = _command_or_tool_classifiers(bi, "Tool")
-    for tool in tools:
-        if len(tool["name"].split(" ")) > 1 or '/' in tool["name"]:
-            toml += '[tool.chimerax.tool."%s"]\n' % tool["name"]
-        else:
-            toml += "[tool.chimerax.tool.%s]\n" % tool["name"]
-        for key, value in tool.items():
-            if key == "name":
-                continue
-            else:
-                toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
-
-    commands = _command_or_tool_classifiers(bi, "Command")
-    for command in commands:
-        if len(command["name"].split(" ")) > 1 or command["name"].startswith("~"):
-            toml += '[tool.chimerax.command."%s"]\n' % command["name"]
-        else:
-            toml += "[tool.chimerax.command.%s]\n" % command["name"]
-        for key, value in command.items():
-            if key == "name":
-                continue
-            else:
-                if '"' in value:
-                    toml += '%s = \'%s\'\n' % (key, value)
-                else:
-                    toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
-
-    managers = _registrations(bi, "Managers")
-    for manager in managers:
-        toml += '[tool.chimerax.manager."%s"]\n' % manager["name"]
-        for key, value in manager.items():
-            if key == "manager" or key == "name":
-                continue
-            if key == 'guiOnly':
-                toml += "gui-only = %s\n" % value
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
-
-    providers = _registrations(bi, "Providers")
-    for provider in providers:
-        toml += '[[tool.chimerax.provider."%s"]]\n' % provider["manager"]
-        for key, value in provider.items():
-            if key == "manager":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += '%s = "%s"\n' % (key.replace("_", "-"), value.encode('unicode_escape').decode('ascii'))
-        toml += "\n"
+                name = entry.pop("manager")
+                toml += f"[[tool.chimerax.provider.{_toml_string(name)}]]\n"
+            for key, value in entry.items():
+                boolean = value in ("true", "false")
+                if boolean or section == "provider":
+                    key = key.replace("_", "-")
+                if section == "manager" and key == "guiOnly":
+                    key = "gui-only"
+                toml += f"{_toml_key(key)} = {value if boolean else _toml_string(value)}\n"
+            toml += "\n"
 
     for tag, section in (("CModule", "extension"), ("CLibrary", "library")):
         for target in _extract_c_extensions(bi, build_dependencies_as_module_names, tag):
@@ -665,26 +569,14 @@ def xml_to_toml(
                 if value in ("true", "false"):
                     toml += "%s = %s\n" % (key.replace("_", "-"), value)
                 else:
-                    toml += "%s = [\n" % key
-                    for val in value:
-                        toml += '  "%s",\n' % val
-                    toml += "]\n"
+                    toml += f"{key} = {_toml_array(value)}\n"
             toml += "\n"
 
-    selectors = _extract_selectors(bi)
-    for selector in selectors:
-        if len(selector["name"].split(" ")) > 1 or bundle.name == "ChimeraX-Atomic":
-            toml += '[tool.chimerax.selector."%s"]\n' % selector["name"]
-        else:
-            toml += "[tool.chimerax.selector.%s]\n" % selector["name"]
+    for selector in _extract_selectors(bi):
+        name = _toml_key(selector.pop("name"), quote=bundle.name == "ChimeraX-Atomic")
+        toml += f"[tool.chimerax.selector.{name}]\n"
         for key, value in selector.items():
-            if key == "name":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += '%s = "%s"\n' % (key.replace("_", "-"), value)
+            toml += f"{key} = {value if value in ('true', 'false') else _toml_string(value)}\n"
         toml += "\n"
 
     if not quiet:
