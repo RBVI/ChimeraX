@@ -77,3 +77,27 @@ def test_repeat_native_compile_options(toml, platform, tmp_path, monkeypatch):
     assert target.macros == []
     assert target.libraries == ["mesh"]
     assert target._compile_options(None, [])[3:] == options[3:]
+
+
+def test_repair_uses_library_module_directories(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from chimerax.bundle_builder import bundle_builder_toml as backend
+    import os
+
+    provider = str(tmp_path / "provider")
+    monkeypatch.setitem(sys.modules, "library_provider", SimpleNamespace(get_lib=lambda: provider))
+    module = backend._CModule("mesh", {"library-modules": ["library_provider"]})
+    module._compile_options(None, [])
+    assert module.library_dirs == []
+    builder = object.__new__(backend.Bundle)
+    builder.c_modules, builder.c_libraries = [module], []
+    wheel = tmp_path / "native.whl"
+    wheel.touch()
+
+    def repair(args, *, env, **kw):
+        assert provider in env["LD_LIBRARY_PATH"].split(os.pathsep)
+        stage = Path(args[args.index("--wheel-dir") + 1])
+        (stage / "repaired.whl").touch()
+
+    monkeypatch.setattr(backend.subprocess, "run", repair)
+    assert Path(builder._repair_wheel(str(wheel))).name == "repaired.whl"
