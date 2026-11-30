@@ -162,3 +162,15 @@ def test_one_library_compiles_as_before(builder):
 
     builder._compile_libraries([Library()], None, [], debug=True)
     assert calls == [True]
+
+
+def test_repeated_build_forgets_created_directories(builder, tmp_path):
+    import distutils.dir_util
+
+    path = tmp_path / "build"
+    distutils.dir_util.mkpath(str(path))
+    path.rmdir()
+    bundle_class = builder.Bundle if hasattr(builder, "Bundle") else builder.BundleBuilder
+    bundle_class._clear_distutils_cache()
+    distutils.dir_util.mkpath(str(path))
+    assert path.is_dir()
