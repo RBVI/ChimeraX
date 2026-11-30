@@ -63,6 +63,35 @@ class _NativeLibrary:
         return lib
 
 
+def _build_selected_extensions(builder, names, debug, package, build_ext, jobs):
+    """Build selected extensions without consulting other bundles during installation."""
+    from Cython.Build import cythonize
+
+    modules = [cm for cm in builder.c_modules if cm.name in names]
+    unknown = set(names) - {cm.name for cm in modules}
+    if unknown:
+        raise ValueError("no such extension: %s" % ", ".join(sorted(unknown)))
+    builder._clear_distutils_cache()
+    ext_mods = [cm.ext_mod(builder.logger, package, []) for cm in modules]
+    saved = getattr(builder, "setup_arguments", None)
+    builder.setup_arguments = {
+        "name": builder.name,
+        "ext_modules": cythonize([em for em in ext_mods if em is not None]),
+        "cmdclass": {"build": _Build, "build_ext": build_ext},
+    }
+    if builder.version:
+        builder.setup_arguments["version"] = builder.version
+    setup_args = ["--no-user-cfg", "build_ext", f"-j{jobs}"]
+    if debug:
+        setup_args.append("--debug")
+    try:
+        dist, built = builder._run_setup(setup_args)
+    finally:
+        builder.setup_arguments = saved
+    if not built:
+        raise RuntimeError("Building extensions failed: %s" % ", ".join(names))
+
+
 def _compile_libraries(libraries, logger, dependencies, debug=False):
     """Compile and link a bundle's C libraries
 
