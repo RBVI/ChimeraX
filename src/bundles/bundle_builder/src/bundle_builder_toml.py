@@ -87,7 +87,7 @@ from setuptools.build_meta import (
 from ._entry_points import cached_entry_points
 from ._native_build import (
     _BackgroundBuild, _Build, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
-    _build_selected_extensions, _compile_libraries, _compile_sources, _debug_info_args, _find_openmp_mac,
+    _build_selected_extensions, _compile_libraries, _compile_objects, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
 cpu_count = os.cpu_count()
@@ -1191,62 +1191,15 @@ class _CompiledCode:
         return (inc_dirs, lib_dirs, self.macros, extra_link_args, libraries, cpp_flags)
 
     def compile_objects(self, logger, dependencies, static, debug=False):
-        distutils.log.set_verbosity(1)
-        try:
-            (inc_dirs, lib_dirs, macros, extra_link_args, libraries, cpp_flags) = (
-                self._compile_options(logger, dependencies)
-            )
-        except ValueError:
-            print("Error when compiling %s" % self.name)
-            return None
-        compiler = distutils.ccompiler.new_compiler()
-        distutils.sysconfig.customize_compiler(compiler)
+        return _compile_objects(self, logger, dependencies, static, debug, _compile_in_parallel)
+
+    def _set_compiler_dirs(self, compiler, inc_dirs, lib_dirs):
         if inc_dirs:
             compiler.set_include_dirs(inc_dirs)
             self.include_dirs = lib_dirs
         if lib_dirs:
             compiler.set_library_dirs(lib_dirs)
             self.library_dirs = lib_dirs
-        if libraries:
-            compiler.set_libraries(libraries)
-        compiler.add_include_dir(distutils.sysconfig.get_python_inc())
-        if sys.platform == "win32":
-            # Link library directory for Python on Windows
-            compiler.add_library_dir(os.path.join(sys.exec_prefix, "libs"))
-            py_libdir = sysconfig.get_config_var("LIBDIR")
-            if py_libdir:
-                compiler.add_library_dir(py_libdir)
-        if not static:
-            macros.append(("DYNAMIC_LIBRARY", 1))
-        # We need to manually separate out C from C++ code here, since clang
-        # crashes if -std=c++11 is given as a switch while compiling C code
-        c_files = []
-        cpp_files = []
-        for f in self.source_files:
-            lang = compiler.detect_language(f)
-            if lang == "c":
-                c_files.append(f)
-            elif lang == "c++":
-                cpp_files.append(f)
-            else:
-                raise RuntimeError("Unsupported language for %s" % f)
-        if cpp_files:
-            self.target_lang = "c++"
-        jobs = [(f, cpp_flags + self.compile_arguments) for f in cpp_files]
-        jobs.extend((f, self.compile_arguments) for f in c_files)
-        # Keep each library's and executable's object files apart, in case
-        # they or the C modules share a source file
-        object_dir = os.path.join("build", "temp", type(self).__name__, self.name)
-        _compile_in_parallel(
-            compiler,
-            jobs,
-            output_dir=object_dir,
-            macros=macros,
-            debug=debug,
-            extra_postargs=_debug_info_args(compiler, debug),
-        )
-        objs = compiler.object_filenames(self.source_files, output_dir=object_dir)
-        return compiler, objs, extra_link_args
 
 
 class _CModule(_CompiledCode):
