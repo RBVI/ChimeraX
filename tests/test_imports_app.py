@@ -27,7 +27,7 @@ for info in pkgutil.walk_packages(
 
 # Other modules that need to be tested since they're e.g. optional
 # modules of dependencies, like numpy_formathandler
-modules.extend(["OpenGL_accelerate.numpy_formathandler"])
+modules.extend(["OpenGL_accelerate.numpy_formathandler", "parmed"])
 
 
 @pytest.mark.parametrize("module", modules)
