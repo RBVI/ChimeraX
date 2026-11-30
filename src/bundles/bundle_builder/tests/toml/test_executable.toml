@@ -16,3 +16,19 @@ categories = ["General"]
 
 [tool.chimerax.executable."exectest.exe"]
 sources = ["exectest/exectest.cpp"]
+
+[tool.chimerax.command."debug test"]
+category = "General"
+description = "Run through test sequence of commands to check for errors"
+
+[tool.chimerax.command."debug exectest"]
+category = "General"
+description = "Test running executable from bundle"
+
+[tool.chimerax.command."debug expectfail"]
+category = "General"
+description = "Expect command to fail"
+
+[tool.chimerax.command."debug parser"]
+category = "General"
+description = "Utilize PEGLIB atom-spec parser"
