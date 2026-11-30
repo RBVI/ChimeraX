@@ -49,7 +49,7 @@ else:
 
 from ._entry_points import cached_entry_points
 from ._native_build import (
-    _BackgroundBuild, _Build, _NativeBuildExt, _clear_distutils_cache,
+    _BackgroundBuild, _Build, _NativeBuildExt, _NativeLibrary, _clear_distutils_cache,
     _compile_libraries, _compile_sources, _debug_info_args, _find_openmp_mac,
 )
 
@@ -1299,16 +1299,10 @@ class _CModule(_CompiledCode):
         )
 
 
-class _CLibrary(_CompiledCode):
+class _CLibrary(_NativeLibrary, _CompiledCode):
     def __init__(self, name, uses_numpy, uses_openmp, static, libdir, limited_api):
         super().__init__(name, uses_numpy, uses_openmp, libdir, limited_api)
         self.static = static
-
-    def compile(self, logger, dependencies, debug=False):
-        compiler, objs, extra_link_args = self.compile_objects(
-            logger, dependencies, self.static, debug
-        )
-        return self.link(compiler, objs, extra_link_args, debug)
 
     def link(self, compiler, objs, extra_link_args, debug=False):
         """Link (or archive) what compile_objects() compiled"""
@@ -1329,87 +1323,10 @@ class _CLibrary(_CompiledCode):
                 target_lang=self.target_lang,
                 debug=debug,
             )
-        else:
-            if sys.platform == "darwin":
-                # On Mac, we only need the .dylib and it MUST be compiled
-                # with "-dynamiclib", not "-bundle".  Hence the giant hack:
-                try:
-                    n = compiler.linker_so.index("-bundle")
-                except ValueError:
-                    pass
-                else:
-                    compiler.linker_so[n] = "-dynamiclib"
-                try:
-                    n = compiler.linker_so_cxx.index("-bundle")
-                except ValueError:
-                    pass
-                else:
-                    compiler.linker_so_cxx[n] = "-dynamiclib"
-                lib = compiler.library_filename(lib_name, lib_type="dylib")
-                extra_link_args.extend(
-                    ["-Wl,-rpath,@loader_path", "-Wl,-install_name,@rpath/%s" % lib]
-                )
-                compiler.link_shared_object(
-                    objs,
-                    lib,
-                    output_dir=output_dir,
-                    extra_preargs=extra_link_args,
-                    target_lang=self.target_lang,
-                    debug=debug,
-                )
-            elif sys.platform == "win32":
-                # On Windows, we need both .dll and .lib
-                link_lib = compiler.library_filename(lib_name, lib_type="static")
-                extra_link_args.append("/LIBPATH:%s" % link_lib)
-                lib = compiler.shared_object_filename(lib_name)
-                compiler.link_shared_object(
-                    objs,
-                    lib,
-                    output_dir=output_dir,
-                    extra_preargs=extra_link_args,
-                    target_lang=self.target_lang,
-                    debug=debug,
-                )
-            else:
-                # On Linux, we only need the .so
-                lib = compiler.library_filename(lib_name, lib_type="shared")
-                extra_link_args.append("-Wl,-rpath,$ORIGIN%s" % install_dir)
-                compiler.link_shared_object(
-                    objs,
-                    lib,
-                    output_dir=output_dir,
-                    extra_preargs=extra_link_args,
-                    target_lang=self.target_lang,
-                    debug=debug,
-                )
-        return lib
-
-    def paths(self):
-        import os
-        import distutils.ccompiler
-        import distutils.sysconfig
-
-        compiler = distutils.ccompiler.new_compiler()
-        distutils.sysconfig.customize_compiler(compiler)
-        if sys.platform == "win32":
-            lib_name = "lib" + self.name
-        else:
-            lib_name = self.name
-        if self.install_dir:
-            lib_name = os.path.join(self.install_dir, lib_name)
-        paths = []
-        if self.static:
-            paths.append(compiler.library_filename(lib_name, lib_type="static"))
-        else:
-            if sys.platform == "darwin":
-                paths.append(compiler.library_filename(lib_name, lib_type="dylib"))
-            elif sys.platform == "win32":
-                # On Windows we want both .lib and .dll
-                paths.append(compiler.shared_object_filename(lib_name))
-                paths.append(compiler.library_filename(lib_name, lib_type="static"))
-            else:
-                paths.append(compiler.library_filename(lib_name, lib_type="shared"))
-        return paths
+            return lib
+        return self._link_shared(
+            compiler, objs, extra_link_args, lib_name, output_dir, install_dir, debug
+        )
 
 
 class _CExecutable(_CompiledCode):
