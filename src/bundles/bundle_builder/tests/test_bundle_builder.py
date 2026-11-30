@@ -80,11 +80,12 @@ def test_platform_package_and_extra_files_in_wheel(temp_bundle):
 
     bundle_dir, manifest = map(Path, temp_bundle)
     with manifest.open("a") as f:
-        print('[tool.chimerax.package-data]\n"src/base/" = ["base.txt"]', file=f)
+        print('[tool.chimerax.package-data]\n"src/assets/" = ["base.txt"]', file=f)
         print(f'[tool.chimerax.package-data.platform.{sys.platform}]\n"src/assets/" = ["local.txt"]', file=f)
+        print('[tool.chimerax.extra-files]\n"src/assets/" = ["external/common.txt"]', file=f)
         print(f'[tool.chimerax.extra-files.platform.{sys.platform}]\n"src/assets/" = ["external/extra.txt"]', file=f)
         print('[tool.chimerax.extra-files.platform.other]\n"src/assets/" = ["external/skipped.txt"]', file=f)
-    for path in ("src/base/base.txt", "src/assets/local.txt", "external/extra.txt", "external/skipped.txt"):
+    for path in ("src/assets/base.txt", "src/assets/local.txt", "external/extra.txt", "external/common.txt", "external/skipped.txt"):
         source = bundle_dir / path
         source.parent.mkdir(exist_ok=True)
         source.write_text(path)
@@ -93,7 +94,8 @@ def test_platform_package_and_extra_files_in_wheel(temp_bundle):
     with ZipFile(wheel) as archive:
         texts = {name.split("/")[-1]: archive.read(name).decode() for name in archive.namelist()
                  if name.endswith(".txt") and ".dist-info/" not in name}
-    assert texts == {"base.txt": "src/base/base.txt", "local.txt": "src/assets/local.txt", "extra.txt": "external/extra.txt"}
+    assert texts == {"base.txt": "src/assets/base.txt", "local.txt": "src/assets/local.txt",
+                     "extra.txt": "external/extra.txt", "common.txt": "external/common.txt"}
 
 
 def test_from_path_uses_bundle_path_not_cwd(temp_bundle):
