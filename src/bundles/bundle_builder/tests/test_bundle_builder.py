@@ -43,6 +43,10 @@ def test_backend_delivers_requested_archive(temp_bundle, tmp_path, kind):
     import zipfile
 
     directory, _ = temp_bundle
+    dist = Path(directory) / "dist"
+    dist.mkdir()
+    for name in ("previous.whl", "previous.tar.gz", "previous.zip"):
+        (dist / name).write_bytes(b"unrelated archive")
     output = tmp_path / "frontend"
     output.mkdir()
     script = ("from chimerax.bundle_builder import cx_pep517 as backend\n"

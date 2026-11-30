@@ -113,7 +113,7 @@ except:
 
 import subprocess
 
-from ._setup import install_wheel, package_arguments, run_setup
+from ._setup import build_archive, install_wheel, package_arguments, run_setup
 from .metadata_templates import metadata_preamble, pure_wheel_platforms  # noqa
 from .classifiers import (  # noqa
     Tool,
@@ -384,13 +384,6 @@ class Bundle:
                 self.datafiles[package] = {"*"}
 
         self._make_setup_arguments()
-        dist = Distribution(attrs=self.setup_arguments)
-        bdist_wheel_cmd = dist.get_command_obj("bdist_wheel")
-        bdist_wheel_cmd.ensure_finalized()
-
-        distname = bdist_wheel_cmd.wheel_dist_name
-        tag = "-".join(bdist_wheel_cmd.get_tag())
-        self._expected_wheel_name = f"{distname}-{tag}.whl"
 
     def _check_build_requires(self) -> None:
         # Check the build dependencies in case we are called from ChimeraX, which
@@ -657,87 +650,47 @@ class Bundle:
             return _BackgroundBuild(build)
         return None
 
-    def _check_output(self, type_="wheel", report_name=True):
-        if type_ == "wheel":
-            output = glob.glob(os.path.join(self.path, "dist", "*.whl"))
-        elif type_ == "sdist":
-            if sys.platform == "win32" and not os.getenv("MSYSTEM"):
-                output = glob.glob(os.path.join(self.path, "dist", "*.zip"))
-            else:
-                output = glob.glob(os.path.join(self.path, "dist", "*.tar.gz"))
-        else:
-            raise ValueError("Unknown output type requested: %s" % type_)
-        if not output:
-            # TODO: Report the sdist name on failure, too
-            raise RuntimeError(f"Building wheel failed: {self._expected_wheel_name}")
-        else:
-            name = output[0]
-            if type_ == "wheel" and report_name:
-                print("Distribution is in %s" % os.path.join("./dist", name))
-        return name
+    def _build_archive(self, args, background=None):
+        dist, path = build_archive(self, args, background)
+        if not self.version:
+            self.version = dist.get_version()
+        return path
 
     def _repair_wheel(self, wheel):
-        if platform.machine() == "x86_64":
-            tag = "_".join([CHIMERAX_LCD_LINUX_TAG, "x86_64"])
-        else:
-            tag = "_".join([CHIMERAX_LCD_LINUX_TAG, "aarch64"])
-        library_dirs = []
-        for extension in self.c_modules:
-            library_dirs.extend(set(extension.library_dirs))
-        for library in self.c_libraries:
-            library_dirs.extend(set(library.library_dirs))
-        ld_path = ":".join(library_dirs)
-        old_ldpath = os.environ.get("LD_LIBRARY_PATH", "")
-        os.environ["LD_LIBRARY_PATH"] = f"{ld_path}:$LD_LIBRARY_PATH"
-        output = subprocess.check_output(
-            [
-                sys.executable,
-                "-m",
-                "auditwheel",
-                "repair",
-                "--plat",
-                tag,
-                "--only-plat",
-                wheel,
-            ],
-            stderr=subprocess.STDOUT,
-        )
-        wheel_name = (
-            output.decode().split("\n")[-2].replace("Fixed up wheel written to ", "")
-        )
-        if not os.path.exists(wheel_name):
-            pass
-        os.environ["LD_LIBRARY_PATH"] = old_ldpath
-        return wheel_name.split("/")[-1]
+        from tempfile import TemporaryDirectory
+        arch = "x86_64" if platform.machine() == "x86_64" else "aarch64"
+        tag = f"{CHIMERAX_LCD_LINUX_TAG}_{arch}"
+        env = os.environ.copy()
+        directories = [path for target in (*self.c_modules, *self.c_libraries) for path in target.library_dirs]
+        if env.get("LD_LIBRARY_PATH"):
+            directories.append(env["LD_LIBRARY_PATH"])
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(directories)
+        original = Path(wheel)
+        with TemporaryDirectory(dir=original.parent) as stage:
+            subprocess.run([sys.executable, "-m", "auditwheel", "repair", "--plat", tag, "--only-plat",
+                            "--wheel-dir", stage, wheel], env=env, check=True, capture_output=True)
+            repaired, = Path(stage).glob("*.whl")
+            destination = original.with_name(repaired.name)
+            os.replace(repaired, destination)
+            if destination != original:
+                original.unlink()
+        return str(destination)
 
     def build_wheel(self, debug=False, release=False):
         background = self._clear_distutils_dir_and_prep_srcdir(build_exts=True)
         self._check_build_requires()
-        setup_args = ["--no-user-cfg", "build", f"-j{cpu_count}"]
-        setup_args.extend(["bdist_wheel"])
-        dist, built = self._run_setup(setup_args, background)
-        if not built:
-            raise RuntimeError(f"Failed to build wheel for {self.module_name}; see errors above")
-        if not self.version:
-            self.version = dist.get_version()
-
-        print_wheel_name = True
-        if sys.platform == "linux" and release:
-            print_wheel_name = False
-        wheel = self._check_output(type_="wheel", report_name=print_wheel_name)
+        wheel = self._build_archive(["--no-user-cfg", "build", f"-j{cpu_count}", "bdist_wheel"], background)
         if sys.platform == "linux" and release:
             try:
-                old_wheel = wheel
-                wheel = self._repair_wheel(wheel)
-                os.remove(old_wheel)
-                shutil.copy("./wheelhouse/" + wheel, "./dist")
-                print("Distribution is in %s" % os.path.join("./dist", wheel))
+                repaired = self._repair_wheel(wheel)
             except subprocess.CalledProcessError:
                 warnings.warn(
                     "Could not repair wheel to ChimeraX common glibc tag (manylinux_2_28); this wheel is ineligible for release on the toolshed. Use a CentOS 8 container to build the wheel."
                 )
-            finally:
-                shutil.rmtree("./wheelhouse")
+            else:
+                print("Distribution is in %s" % repaired)
+                return os.path.basename(repaired)
+        print("Distribution is in %s" % wheel)
         return wheel
 
     def build_extensions(self, names, debug=False):
@@ -746,29 +699,17 @@ class Bundle:
 
     def build_sdist(self):
         self._clear_distutils_dir_and_prep_srcdir()
-        setup_args = ["sdist"]
-        dist, built = self._run_setup(setup_args)
-        if not built:
-            raise RuntimeError(f"Failed to build sdist for {self.module_name}; see errors above")
-        if not self.version:
-            self.version = dist.get_version()
-        sdist = self._check_output(type_="sdist")
-        return sdist
+        return self._build_archive(["sdist"])
 
     def build_editable(self, config_settings=None):
         self._remove_libraries()
         background = self._clear_distutils_dir_and_prep_srcdir(build_exts=True)
         self._check_build_requires()
         setup_args = ["build_ext", f"-j{cpu_count}", "--inplace", "editable_wheel"]
-        if config_settings:
-            if "editable_mode" in config_settings:
-                setup_args.extend(["--mode", config_settings["editable_mode"]])
-        dist, built = self._run_setup(setup_args, background)
-        if not built:
-            raise RuntimeError(f"Failed to build editable wheel for {self.module_name}; see errors above")
-        if not self.version:
-            self.version = dist.get_version()
-        wheel = self._check_output(type_="wheel")
+        if config_settings and "editable_mode" in config_settings:
+            setup_args.extend(["--mode", config_settings["editable_mode"]])
+        wheel = self._build_archive(setup_args, background)
+        print("Distribution is in %s" % wheel)
         return wheel
 
     def __str__(self):
