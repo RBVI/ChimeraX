@@ -38,3 +38,35 @@ def test_debug_executable_wheel(tmp_path, manifest):
     binary.chmod(0o755)
     result = subprocess.run([binary], check=True, capture_output=True, text=True)
     assert result.stdout.strip() == "hello world"
+
+
+@pytest.mark.parametrize("toml", [False, True], ids=["xml", "toml"])
+@pytest.mark.parametrize("system,version", [("linux", ""), ("win32", ""), ("darwin", "10.14"), ("darwin", "11.0")])
+def test_executable_link_flags(monkeypatch, toml, system, version):
+    import os
+    import platform
+    import sysconfig
+    from unittest.mock import Mock
+    from chimerax.bundle_builder import bundle_builder, bundle_builder_toml
+
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "mac_ver", lambda: (version, (), ""))
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "macosx-universal2")
+    exe = (bundle_builder_toml._CExecutable("demo.exe", {}) if toml else
+           bundle_builder._CExecutable("demo.exe", "tools", None))
+    compiler = Mock()
+    args = ["existing"]
+    monkeypatch.setattr(exe, "compile_objects", Mock(return_value=(compiler, ["demo.o"], args)))
+    assert exe.compile(None, [], debug=True) is compiler.executable_filename.return_value
+    expected = ["existing"]
+    if system == "linux":
+        expected.append("-Wl,-rpath,$ORIGIN" + ("" if toml else "/tools"))
+    elif system == "darwin":
+        expected.append("-Wl,-rpath,@loader_path")
+        if toml and version == "11.0":
+            expected.extend(["-arch", "arm64", "-arch", "x86_64"])
+    compiler.link_executable.assert_called_once_with(
+        ["demo.o"], "demo" if system == "win32" else "demo.exe",
+        output_dir="src/bin" if toml else os.path.join("src", "tools"),
+        extra_preargs=expected, target_lang=exe.target_lang, debug=True,
+    )
