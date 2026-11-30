@@ -1234,15 +1234,7 @@ class _CLibrary(_NativeLibrary, _CompiledCode):
         else:
             lib_name = self.name
         if self.static:
-            lib = compiler.library_filename(lib_name, lib_type="static")
-            compiler.create_static_lib(
-                objs,
-                lib_name,
-                output_dir=output_dir,
-                target_lang=self.target_lang,
-                debug=debug,
-            )
-            return lib
+            return self._archive(compiler, objs, lib_name, output_dir, debug)
         return self._link_shared(
             compiler, objs, extra_link_args, lib_name, output_dir, install_dir, debug
         )

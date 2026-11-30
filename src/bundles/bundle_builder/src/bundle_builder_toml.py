@@ -1262,21 +1262,7 @@ class _CLibrary(_NativeLibrary, _CompiledCode):
         """Link (or archive) what compile_objects() compiled"""
         compiler.mkpath(self.output_dir)
         if self.static:
-            if sys.platform == "darwin":
-                output_file = os.path.join(
-                    "src/lib/", "".join(["lib", self.name, ".a"])
-                )
-                if os.path.exists(output_file):
-                    os.remove(output_file)
-            lib = compiler.library_filename(self.name, lib_type="static")
-            compiler.create_static_lib(
-                objs,
-                self.name,
-                output_dir=self.output_dir,
-                target_lang=self.target_lang,
-                debug=debug,
-            )
-            return lib
+            return self._archive(compiler, objs, self.name, self.output_dir, debug)
         return self._link_shared(
             compiler, objs, extra_link_args, self.name, self.output_dir, "", debug
         )
