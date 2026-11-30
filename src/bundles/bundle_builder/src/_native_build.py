@@ -41,6 +41,17 @@ class _NativeLibrary:
                 paths.append(compiler.library_filename(lib_name, lib_type="shared"))
         return paths
 
+    def _archive(self, compiler, objs, name, output_dir, debug):
+        from tempfile import TemporaryDirectory
+
+        lib = compiler.library_filename(name, lib_type="static")
+        # Archiving into an existing file would retain objects removed from the manifest.
+        with TemporaryDirectory(dir=output_dir) as directory:
+            compiler.create_static_lib(objs, name, output_dir=directory,
+                                       target_lang=self.target_lang, debug=debug)
+            os.replace(os.path.join(directory, lib), os.path.join(output_dir, lib))
+        return lib
+
     def _link_shared(self, compiler, objs, args, name, output_dir, install_dir, debug):
         if sys.platform == "darwin":
             # A bundle's shared libraries must be dylibs, even when Python builds modules.
@@ -92,6 +103,27 @@ def _build_selected_extensions(builder, names, debug, package, build_ext, jobs):
         raise RuntimeError("Building extensions failed: %s" % ", ".join(names))
 
 
+def _native_source(path):
+    """A bundle-local .cpp.py script writes its generated C++ source to stdout."""
+    from pathlib import Path
+    import subprocess
+    from tempfile import TemporaryDirectory
+
+    if not os.fspath(path).endswith(".cpp.py"):
+        return path
+    script = Path(path).resolve()
+    relative = script.relative_to(Path.cwd())
+    output = Path("build", "generated", relative.with_suffix(""))
+    contents = subprocess.check_output([sys.executable, "-I", str(script)])
+    if not output.exists() or output.read_bytes() != contents:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent) as directory:
+            temporary = Path(directory, output.name)
+            temporary.write_bytes(contents)
+            temporary.replace(output)
+    return str(output)
+
+
 def _compile_objects(target, logger, dependencies, static, debug, compile_in_parallel):
     import sysconfig
     import distutils.ccompiler
@@ -124,7 +156,8 @@ def _compile_objects(target, logger, dependencies, static, debug, compile_in_par
     # crashes if -std=c++11 is given as a switch while compiling C code
     c_files = []
     cpp_files = []
-    for f in target.source_files:
+    sources = [_native_source(path) for path in target.source_files]
+    for f in sources:
         lang = compiler.detect_language(f)
         if lang == "c":
             c_files.append(f)
@@ -147,7 +180,7 @@ def _compile_objects(target, logger, dependencies, static, debug, compile_in_par
         debug=debug,
         extra_postargs=_debug_info_args(compiler, debug),
     )
-    objs = compiler.object_filenames(target.source_files, output_dir=object_dir)
+    objs = compiler.object_filenames(sources, output_dir=object_dir)
     return compiler, objs, extra_link_args
 
 
