@@ -24,13 +24,13 @@ jobs:
        github.event.workflow_run.path == '.github/workflows/backport-request.yml')
     runs-on: ubuntu-latest
     concurrency:
-      group: backport-PR-${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}
+      group: "backport-PR-${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}"
     steps:
       - name: Verify the merged PR and its current labels
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUEST: ${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}
+          REQUEST: "${{ github.event.workflow_run.display_title || format('Backport PR #{0}', inputs.pr) }}"
           LABEL_PATTERN: '^backport:(release/v[0-9]+\.[0-9]+)$'
         run: |
           [[ "$REQUEST" =~ ^Backport\ PR\ \#([1-9][0-9]*)$ ]]
