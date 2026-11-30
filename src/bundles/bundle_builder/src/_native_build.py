@@ -92,6 +92,65 @@ def _build_selected_extensions(builder, names, debug, package, build_ext, jobs):
         raise RuntimeError("Building extensions failed: %s" % ", ".join(names))
 
 
+def _compile_objects(target, logger, dependencies, static, debug, compile_in_parallel):
+    import sysconfig
+    import distutils.ccompiler
+    import distutils.sysconfig
+    import distutils.log
+
+    distutils.log.set_verbosity(1)
+    try:
+        (inc_dirs, lib_dirs, macros, extra_link_args, libraries, cpp_flags) = (
+            target._compile_options(logger, dependencies)
+        )
+    except ValueError:
+        print("Error when compiling %s" % target.name)
+        return None
+    compiler = distutils.ccompiler.new_compiler()
+    distutils.sysconfig.customize_compiler(compiler)
+    target._set_compiler_dirs(compiler, inc_dirs, lib_dirs)
+    if libraries:
+        compiler.set_libraries(libraries)
+    compiler.add_include_dir(distutils.sysconfig.get_python_inc())
+    if sys.platform == "win32":
+        # Link library directory for Python on Windows
+        compiler.add_library_dir(os.path.join(sys.exec_prefix, "libs"))
+        py_libdir = sysconfig.get_config_var("LIBDIR")
+        if py_libdir:
+            compiler.add_library_dir(py_libdir)
+    if not static:
+        macros.append(("DYNAMIC_LIBRARY", 1))
+    # We need to manually separate out C from C++ code here, since clang
+    # crashes if -std=c++11 is given as a switch while compiling C code
+    c_files = []
+    cpp_files = []
+    for f in target.source_files:
+        lang = compiler.detect_language(f)
+        if lang == "c":
+            c_files.append(f)
+        elif lang == "c++":
+            cpp_files.append(f)
+        else:
+            raise RuntimeError("Unsupported language for %s" % f)
+    if cpp_files:
+        target.target_lang = "c++"
+    jobs = [(f, cpp_flags + target.compile_arguments) for f in cpp_files]
+    jobs.extend((f, target.compile_arguments) for f in c_files)
+    # Keep each library's and executable's object files apart, in case
+    # they or the C modules share a source file
+    object_dir = os.path.join("build", "temp", type(target).__name__, target.name)
+    compile_in_parallel(
+        compiler,
+        jobs,
+        output_dir=object_dir,
+        macros=macros,
+        debug=debug,
+        extra_postargs=_debug_info_args(compiler, debug),
+    )
+    objs = compiler.object_filenames(target.source_files, output_dir=object_dir)
+    return compiler, objs, extra_link_args
+
+
 def _compile_libraries(libraries, logger, dependencies, debug=False):
     """Compile and link a bundle's C libraries
 
