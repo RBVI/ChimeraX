@@ -39,6 +39,28 @@ __version__ = "1.0.0"
 '''
 
 
+def test_toml_format_providers(temp_bundle):
+    from pathlib import Path
+
+    directory, manifest = temp_bundle
+    with Path(manifest).open("a") as f:
+        f.write("""
+[tool.chimerax.data-format.Example]
+suffixes = [".ex"]
+save = { is-default = false }
+[[tool.chimerax.data-format.Example.open]]
+type = "fetch"
+name = "remote"
+[[tool.chimerax.data-format.Example.open]]
+want-path = true
+""")
+    bundle = BundleBuilderTOML.from_path(MockLogger(), directory)
+    fetch, read = bundle.format_readers
+    assert fetch.name == "remote" and fetch.attrs["format_name"] == "Example"
+    assert read.name == "Example" and read.attrs["want-path"]
+    assert str(bundle.format_savers[0]) == "ChimeraX :: Provider :: Example :: save command :: is_default:false :: compression_okay:true"
+
+
 class MockLogger:
     """Mock logger for testing."""
     def info(self, msg):
