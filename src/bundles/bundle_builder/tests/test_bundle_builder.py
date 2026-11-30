@@ -39,7 +39,8 @@ __version__ = "1.0.0"
 '''
 
 
-def test_toml_format_providers(temp_bundle):
+@pytest.mark.parametrize("fetch_table", [False, True], ids=["opener-list", "single-fetch-table"])
+def test_toml_format_providers(temp_bundle, fetch_table):
     from pathlib import Path
 
     directory, manifest = temp_bundle
@@ -54,8 +55,18 @@ name = "remote"
 [[tool.chimerax.data-format.Example.open]]
 want-path = true
 """)
-    bundle = BundleBuilderTOML.from_path(MockLogger(), directory)
-    fetch, read = bundle.format_readers
+        if fetch_table:
+            f.write('\n[tool.chimerax.data-format.Second.open]\ntype = "fetch"\nname = "second-fetch"\n')
+        f.write('\n[tool.chimerax.toolbar.Empty]\n')
+    data = bundle_builder_toml.read_toml(manifest)
+    bundle = BundleBuilderTOML(MockLogger(), data, bundle_path=directory)
+    again = BundleBuilderTOML(MockLogger(), data, bundle_path=directory)
+    assert again.classifiers == bundle.classifiers
+    assert [tab.name for tab in bundle.toolbars] == ["tab-empty"]
+    if fetch_table:
+        second = bundle.format_readers[-1]
+        assert second.name == "second-fetch" and second.attrs["format_name"] == "Second"
+    fetch, read = bundle.format_readers[:2]
     assert fetch.name == "remote" and fetch.attrs["format_name"] == "Example"
     assert read.name == "Example" and read.attrs["want-path"]
     assert str(bundle.format_savers[0]) == "ChimeraX :: Provider :: Example :: save command :: is_default:false :: compression_okay:true"
