@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           bash utils/set_up_ubuntu.sh
-      - uses: Homebrew/actions/setup-homebrew@ceec4e8419bb3c97ce96e9dda7738499ed5f869d
+      - uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7
         if: runner.os == 'macOS'
       - name: Set up macOS
         if: runner.os == 'macOS'
