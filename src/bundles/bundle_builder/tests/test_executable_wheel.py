@@ -1,7 +1,9 @@
+from email.parser import BytesParser
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import pytest
@@ -23,7 +25,15 @@ def test_debug_executable_wheel(tmp_path, manifest):
                    cwd=tmp_path, check=True)
     wheel, = (tmp_path / "dist").glob("*.whl")
     with ZipFile(wheel) as archive:
-        assert archive.read("chimerax/test/test.py") == (source / "src/test.py").read_bytes()
+        for module in ("__init__.py", "test.py"):
+            assert archive.read(f"chimerax/test/{module}") == (source / "src" / module).read_bytes()
+        metadata_path, = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        metadata = BytesParser().parsebytes(archive.read(metadata_path))
+        commands = {c for c in metadata.get_all("Classifier", []) if c.startswith("ChimeraX :: Command ::")}
+        manifest_root = ElementTree.parse(source / "bundle_info.xml")
+        expected_commands = {f"ChimeraX :: {c.text}" for c in manifest_root.findall(".//ChimeraXClassifier")
+                             if c.text.startswith("Command ::")}
+        assert commands == expected_commands
         binary = Path(archive.extract("chimerax/test/bin/exectest.exe", tmp_path))
     binary.chmod(0o755)
     result = subprocess.run([binary], check=True, capture_output=True, text=True)
