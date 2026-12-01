@@ -168,7 +168,6 @@ version = { attr = "chimerax.core.__version__" }
 "chimerax.graphics" = ["*.txt"]
 "chimerax.looking_glass" = ["*.txt"]
 "chimerax.mmcif" = ["*.cpp", "*.cif"]
-"chimerax.registration" = ["registration_form.html"]
 "chimerax.rest_server" = ["server.pem"]
 "chimerax.richardson_rotamer_lib" = ["*.zip"]
 "chimerax.rna_layout" = ["rna_templates_6pj6.cif"]
