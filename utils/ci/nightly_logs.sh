@@ -31,4 +31,4 @@ curl -v \
   -F "job_id=${JOB_ID}" \
   -F "platform=${PLATFORM}" \
   -F "build_type=${BUILD_TYPE}" \
-  https://preview.rbvi.ucsf.edu/chimerax/cgi-bin/register_log_ids.py
+  https://rbvi.ucsf.edu/chimerax/cgi-bin/register_log_ids.py
