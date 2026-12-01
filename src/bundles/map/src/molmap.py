@@ -43,7 +43,7 @@ def molmap(session,
            axis = None,           # Axis of symmetry.
            coordinate_system = None,       # Coordinate system of symmetry.
            display_threshold = 0.95, # fraction of total density
-           model_id = None,
+           model_id = None, # integer
            replace = True,
            show_dialog = True,
            open_model = True,   # if calling directly from Python, may not want model opened
@@ -80,8 +80,7 @@ def molmap(session,
       Coordinate system of symmetry.
     display_threshold : float
       Initial contour level as fraction of total density, default 0.95.
-    model_id : tuple or list of integers
-      Identifier for the resulting map.
+    model_id : list of integers
     replace : bool
       Default true
     show_dialog : bool, not supported
@@ -113,8 +112,9 @@ def molmap(session,
         transforms = symmetry.positions(center, axis, coordinate_system,
                                         atoms[0].structure)
 
-    if model_id is not None:
-        model_id = tuple(model_id)
+    if not model_id is None:
+        from chimerax.core.commands.parse import parse_model_id
+        model_id = parse_model_id(model_id)
 
     if not open_model:
         show_dialog = False
@@ -148,7 +148,7 @@ def make_molecule_map(atoms, resolution, step, cube, pad, on_grid, cutoff_range,
 
     from . import volume_from_grid_data
     v = volume_from_grid_data(grid, session, style = 'surface', open_model = False,
-                              model_id = model_id, show_dialog = show_dialog)
+                              show_dialog = show_dialog)
     levels, colors = v.initial_surface_levels(mfrac = (display_threshold,1))
     v.set_parameters(surface_levels = levels, surface_colors = colors)
 
@@ -299,6 +299,7 @@ def register_molmap_command(logger):
             ('axis', AxisArg),     # Can be a 3 floats or atom spec
             ('coordinate_system', CoordSysArg),
             ('display_threshold', FloatArg),
+#            ('modelId', model_id_arg),
             ('replace', BoolArg),
             ('show_dialog', BoolArg),
         ],

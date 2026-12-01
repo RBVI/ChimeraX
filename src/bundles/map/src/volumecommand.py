@@ -712,6 +712,19 @@ def level_and_color_settings(v, options):
     return kw
 
 # -----------------------------------------------------------------------------
+# Arguments are axis,pstart,pend,pstep,pdepth.
+#
+def planes_arg(planes, session):
+
+    axis, param = (planes.split(',',1) + [''])[:2]
+    from chimerax.core.commands.parse import enum_arg, floats_arg
+    p = [enum_arg(axis, session, ('x','y','z'))] + floats_arg(param, session)
+    if len(p) < 2 or len(p) > 5:
+        from chimerax.core import errors
+        raise errors.UserError('planes argument must have 2 to 5 comma-separated values: axis,pstart[[[,pend],pstep],pdepth.], got "%s"' % planes)
+    return p
+
+# -----------------------------------------------------------------------------
 # Find maps among models and all descendants.
 #
 def all_maps(models):
