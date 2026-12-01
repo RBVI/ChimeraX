@@ -1,7 +1,7 @@
 # vim:set expandtab shiftwidth=2:
 id: edu.ucsf.rbvi.ChimeraX
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: ChimeraX
 
@@ -82,7 +82,7 @@ modules:
       - NO_PREBUILT=1 FLATPAK_DIST=1 MAKEOPTS="-j$(nproc)" make -j$(nproc) -C prereqs install
       - NO_PREBUILT=1 FLATPAK_DIST=1 MAKEOPTS="-j$(nproc)" make -j$(nproc) -C prereqs app-install
       # TODO Move FLATPAK_APPNAME to config.mk and define it if FLATPAK_DIST is defined
-      - FLATPAK_DIST=1 FLATPAK_APPNAME=edu.ucsf.rbvi.ChimeraX make -C src/apps/ChimeraX install FLATPAK_DIST=23.08 FLATPAK_APPNAME=edu.ucsf.rbvi.ChimeraX
+      - FLATPAK_DIST=1 FLATPAK_APPNAME=edu.ucsf.rbvi.ChimeraX make -C src/apps/ChimeraX install
       - cp -rp include /app
       - /app/bin/python3.* -m pip install wheels/*.whl
       - FLATPAK_DIST=1 make -C src/apps install
