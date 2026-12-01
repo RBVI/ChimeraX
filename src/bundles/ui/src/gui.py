@@ -1215,19 +1215,29 @@ class MainWindow(QMainWindow, PlainTextLog):
             self.showNormal()
 
     def _about(self, arg):
-        from Qt.QtWebEngineWidgets import QWebEngineView
-        from Qt.QtCore import QUrl
-        import os.path
+        from pathlib import Path
+        from Qt.QtCore import Qt, QUrl
+        from Qt.QtWidgets import QTextBrowser
         from chimerax.core import buildinfo
-        fn = os.path.join(os.path.dirname(__file__), "about.html")
-        with open(fn) as f:
-            content = f.read()
+
+        browser = getattr(self, "_about_dialog", None)
+        if browser is not None:
+            browser.show()
+            browser.raise_()
+            browser.activateWindow()
+            return
+        page = Path(__file__).with_name("about.html").resolve()
+        content = page.read_text(encoding="utf-8")
         content = content.replace("VERSION", buildinfo.version)
         content = content.replace("DATE", buildinfo.date.split()[0])
-        self._about_dialog = QWebEngineView()
-        self._about_dialog.setHtml(content, QUrl.fromLocalFile(
-            os.path.dirname(os.path.realpath(__file__)) + os.sep))
-        self._about_dialog.show()
+        browser = self._about_dialog = QTextBrowser(self)
+        browser.setWindowFlag(Qt.WindowType.Window)
+        browser.setWindowTitle("About UCSF ChimeraX")
+        browser.setOpenExternalLinks(True)
+        browser.document().setBaseUrl(QUrl.fromLocalFile(str(page)))
+        browser.setHtml(content)
+        browser.resize(755, 680)
+        browser.show()
 
     def _about_to_manage(self, tool_window, as_floating):
         if self.hide_tools and not as_floating:
