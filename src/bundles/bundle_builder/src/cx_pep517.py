@@ -21,47 +21,37 @@
 # This notice must be embedded in or attached to all copies, including partial
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
-import glob
 import logging
 import os
 import shutil
-import zipfile
 
 log = logging.getLogger()
 
 from .bundle_builder_toml import Bundle, read_toml
 
 
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None) -> str:
-    bundle = Bundle(log, read_toml("pyproject.toml"))
-    wheel = bundle.build_wheel()
+def _deliver(path, directory):
+    name = os.path.basename(path)
     try:
-        shutil.copyfile(wheel, os.path.join(wheel_directory, os.path.basename(wheel)))
+        shutil.copyfile(path, os.path.join(directory, name))
     except shutil.SameFileError:
         pass
-    return os.path.basename(wheel)
+    return name
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None) -> str:
+    bundle = Bundle(log, read_toml("pyproject.toml"))
+    return _deliver(bundle.build_wheel(), wheel_directory)
 
 
 def build_sdist(sdist_directory, config_settings=None) -> str:
     bundle = Bundle(log, read_toml("pyproject.toml"))
-    sdist = bundle.build_sdist()
-    try:
-        shutil.copyfile(sdist, os.path.join(sdist_directory, os.path.basename(sdist)))
-    except shutil.SameFileError:
-        pass
-    return os.path.basename(bundle.build_sdist())
+    return _deliver(bundle.build_sdist(), sdist_directory)
 
 
-def build_editable(
-    wheel_directory, config_settings=None, metadata_directory=None
-) -> str:
+def build_editable(wheel_directory, config_settings=None, metadata_directory=None) -> str:
     bundle = Bundle(log, read_toml("pyproject.toml"))
-    wheel = bundle.build_editable(config_settings)
-    try:
-        shutil.copyfile(wheel, os.path.join(wheel_directory, os.path.basename(wheel)))
-    except shutil.SameFileError:
-        pass
-    return os.path.basename(wheel)
+    return _deliver(bundle.build_editable(config_settings), wheel_directory)
 
 
 def get_requires_for_build_wheel(config_settings=None) -> None:

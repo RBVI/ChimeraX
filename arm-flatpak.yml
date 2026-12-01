@@ -1,7 +1,7 @@
 # vim:set expandtab shiftwidth=2:
 id: edu.ucsf.rbvi.ChimeraX
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
 command: ChimeraX
 
@@ -108,16 +108,16 @@ modules:
         path: .
     build-commands:
       - mkdir -p /app
-      - NO_PREBUILT=1 FLATPAK_DIST=24.08 FLATPAK_APPNAME=edu.ucsf.rbvi.ChimeraX MAKEOPTS="-j$(nproc)" make -j$(nproc) install-rbvi
+      - NO_PREBUILT=1 FLATPAK_DIST=26.08 FLATPAK_APPNAME=edu.ucsf.rbvi.ChimeraX MAKEOPTS="-j$(nproc)" make -j$(nproc) install-rbvi
       - /app/bin/ChimeraX --nogui --exit --cmd "linux flatpak-files edu.ucsf.rbvi.ChimeraX"
       - install -Dm644 -t /app/share/metainfo edu.ucsf.rbvi.ChimeraX.metainfo.xml
       - install -Dm644 -t /app/share/applications edu.ucsf.rbvi.ChimeraX.desktop
-      - FLATPAK_DIST=24.08 USE_COVERAGE=1 make pytest-install
-      - FLATPAK_DIST=24.08 make prepare-coverage
-      - FLATPAK_DIST=24.08 USE_COVERAGE=1 make pytest-both-exes
-      - FLATPAK_DIST=24.08 USE_COVERAGE=1 make pytest-wheel
-      - FLATPAK_DIST=24.08 USE_COVERAGE=1 make pytest-app
-      - FLATPAK_DIST=24.08 make report-coverage
+      - FLATPAK_DIST=26.08 USE_COVERAGE=1 make pytest-install
+      - FLATPAK_DIST=26.08 make prepare-coverage
+      - FLATPAK_DIST=26.08 USE_COVERAGE=1 make pytest-both-exes
+      - FLATPAK_DIST=26.08 USE_COVERAGE=1 make pytest-wheel
+      - FLATPAK_DIST=26.08 USE_COVERAGE=1 make pytest-app
+      - FLATPAK_DIST=26.08 make report-coverage
 
   # libQt6Network.so.6 from the Qt Group needs
   # libgssapi_krb5.so.2, but is not in flatpak runtime environment
