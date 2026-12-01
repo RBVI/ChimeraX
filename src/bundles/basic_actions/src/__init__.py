@@ -11,9 +11,7 @@ class _MyAPI(BundleAPI):
     def start_tool(session, bi, ti):
         if ti.name == "Basic Actions":
             from .tool import BasicActionsTool
-            tool = BasicActionsTool(session, ti.name)
-            tool.setup()
-            return tool
+            return BasicActionsTool(session, ti.name)
         else:
             raise ValueError("trying to start unknown tool: %s" % ti.name)
 
