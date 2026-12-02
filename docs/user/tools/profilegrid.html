@@ -562,10 +562,151 @@ or a &ldquo;consensus&rdquo; sequence, if any, read from MSF)
 <p>
 Choosing <b>Order Rows By Residue Property...</b> from the
 <a href="#context"><b>Profile Grid</b> context menu</a>
-shows a dialog for ordering the <b>Profile Grid</b> rows based on amino-acid categories.
+shows a dialog for ordering the <b>Profile Grid</b> rows based on amino acid categories
+(<i>e.g.</i> hydrophobic).
+Categories can have from two to five "sections".
+Amino acids in the first section will be ordered to the top of the <b>Profile Grid</b>;
+amino acids in the second section will be ordered below those, and so on.
+Rows that do not correspond to the 20 standard amino acids (<i>e.g.</i> gap, X) will
+be placed at the bottom of the grid and their row labels will be colored light gray.
+</p><p>
+At the top of the dialog is a pulldown menu of categories,
+with the name of the current (most recently chosen) category shown.
+The remaining controls in the dialog show the current values for that category,
+including the number of sections, what amino acids belong to each section,
+whether a row label should be colored, and if so with what color
+("uncolored" labels will be black).
+In addition to the menu entries for the default amino acid categories
+(see <a href="#aa-categories">Amino Acid Categories</a> below),
+there is a <b>New category...</b> entry for defining custom categories.
+Choosing <b>New category...</b> will prompt for a category name and make it the current category.
+</p><p>
+Below the controls is a row of three buttons.
+<b>Save</b> saves the values of the controls as the default values for the current category.
+This is typically used to define/save the values for a custom category, but can be used
+to redefine the values for a default category if desired.
+<b>Reset</b> resets all categories to their factory-default values, which will also remove
+any custom categories.  The reset is not permanent unless <b>Save</b> is then clicked.
+<b>Restore</b> restores all categories (including custom categories) to their last saved values.
 </p>
+<p>
+At the bottom of the dialog is a row of five buttons.
+<b>Help</b> brings up this page in the <a href="helpviewer.html"><b>Help Viewer</b></a> tool.
+<b>No Categorization</b> reverts the <b>Profile Grid</b> to its default row ordering and row-label coloring.
+<b>Apply</b> applies the current category settings to the <b>Profile Grid</b>.
+<b>OK</b> does the same but also closes the dialog.
+<b>Close</b> closes the dialog without applying the category settings.
+</p>
+<a name="aa-categories"></a>
+<h4>Amino Acid Categories</h4>
+<p>
+The default amino acid categorizations are taken from:
+</p><blockquote>
+<a href="https://www.ncbi.nlm.nih.gov/pubmed/3656439" target="_blank">
+Prediction of protein secondary structure and active sites using the 
+alignment of homologous sequences.</a>
+Zvelebil MJ, Barton GJ, Taylor WR, Sternberg MJ.
+<i>J Mol Biol.</i> 1987 Jun 20;195(4):957-61.
+</blockquote>
+</p>
+<p>
+For each default category there are only two sections.  The first section is
+amino acids in the category and the second section are amino acids not in that category.
+If one wishes to change the values for a default category, then (as described above)
+choose that category in the <b>Category</b> menu,
+change the category values as desired, and then click <b>Save</b>.
+The assignments for each category are summarized in the table below.
+</p>
+<table border cellpadding="2" cellspacing="0">
+<tbody><tr><th colspan="10">Default Amino Acid Category Assignments</th></tr>
+<tr><th align="center"></th><th align="center">Hydrophobic</th>
+    <th align="center">Positive</th><th align="center">Negative</th>
+    <th align="center">Polar</th><th align="center">Charged</th>
+    <th align="center">Small</th><th align="center">Tiny</th>
+    <th align="center">Aromatic</th> <th align="center">Aliphatic</th></tr>
+<tr><td>ALA</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>ARG</td> <td align="center"></td> <td align="center">X</td>
+ <td align="center"></td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>ASN</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>ASP</td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>CYS</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>GLU</td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>GLN</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>GLY</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>HIS</td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center"></td> <td align="center">X</td>
+ <td align="center"></td></tr>
+<tr><td>ILE</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td></tr>
+<tr><td>LEU</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td></tr>
+<tr><td>LYS</td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center">X</td> <td align="center">X</td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>MET</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>PHE</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center">X</td>
+ <td align="center"></td></tr>
+<tr><td>PRO</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>SER</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center">X</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>THR</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center"></td></tr>
+<tr><td>TRP</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center">X</td>
+ <td align="center"></td></tr>
+<tr><td>TYR</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center">X</td>
+ <td align="center"></td></tr>
+<tr><td>VAL</td> <td align="center">X</td> <td align="center"></td>
+ <td align="center"></td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td> <td align="center"></td> <td align="center"></td>
+ <td align="center">X</td></tr>
+</tbody></table>
 <hr>
 <address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
-June 2026</address>
+December 2026</address>
 
 </body></html>
