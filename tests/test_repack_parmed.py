@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import lzma
+import os
 
 import pytest
 
@@ -106,6 +107,28 @@ def test_repack_twice(repack_parmed, tmp_path):
     assert (xz.read_bytes(), (modeller / "standardtemplates.py").read_text()) == before
 
 
+@pytest.mark.parametrize("loader_already_patched", [False, True])
+def test_repack_with_hardlinked_wheel_files(repack_parmed, tmp_path,
+                                            loader_already_patched):
+    site = tmp_path / "site"
+    body = repack_parmed.LOADER_XZ if loader_already_patched else None
+    modeller = _parmed(repack_parmed, site, body)
+    loader = modeller / "standardtemplates.py"
+    record = site / "ParmEd-4.2.2.dist-info/RECORD"
+    linked_files = []
+    for path in (loader, record):
+        cached = tmp_path / path.name
+        os.link(path, cached)
+        linked_files.append((cached, path.read_bytes()))
+
+    assert repack_parmed.repack(str(site))
+
+    assert _load(modeller) == TEMPLATES
+    assert ".json.xz,sha256=" in record.read_text()
+    for cached, contents in linked_files:
+        assert cached.read_bytes() == contents
+
+
 def test_finishes_interrupted_repack(repack_parmed, tmp_path):
     """The loader was changed but the gzipped file was not removed yet"""
     modeller = _parmed(repack_parmed, tmp_path)
@@ -119,6 +142,8 @@ def test_finishes_interrupted_repack(repack_parmed, tmp_path):
 
     assert not gz.exists()
     assert _load(modeller) == TEMPLATES
+    assert ".json.xz,sha256=" in (
+        tmp_path / "ParmEd-4.2.2.dist-info/RECORD").read_text()
 
 
 def test_changed_loader_is_left_alone(repack_parmed, tmp_path, capsys):

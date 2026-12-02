@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import sysconfig
+import tempfile
 
 DATA = os.path.join("parmed", "modeller", "data")
 GZ_NAME = "nonstandard_ccd_residue_templates.json.gz"
@@ -73,10 +74,25 @@ def record_line(site_packages, relpath):
                                 digest.rstrip(b"=").decode(), len(data))
 
 
+def replace_text(path, text):
+    # uv can hardlink installed files to its cache.
+    f = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                    dir=os.path.dirname(path), delete=False)
+    try:
+        with f:
+            f.write(text)
+        shutil.copymode(path, f.name)
+        os.replace(f.name, path)
+    finally:
+        if os.path.exists(f.name):
+            os.remove(f.name)
+
+
 def update_record(site_packages):
     """Make ParmEd's RECORD list the xz file and the changed loader, so
     pip uninstalls them"""
     gz = (DATA + os.sep + GZ_NAME).replace(os.sep, "/")
+    xz = (DATA + os.sep + XZ_NAME).replace(os.sep, "/")
     loader = LOADER.replace(os.sep, "/")
     for fn in os.listdir(site_packages):
         record = os.path.join(site_packages, fn, "RECORD")
@@ -88,13 +104,13 @@ def update_record(site_packages):
             continue
         new_lines = []
         for line in lines:
-            if line.startswith(gz + ","):
-                line = record_line(site_packages, os.path.join(DATA, XZ_NAME))
+            if line.startswith((gz + ",", xz + ",")):
+                line = record_line(site_packages, xz)
             elif line.startswith(loader + ","):
                 line = record_line(site_packages, LOADER)
             new_lines.append(line)
-        with open(record, "w", encoding="utf-8") as f:
-            f.write("\n".join(new_lines) + "\n")
+        if new_lines != lines:
+            replace_text(record, "\n".join(new_lines) + "\n")
 
 
 def repack(site_packages):
@@ -108,22 +124,21 @@ def repack(site_packages):
     xz_path = os.path.join(site_packages, DATA, XZ_NAME)
     with open(loader, encoding="utf-8") as f:
         source = f.read()
-    if LOADER_XZ in source and os.path.exists(xz_path):
-        # Already repacked; finish if it was interrupted
-        if os.path.exists(gz_path):
-            os.remove(gz_path)
+    uses_xz = LOADER_XZ in source
+    if uses_xz and os.path.exists(xz_path) and not os.path.exists(gz_path):
         return True
-    if LOADER_GZIP not in source or not os.path.exists(gz_path):
+    if not (uses_xz or LOADER_GZIP in source) or not os.path.exists(gz_path):
         print("repack_parmed: ParmEd no longer loads %s the way"
               " repack_parmed.py expects; update LOADER_GZIP and LOADER_XZ"
               % GZ_NAME, file=sys.stderr)
         return False
     size = os.path.getsize(gz_path)
-    recompress(gz_path, xz_path)
-    with open(loader, "w", encoding="utf-8") as f:
-        f.write(source.replace(LOADER_GZIP, LOADER_XZ))
-    os.remove(gz_path)
+    if not (uses_xz and os.path.exists(xz_path)):
+        recompress(gz_path, xz_path)
+    if not uses_xz:
+        replace_text(loader, source.replace(LOADER_GZIP, LOADER_XZ))
     update_record(site_packages)
+    os.remove(gz_path)
     print("repack_parmed: recompressed %s from %.0f MB to %.0f MB"
           % (GZ_NAME, size / 1e6, os.path.getsize(xz_path) / 1e6))
     return True

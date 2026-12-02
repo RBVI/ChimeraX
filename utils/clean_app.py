@@ -474,6 +474,8 @@ def load_segments_aligned(path):
         is_64bit = header[4] == 2
         order = "<" if header[5] == 1 else ">"
         if is_64bit:
+            if len(header) < 64:
+                return False
             phoff, = struct.unpack_from(order + "Q", header, 32)
             phentsize, phnum = struct.unpack_from(order + "HH", header, 54)
             # p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz,
@@ -486,6 +488,9 @@ def load_segments_aligned(path):
             # p_flags, p_align
             fields, offset, vaddr, align = order + "IIIIIIII", 1, 2, 7
         size = struct.calcsize(fields)
+        elf_type, = struct.unpack_from(order + "H", header, 16)
+        if elf_type == 1 and phnum == 0:  # ET_REL
+            return True
         if phentsize < size:
             return False
         f.seek(phoff)
