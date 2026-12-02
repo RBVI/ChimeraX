@@ -1,7 +1,6 @@
 <!-- vi:set shiftwidth=2 expandtab: -->
-<BundleInfo name="ChimeraX-MetalGeom" version="1.0"
-	package="chimerax.metal_geom"
-  	minSessionVersion="1" maxSessionVersion="1">
+<BundleInfo name="ChimeraX-MetalGeom" version="1.0" package="chimerax.metal_geom"
+  	customInit="true" minSessionVersion="1" maxSessionVersion="1">
 
   <Author>UCSF RBVI</Author>
   <Email>chimerax@cgl.ucsf.edu</Email>
