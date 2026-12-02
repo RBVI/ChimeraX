@@ -21,9 +21,11 @@
 # This notice must be embedded in or attached to all copies, including partial
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 import importlib.metadata
+import json
 import logging
+import re
 import sys
 
 from collections import defaultdict
@@ -232,56 +234,34 @@ toolshed_package_name_map: dict[str, str] = {
 }
 
 
-def _extract_license_from_classifiers(classifiers: list[str]) -> Optional[str]:
-    license_classifier = None
-    for classifier in classifiers:
-        if classifier.startswith("License"):
-            license_classifier = classifier
-            classifiers.remove(classifier)
-            break
-    if license_classifier:
-        license_classifier = (
-            license_classifier.replace("License ::", "").rstrip().strip()
-        )
-    return license_classifier
+def _pop_classifier(classifiers, prefix):
+    for i, classifier in enumerate(classifiers):
+        if classifier.startswith(prefix):
+            return classifiers.pop(i)
+    return None
 
 
-def _extract_development_status_from_classifiers(
-    classifiers: list[str],
-) -> Optional[str]:
-    development_classifier = None
-    for classifier in classifiers:
-        if classifier.startswith("Development Status"):
-            development_classifier = classifier
-            classifiers.remove(classifier)
-            break
-    return development_classifier
+def _toml_string(value):
+    # Prefer literal strings for text containing quotes when TOML permits it.
+    if '"' in value and "'" not in value and all(ord(c) >= 32 and ord(c) != 127 for c in value):
+        return "'" + value + "'"
+    return json.dumps(value, ensure_ascii=False).replace(chr(127), "\\u007f")
 
 
-def _get_bundle_root(bundle_info):
-    from lxml.etree import parse
-
-    doc = parse(bundle_info)
-    bi = doc.getroot()
-    return bi
+def _toml_key(value, quote=False):
+    if not quote and re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        return value
+    return _toml_string(value)
 
 
-def _get_elements(e, tag):
-    tagged_elements = list(e.iter(tag))
-    # Mark element as used even for non-applicable platform
-    elements = []
-    for se in tagged_elements:
-        elements.append(se)
-    return elements
+def _toml_array(values, indent="  "):
+    return "[\n" + "".join(indent + _toml_string(v) + ",\n" for v in values) + "]"
 
 
-def _hack_build_deps_out_of_dependency_list(bundle_info):
-    from lxml.etree import parse
-
+def _hack_build_deps_out_of_dependency_list(bi):
     dependencies = []
     build_dependencies = []
     build_dependencies_as_modules = []
-    bi = _get_bundle_root(bundle_info)
     deps = list(bi.iter("Dependencies"))
     if len(deps) > 0:
         deps = deps[0]
@@ -300,7 +280,7 @@ def _hack_build_deps_out_of_dependency_list(bundle_info):
                 build_dependencies_as_modules.append(
                     toolshed_package_name_map.get(pkg, pkg)
                 )
-    if _any_compiled_extensions(bundle_info):
+    if next(bi.iter("CModule", "CLibrary"), None) is not None:
         core_dep = [dep for dep in dependencies if dep.startswith("ChimeraX-Core")]
         if not core_dep:
             # We are in the arrays bundle which deceptively omits its dependency on the
@@ -311,86 +291,30 @@ def _hack_build_deps_out_of_dependency_list(bundle_info):
     return dependencies, build_dependencies, build_dependencies_as_modules
 
 
-def _any_compiled_extensions(bundle_info) -> bool:
-    bi = _get_bundle_root(bundle_info)
-    for _ in list(bi.iter("CModule")):
-        return True
-    for _ in list(bi.iter("CLibrary")):
-        return True
-    return False
-
-
-def _any_extension_uses_numpy(bundle_info) -> bool:
-    # Go through the extensions to see if any of them use numpy so we can add it to the
-    # list of build dependencies
-    bi = _get_bundle_root(bundle_info)
-    for e in list(bi.iter("CModule")):
-        if e.get("usesNumpy", False):
-            return True
-    for e in list(bi.iter("CLibrary")):
-        if e.get("usesNumpy", False):
-            return True
-    return False
-
-
 def _path_to_source_tree_location(path: str, dir: bool = False) -> str:
     if dir:
         return "/".join(["src", path])
     return "/".join(["src", *path.split("/")[:-1]])
 
 
-def _extract_data_files(bundle_info) -> dict[str, list[str]]:
-    # Once again we are unable to use the bundle builder functions;
-    # TOML bundle builder is slightly smarter than XML bundle builder.
-    # There is no need to specify the name of an extension or library
-    # as module data. We must go through extensions and make sure to
-    # filter them out of package data, and then fix up the paths.
-    bi = _get_bundle_root(bundle_info)
-    dfiles_block = list(bi.iter("DataFiles"))
+def _extract_data_files(bi) -> dict[str, list[str]]:
     data_files = defaultdict(list)
-    if dfiles_block:
-        dfiles_block = dfiles_block[0]
-        module_and_library_names = []
-        for e in list(bi.iter("CModule")):
-            module_and_library_names.append(e.get("name"))
-        for e in list(bi.iter("CLibrary")):
-            module_and_library_names.append(e.get("name"))
-        for e in list(dfiles_block.iter("DataFile")):
-            if len(BundleBuilder._get_element_text(e).split(".")) > 1:
-                file, extension = BundleBuilder._get_element_text(e).split(".", 1)
-            else:
-                file = BundleBuilder._get_element_text(e)
-                extension = ""
-            if file in module_and_library_names:
-                continue
-            elif extension in ["so", "dylib", "dll"]:
-                # These don't have to be listed as data files, they get
-                # included automatically.
-                continue
-            else:
-                fixed_path = _path_to_source_tree_location(file)
-
-                if extension == "":
-                    if len(file.split("/")) > 1:
-                        maybe_file = file.split("/")[-1]
-                        if maybe_file == "*":
-                            data_files[fixed_path].append("*")
-                else:
-                    if len(file.split("/")) > 1:
-                        # Are we dealing with a path?
-                        maybe_file = file.split("/")[-1]
-                        data_files[fixed_path].append(".".join([maybe_file, extension]))
-                    else:
-                        data_files[fixed_path].append(".".join([file, extension]))
-        for e in list(dfiles_block.iter("DataDir")):
-            source = BundleBuilder._get_element_text(e)
-            fixed_path = _path_to_source_tree_location(source, dir=True)
-            data_files[fixed_path].append("*")
+    block = next(bi.iter("DataFiles"), None)
+    if block is None:
+        return data_files
+    binaries = {e.get("name") for e in bi.iter("CModule", "CLibrary")}
+    for e in block.iter("DataFile"):
+        path = BundleBuilder._get_element_text(e)
+        folder, _, filename = path.rpartition("/")
+        if path.split(".", 1)[0] in binaries or filename.endswith((".so", ".dylib", ".dll")):
+            continue
+        data_files["src/" + folder if folder else "src"].append(filename)
+    for e in block.iter("DataDir"):
+        data_files["src/" + BundleBuilder._get_element_text(e)].append("*")
     return data_files
 
 
-def _extract_extra_files(bundle_info) -> dict[str, list[str]]:
-    bi = _get_bundle_root(bundle_info)
+def _extract_extra_files(bi) -> dict[str, list[str]]:
     efiles_block = list(bi.iter("ExtraFiles"))
     extra_files = defaultdict(list)
     if efiles_block:
@@ -408,160 +332,56 @@ def _extract_extra_files(bundle_info) -> dict[str, list[str]]:
     return extra_files
 
 
-def _extract_tools(bundle_info) -> list[dict[str, list[str]]]:
-    bi = _get_bundle_root(bundle_info)
-    tools = []
-    classifiers_block = list(bi.iter("Classifiers"))
-    if classifiers_block:
-        classifiers_block = classifiers_block[0]
-        for e in list(classifiers_block.iter("ChimeraXClassifier")):
-            classifier = BundleBuilder._get_element_text(e)
-            if classifier.startswith("Tool"):
-                data = classifier.split("::")
-                _, name, category, description = data
-                tool_dict = {}
-                tool_dict["name"] = name.strip().rstrip()
-                tool_dict["category"] = category.strip().rstrip()
-                tool_dict["description"] = description.strip().rstrip()
-                tools.append(tool_dict)
-    return tools
+def _command_or_tool_classifiers(bi, kind):
+    block = next(bi.iter("Classifiers"), None)
+    if block is None:
+        return
+    for element in block.iter("ChimeraXClassifier"):
+        classifier = BundleBuilder._get_element_text(element)
+        if classifier.startswith(kind):
+            _, name, category, description = classifier.split("::")
+            yield {"name": name.strip(), "category": category.strip(), "description": description.strip()}
 
 
-def _extract_commands(bundle_info) -> list[dict[str, str]]:
-    bi = _get_bundle_root(bundle_info)
-    commands = []
-    classifiers_block = list(bi.iter("Classifiers"))
-    if classifiers_block:
-        classifiers_block = classifiers_block[0]
-        for e in list(classifiers_block.iter("ChimeraXClassifier")):
-            classifier = BundleBuilder._get_element_text(e)
-            if classifier.startswith("Command"):
-                data = classifier.split("::")
-                _, name, category, description = data
-                command_dict = {}
-                command_dict["name"] = name.strip().rstrip()
-                command_dict["category"] = category.strip().rstrip()
-                command_dict["description"] = description.strip().rstrip()
-                commands.append(command_dict)
-    return commands
+def _registrations(bi, tag):
+    for block in bi.iter(tag):
+        for element in block:
+            if element.attrib:
+                yield {"manager": block.get("manager"), **element.attrib}
 
 
-def _extract_providers(bundle_info) -> list[dict[str, list[str]]]:
-    bi = _get_bundle_root(bundle_info)
-    providers_blocks = list(bi.iter("Providers"))
-    providers = []
-    if providers_blocks:
-        for provider_block in providers_blocks:
-            for provider in provider_block:
-                # Who knows why but mmcif has a ghost provider that needs
-                # ignoring
-                if not provider.attrib:
-                    continue
-                provider_dict = {}
-                provider_dict["manager"] = provider_block.get("manager")
-                provider_dict |= provider.attrib
-                providers.append(provider_dict)
-    return providers
+def _extract_c_extensions(bi, dependencies, extension_type):
+    platforms = {"windows": "win32", "win32": "win32", "darwin": "mac", "macos": "mac",
+                 "mac": "mac", "linux": "linux"}
+    for element in bi.iter(extension_type):
+        name = element.get("name")
+        common = defaultdict(list, name=name)
+        if element.get("usesOpenMP") == "true":
+            common["uses-openmp"] = "true"
+        if element.get("static"):
+            common["static"] = element.get("static")
+        overrides = {p: defaultdict(list, name=f"{name}.{p}") for p in ("win32", "mac", "linux")}
+        for tag, key in (("SourceFile", "sources"), ("IncludeDir", "include-dirs"),
+                         ("LibraryDir", "library-dirs")):
+            for child in element.iter(tag):
+                common[key].append(child.text)
+        for tag, key in (("Library", "libraries"), ("Framework", "frameworks"),
+                         ("CompileArgument", "extra-compile-args"), ("LinkArgument", "extra-link-args"),
+                         ("Define", "define-macros")):
+            for child in element.iter(tag):
+                platform = "mac" if tag == "Framework" else platforms.get(child.get("platform"))
+                overrides.get(platform, common)[key].append(child.text)
+        common["include-modules"] = [*dependencies, "chimerax.core"]
+        if element.get("usesNumpy"):
+            common["include-modules"].append("numpy")
+        common["library-modules"] = [*dependencies, "chimerax.core"]
+        yield common
+        for override in overrides.values():
+            if len(override) > 1:
+                yield override
 
 
-def _extract_managers(bundle_info) -> list[dict[str, list[str]]]:
-    bi = _get_bundle_root(bundle_info)
-    managers_blocks = list(bi.iter("Managers"))
-    managers = []
-    if managers_blocks:
-        for manager_block in managers_blocks:
-            for manager in manager_block:
-                if not manager.attrib:
-                    continue
-                manager_dict = {}
-                manager_dict["manager"] = manager_block.get("manager")
-                manager_dict |= manager.attrib
-                managers.append(manager_dict)
-    return managers
-
-
-def _extract_c_extensions(
-    bundle_info, build_dependencies_as_module_names, extension_type
-) -> list[dict[str, list[str]]]:
-    windows_platforms = ["win32", "windows"]
-    mac_platforms = ["darwin", "macos", "mac"]
-    linux_platforms = ["linux"]
-    bi = _get_bundle_root(bundle_info)
-    c_modules = []
-    for e in list(bi.iter(extension_type)):
-        module_dict = defaultdict(list)
-        module_windows_dict = defaultdict(list)
-        module_mac_dict = defaultdict(list)
-        module_linux_dict = defaultdict(list)
-
-        module_dict["name"] = e.get("name")
-        if e.get("static", False):
-            module_dict["static"] = e.get("static")
-        module_windows_dict["name"] = ".".join([e.get("name"), "win32"])
-        module_mac_dict["name"] = ".".join([e.get("name"), "mac"])
-        module_linux_dict["name"] = ".".join([e.get("name"), "linux"])
-        for source_file in _get_elements(e, "SourceFile"):
-            module_dict["sources"].append(source_file.text)
-        for include_dir in _get_elements(e, "IncludeDir"):
-            module_dict["include-dirs"].append(include_dir.text)
-        for library_dir in _get_elements(e, "LibraryDir"):
-            module_dict["library-dirs"].append(library_dir.text)
-        for library in _get_elements(e, "Library"):
-            if library.get("platform") in windows_platforms:
-                module_windows_dict["libraries"].append(library.text)
-            elif library.get("platform") in linux_platforms:
-                module_linux_dict["libraries"].append(library.text)
-            elif library.get("platform") in mac_platforms:
-                module_mac_dict["libraries"].append(library.text)
-            else:
-                module_dict["libraries"].append(library.text)
-        for framework in _get_elements(e, "Framework"):
-            module_mac_dict["frameworks"].append(framework.text)
-        for compile_arg in _get_elements(e, "CompileArgument"):
-            if compile_arg.get("platform") in windows_platforms:
-                module_windows_dict["extra-compile-args"].append(compile_arg.text)
-            elif compile_arg.get("platform") in linux_platforms:
-                module_linux_dict["extra-compile-args"].append(compile_arg.text)
-            elif compile_arg.get("platform") in mac_platforms:
-                module_mac_dict["extra-compile-args"].append(compile_arg.text)
-            else:
-                module_dict["extra-compile-args"].append(compile_arg.text)
-        for link_arg in _get_elements(e, "LinkArgument"):
-            if link_arg.get("platform") in windows_platforms:
-                module_windows_dict["extra-link-args"].append(link_arg.text)
-            elif link_arg.get("platform") in linux_platforms:
-                module_linux_dict["extra-link-args"].append(link_arg.text)
-            elif link_arg.get("platform") in mac_platforms:
-                module_mac_dict["extra-link-args"].append(link_arg.text)
-            else:
-                module_dict["extra-link-args"].append(link_arg.text)
-        for define in _get_elements(e, "Define"):
-            if define.get("platform") in windows_platforms:
-                module_windows_dict["define-macros"].append(define.text)
-            elif define.get("platform") in linux_platforms:
-                module_linux_dict["define-macros"].append(define.text)
-            elif define.get("platform") in mac_platforms:
-                module_mac_dict["define-macros"].append(define.text)
-            else:
-                module_dict["define-macros"].append(define.text)
-        module_dict["include-modules"].extend(build_dependencies_as_module_names)
-        module_dict["include-modules"].append("chimerax.core")
-        if e.get("usesNumpy", False):
-            module_dict["include-modules"].append("numpy")
-        module_dict["library-modules"].extend(build_dependencies_as_module_names)
-        module_dict["library-modules"].append("chimerax.core")
-        c_modules.append(module_dict)
-        if len(module_windows_dict.keys()) > 1:
-            c_modules.append(module_windows_dict)
-        if len(module_mac_dict.keys()) > 1:
-            c_modules.append(module_mac_dict)
-        if len(module_linux_dict.keys()) > 1:
-            c_modules.append(module_linux_dict)
-    return c_modules
-
-
-def _extract_selectors(bundle_info) -> list[dict[str, str]]:
-    bi = _get_bundle_root(bundle_info)
+def _extract_selectors(bi) -> list[dict[str, str]]:
     selectors = []
     classifiers_block = list(bi.iter("Classifiers"))
     if classifiers_block:
@@ -582,8 +402,7 @@ def _extract_selectors(bundle_info) -> list[dict[str, str]]:
                 selectors.append(selector_dict)
     return selectors
 
-def _extract_initializations(bundle_info) -> dict[str, list[str]]:
-    bi = _get_bundle_root(bundle_info)
+def _extract_initializations(bi) -> dict[str, list[str]]:
     initializations = defaultdict(list)
     initializations_block = list(bi.iter("Initializations"))
     if initializations_block:
@@ -595,33 +414,26 @@ def _extract_initializations(bundle_info) -> dict[str, list[str]]:
 def xml_to_toml(
     bundle_info, dynamic_version=False, write: bool = False, quiet: bool = False
 ) -> Optional[str]:
-    bundle = BundleBuilder(logger=log, bundle_xml=bundle_info)
+    bundle = BundleBuilder(logger=log, bundle_xml=bundle_info, check_build_dependencies=False)
+    bi = bundle._manifest_root
     python_classifiers = bundle.python_classifiers
-    license_classifier = _extract_license_from_classifiers(python_classifiers)
+    license_classifier = _pop_classifier(python_classifiers, "License")
     if not license_classifier:
         raise ValueError("No license PythonClassifier found in input bundle XML file")
-    development_status_classifier = _extract_development_status_from_classifiers(
-        python_classifiers
-    )
+    license_classifier = license_classifier.replace("License ::", "").strip()
+    development_status_classifier = _pop_classifier(python_classifiers, "Development Status")
     # Now filter out all the classifiers that automatically get added to bundles since
     # we're just going to add them again in TOML bundle builder
-    automatically_written_metadata = metadata_preamble.split("\n")
-    automatically_written_platforms = pure_wheel_platforms.split("\n")
-    extra_classifiers = []
-    for classifier in python_classifiers:
-        if not (
-            classifier in automatically_written_metadata
-            or classifier in automatically_written_platforms
-        ):
-            extra_classifiers.append(classifier)
+    automatic = set(metadata_preamble.splitlines() + pure_wheel_platforms.splitlines())
+    extra_classifiers = [c for c in python_classifiers if c not in automatic]
     if development_status_classifier:
         extra_classifiers.append(development_status_classifier)
 
     dependencies, build_dependencies, build_dependencies_as_module_names = (
-        _hack_build_deps_out_of_dependency_list(bundle_info)
+        _hack_build_deps_out_of_dependency_list(bi)
     )
 
-    if _any_extension_uses_numpy(bundle_info):
+    if any(e.get("usesNumpy") for e in bi.iter("CModule", "CLibrary")):
         reqs = importlib.metadata.requires("ChimeraX-BundleBuilder")
         if reqs:
             for dep in reqs:
@@ -633,19 +445,8 @@ def xml_to_toml(
     # Bundle builder will pull in the appropriate version of setuptools when
     # it is installed.
 
-    if build_dependencies:
-        toml = (
-            """[build-system]\nrequires = [\n  "ChimeraX-BundleBuilder>=%s",\n  "%s",\n]\n"""
-            % (
-                __version__,
-                '",\n  "'.join(build_dependencies),
-            )
-        )
-    else:
-        toml = (
-            """[build-system]\nrequires = [\n  "ChimeraX-BundleBuilder>=%s",\n]\n"""
-            % __version__
-        )
+    requires = [f"ChimeraX-BundleBuilder>={__version__}", *build_dependencies]
+    toml = "[build-system]\nrequires = " + _toml_array(requires) + "\n"
     toml += """build-backend = "chimerax.bundle_builder.cx_pep517"\n\n"""
     toml += """[project]\nname = "%s"\n""" % bundle.name
     if not dynamic_version:
@@ -711,188 +512,72 @@ def xml_to_toml(
             toml += "]\n"
     toml += "\n"
 
-    initializations = _extract_initializations(bundle_info)
+    initializations = _extract_initializations(bi)
+    for key, bundles in initializations.items():
+        toml += f"[tool.chimerax.initializations.{_toml_key(key)}]\nbundles = {_toml_array(bundles)}\n"
     if initializations:
-        for key, val in initializations.items():
-            toml += "[tool.chimerax.initializations.%s]\n" % key
-            toml += "bundles = [\n"
-            for bundle in val:
-                toml += '  "%s",\n' % bundle
-            toml += "]\n"
         toml += "\n"
 
-    datafiles = _extract_data_files(bundle_info)
-    if datafiles:
-        toml += "[tool.chimerax.package-data]\n"
-        for path, files in datafiles.items():
-            if path == "src":
-                toml += '"%s/" = [\n' % path
+    for section, folders in (("package-data", _extract_data_files(bi)), ("extra-files", _extract_extra_files(bi))):
+        if folders:
+            toml += f"[tool.chimerax.{section}]\n"
+            for path, files in folders.items():
+                if section == "package-data" and path == "src":
+                    path = "src/"
+                toml += f"{_toml_string(path)} = {_toml_array(files)}\n"
+            toml += "\n"
+
+    for kind in ("Tool", "Command"):
+        for entry in _command_or_tool_classifiers(bi, kind):
+            name = _toml_key(entry["name"])
+            toml += f"[tool.chimerax.{kind.lower()}.{name}]\n"
+            for key in ("category", "description"):
+                toml += f"{key} = {_toml_string(entry[key])}\n"
+            toml += "\n"
+
+    for section in ("manager", "provider"):
+        for entry in _registrations(bi, section.title() + "s"):
+            if section == "manager":
+                name = entry.pop("name")
+                entry.pop("manager", None)
+                toml += f"[tool.chimerax.manager.{_toml_string(name)}]\n"
             else:
-                toml += '"%s" = [\n' % path
-            for file in files:
-                toml += '  "%s",\n' % file
-            toml += "]\n"
-        toml += "\n"
+                name = entry.pop("manager")
+                toml += f"[[tool.chimerax.provider.{_toml_string(name)}]]\n"
+            for key, value in entry.items():
+                boolean = value in ("true", "false")
+                if boolean or section == "provider":
+                    key = key.replace("_", "-")
+                if section == "manager" and key == "guiOnly":
+                    key = "gui-only"
+                toml += f"{_toml_key(key)} = {value if boolean else _toml_string(value)}\n"
+            toml += "\n"
 
-    extrafiles = _extract_extra_files(bundle_info)
-    if extrafiles:
-        toml += "[tool.chimerax.extra-files]\n"
-        for path, files in extrafiles.items():
-            toml += '"%s" = [\n' % path
-            for file in files:
-                toml += '  "%s",\n' % file
-            toml += "]\n"
-        toml += "\n"
-
-    tools = _extract_tools(bundle_info)
-    for tool in tools:
-        if len(tool["name"].split(" ")) > 1 or '/' in tool["name"]:
-            toml += '[tool.chimerax.tool."%s"]\n' % tool["name"]
-        else:
-            toml += "[tool.chimerax.tool.%s]\n" % tool["name"]
-        for key, value in tool.items():
-            if key == "name":
-                continue
-            else:
-                toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
-
-    commands = _extract_commands(bundle_info)
-    for command in commands:
-        if len(command["name"].split(" ")) > 1 or command["name"].startswith("~"):
-            toml += '[tool.chimerax.command."%s"]\n' % command["name"]
-        else:
-            toml += "[tool.chimerax.command.%s]\n" % command["name"]
-        for key, value in command.items():
-            if key == "name":
-                continue
-            else:
-                if '"' in value:
-                    toml += '%s = \'%s\'\n' % (key, value)
-                else:
-                    toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
-
-    managers = _extract_managers(bundle_info)
-    for manager in managers:
-        toml += '[tool.chimerax.manager."%s"]\n' % manager["name"]
-        for key, value in manager.items():
-            if key == "manager" or key == "name":
-                continue
-            if key == 'guiOnly':
-                toml += "gui-only = %s\n" % value
-            else:
-                if value in ["true", "false"]:
+    for tag, section in (("CModule", "extension"), ("CLibrary", "library")):
+        for target in _extract_c_extensions(bi, build_dependencies_as_module_names, tag):
+            name = target.pop("name")
+            toml += f"[tool.chimerax.{section}.{name}]\n"
+            if tag == "CModule":
+                if bundle.name == "ChimeraX-Arrays":
+                    target["include-modules"].append("numpy")
+                # XML builds can find local headers and libraries outside the TOML defaults.
+                if not name.endswith((".win32", ".mac", ".linux")):
+                    for key, path in (("include-dirs", "src/include"), ("library-dirs", "src/lib")):
+                        if path not in target[key]:
+                            target[key].append(path)
+            for key, value in target.items():
+                if value in ("true", "false"):
                     toml += "%s = %s\n" % (key.replace("_", "-"), value)
                 else:
-                    toml += '%s = "%s"\n' % (key, value)
-        toml += "\n"
+                    toml += f"{key} = {_toml_array(value)}\n"
+            toml += "\n"
 
-    providers = _extract_providers(bundle_info)
-    for provider in providers:
-        toml += '[[tool.chimerax.provider."%s"]]\n' % provider["manager"]
-        for key, value in provider.items():
-            if key == "manager":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += '%s = "%s"\n' % (key.replace("_", "-"), value.encode('unicode_escape').decode('ascii'))
-        toml += "\n"
-
-    c_extensions = _extract_c_extensions(
-        bundle_info, build_dependencies_as_module_names, "CModule"
-    )
-    c_libs = _extract_c_extensions(
-        bundle_info, build_dependencies_as_module_names, "CLibrary"
-    )
-
-    for extension in c_extensions:
-        toml += "[tool.chimerax.extension.%s]\n" % extension["name"]
-        if bundle.name == "ChimeraX-Arrays":
-            # Just as arrays doesn't declare its dependency on the core, it also doesn't
-            # declare its dependency on numpy for its module. We must add it manually.
-            extension["include-modules"].append("numpy")
-        # Some bundles kind of abuse the fact that XML bunlde builder doesn't always
-        # put the library down in the lib dir, but TOML bundle builder ALWAYS will,
-        # so add these paths if they don't exist
-        if (
-            not extension["name"].endswith(".win32")
-            and not extension["name"].endswith(".mac")
-            and not extension["name"].endswith(".linux")
-        ):
-            if "src/include" not in extension["include-dirs"]:
-                extension["include-dirs"].append("src/include")
-            if "src/lib" not in extension["library-dirs"]:
-                extension["library-dirs"].append("src/lib")
-        for key, value in extension.items():
-            if key == "name":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += "%s = [\n" % key
-                    for val in value:
-                        toml += '  "%s",\n' % val
-                    toml += "]\n"
-        toml += "\n"
-
-    for extension in c_libs:
-        toml += "[tool.chimerax.library.%s]\n" % extension["name"]
-        for key, value in extension.items():
-            if key == "name":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += "%s = [\n" % key
-                    for val in value:
-                        toml += '  "%s",\n' % val
-                    toml += "]\n"
-        toml += "\n"
-
-    selectors = _extract_selectors(bundle_info)
-    for selector in selectors:
-        if len(selector["name"].split(" ")) > 1 or bundle.name == "ChimeraX-Atomic":
-            toml += '[tool.chimerax.selector."%s"]\n' % selector["name"]
-        else:
-            toml += "[tool.chimerax.selector.%s]\n" % selector["name"]
+    for selector in _extract_selectors(bi):
+        name = _toml_key(selector.pop("name"), quote=bundle.name == "ChimeraX-Atomic")
+        toml += f"[tool.chimerax.selector.{name}]\n"
         for key, value in selector.items():
-            if key == "name":
-                continue
-            else:
-                if value in ["true", "false"]:
-                    toml += "%s = %s\n" % (key.replace("_", "-"), value)
-                else:
-                    toml += '%s = "%s"\n' % (key.replace("_", "-"), value)
+            toml += f"{key} = {value if value in ('true', 'false') else _toml_string(value)}\n"
         toml += "\n"
-
-    # """
-    # categories = ["Sequence"]
-    # module-name-override = "%s"
-    # classifiers = ["Development Status :: 2 - Pre-Alpha"]
-    # """ % bundle.package
-
-    # """
-    # [chimerax.tool."Blast Protein"]
-    # category = "Sequence"
-    # description = "Search PDB/NR/AlphaFold using BLAST"
-    #
-    # [chimerax.command.blastprotein]
-    # category = "Sequence"
-    # description = "Search PDB/NR/AlphaFold using BLAST"
-    #
-    # [chimerax.command.blastpdb]
-    # category = "Sequence"
-    # description = "Search PDB/NR/AlphaFold using BLAST"
-    #
-    # [chimerax.command."blastprotein pull"]
-    # category = "Sequence"
-    # description = "Get results for a finished BlastProtein job"
-    # """
 
     if not quiet:
         if dynamic_version:

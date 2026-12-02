@@ -90,7 +90,7 @@ wheel = [
   "openmm-cuda-12==8.4.0 ; ((sys_platform == 'win32') or (sys_platform == 'linux')) and (platform_machine != 'aarch64')",
   "packaging==26.3",
   # as per Tristan's request in ticket #3055"
-  "ParmEd==4.2.2",
+  "ParmEd==4.3.1",
   "pep517==0.13.1",
   # optional package to prevent warning in Python shell [#16571]
   "pickleshare==0.7.5",
@@ -161,14 +161,13 @@ version = { attr = "chimerax.core.__version__" }
 "chimerax.add_charge" = ["amber_name.defattr"]
 "chimerax.atom_search" = ["*.pyx"]
 "chimerax.atomic" = ["*.pyx"]
-"chimerax.basic_actions" = ["*.css", "*.html", "*.js"]
+"chimerax.basic_actions" = ["lib/*show.png", "lib/*hide.png"]
 "chimerax.core" = ["colorbrewer.json"]
 "chimerax.dunbrack_rotamer_lib" = ["*.zip"]
 "chimerax.dynameomics_rotamer_lib" = ["*.zip"]
 "chimerax.graphics" = ["*.txt"]
 "chimerax.looking_glass" = ["*.txt"]
 "chimerax.mmcif" = ["*.cpp", "*.cif"]
-"chimerax.registration" = ["registration_form.html"]
 "chimerax.rest_server" = ["server.pem"]
 "chimerax.richardson_rotamer_lib" = ["*.zip"]
 "chimerax.rna_layout" = ["rna_templates_6pj6.cif"]

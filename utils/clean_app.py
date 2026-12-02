@@ -13,26 +13,36 @@ import sysconfig
 from concurrent.futures import ThreadPoolExecutor
 
 
-def clean_app(chimerax_root, keep_debug_info=False):
+def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     """Clean application tree for distribution
 
     Returns whether it succeeded: prune_pyside6 fails if a Qt binding or
-    library it removed turns out to be used.
+    library it removed turns out to be used, and repack_parmed fails if a
+    new ParmEd loads its templates differently.
+
+    Recompressing ParmEd's templates is slow and only shrinks the
+    distributed app, so it runs only when 'repack' is true (CI builds).
     """
     site_packages = sysconfig.get_path("purelib")
     # Each of these removes a different part of the tree, so they run at once
     with ThreadPoolExecutor() as pool:
         pruned = pool.submit(prune_pyside6, site_packages)
+        repacked = pool.submit(repack_parmed, site_packages) if repack else None
         steps = [
             pool.submit(remove_package_tests, site_packages),
             pool.submit(remove_tkinter, sys.base_prefix,
                         sysconfig.get_path("stdlib"),
                         sysconfig.get_path("scripts")),
             pool.submit(remove_babel_locales, site_packages),
+            pool.submit(remove_unused_pyopengl, site_packages),
         ]
         for step in steps:
             step.result()
         ok = pruned.result()
+        if repacked is not None:
+            ok = repacked.result() and ok
+    if sys.platform == "linux":
+        remove_debugpy_windows_helpers(site_packages)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
@@ -77,15 +87,38 @@ def prune_pyside6(site_packages):
     return module.prune(site_packages)
 
 
+def repack_parmed(site_packages):
+    """Recompress ParmEd's nonstandard CCD residue templates with
+    prereqs/pips/repack_parmed.py, returning whether it succeeded
+    """
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        os.pardir, "prereqs", "pips", "repack_parmed.py")
+    spec = importlib.util.spec_from_file_location("repack_parmed", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.repack(site_packages)
+
+
+def remove_debugpy_windows_helpers(site_packages):
+    attach = os.path.join(site_packages, "debugpy", "_vendored", "pydevd",
+                          "pydevd_attach_to_process")
+    for name in ("winappdbg", "windows"):
+        path = os.path.join(attach, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+
+
 def remove_pycache(chimerax_root):
     """remove unwanted __pycache__ directories"""
-    # cleanup -- remove __pycache__ directories
-    cache_dirs = []
-    for root, dirs, files in os.walk(chimerax_root):
+    for root, dirs, _ in os.walk(chimerax_root):
         if "__pycache__" in dirs:
-            cache_dirs.append(os.path.join(root, "__pycache__"))
-    for d in cache_dirs:
-        shutil.rmtree(d)
+            dirs.remove("__pycache__")
+            path = os.path.join(root, "__pycache__")
+            if not os.path.islink(path):
+                shutil.rmtree(path)
+
 
 
 TEST_DIRS = ("tests", "test")
@@ -198,6 +231,62 @@ def remove_babel_locales(site_packages):
         freed += os.lstat(path).st_size
         os.remove(path)
     print(f"clean_app: removed {freed / 1e6:.0f} MB of Babel locale data")
+    return freed
+
+
+# ChimeraX uses desktop OpenGL with Qt (or EGL for Linux offscreen rendering),
+# rather than OpenGL ES, GLUT, GLE's extrusion API, or Tk's Togl widget.
+UNUSED_OPENGL_APIS = ("AGL", "GLE", "GLES1", "GLES2", "GLES3", "GLUT", "Tk")
+# Keep ARB and KHR: OpenGL.GL's core version modules and shader helpers
+# import them internally.  Keep EXT too: openvr's actors use its anisotropic
+# texture filtering constants.  These other extension families are unused.
+UNUSED_OPENGL_EXTENSIONS = (
+    "AMD", "ANGLE", "APPLE", "ARM", "ATI", "DFX", "DMP", "FJ", "GREMEDY",
+    "HP", "IBM", "IMG", "INGR", "INTEL", "MESA", "MESAX", "NV", "NVX",
+    "OES", "OML", "OVR", "PGI", "QCOM", "REND", "S3", "SGI", "SGIS",
+    "SGIX", "SUN", "SUNX", "VIV", "WIN",
+)
+UNUSED_OPENGL_DLL = re.compile(r"(freeglut|glut|opengle|gle)\d.*\.dll",
+                              re.IGNORECASE)
+
+
+def remove_unused_pyopengl(site_packages):
+    """Remove unused PyOpenGL APIs and their matching raw bindings.
+
+    Preserve GLU (error strings), WGL (Windows vsync and OpenXR), GLX
+    (Linux OpenXR), EGL, OSMesa, all platform loaders and array handlers,
+    and OpenGL_accelerate.  This trims distribution size, without changing
+    the OpenGL.GL imports that determine startup time and memory use.
+    """
+    opengl = os.path.join(site_packages, "OpenGL")
+    if not os.path.isdir(opengl) or os.path.islink(opengl):
+        return 0
+    paths = []
+    for base in (opengl, os.path.join(opengl, "raw")):
+        if os.path.islink(base):
+            continue
+        paths.extend(os.path.join(base, name) for name in UNUSED_OPENGL_APIS)
+        gl = os.path.join(base, "GL")
+        if not os.path.islink(gl):
+            paths.extend(os.path.join(gl, name)
+                         for name in UNUSED_OPENGL_EXTENSIONS)
+    # The wheel includes Windows GLE/GLUT libraries.  Keep their licenses,
+    # and leave any unrelated libraries alone.
+    dlls = os.path.join(opengl, "DLLS")
+    if os.path.isdir(dlls) and not os.path.islink(dlls):
+        paths.extend(os.path.join(dlls, fn) for fn in os.listdir(dlls)
+                     if UNUSED_OPENGL_DLL.fullmatch(fn))
+    freed = 0
+    for path in paths:
+        if os.path.islink(path) or os.path.isfile(path):
+            freed += os.lstat(path).st_size
+            os.remove(path)
+        elif os.path.isdir(path):
+            for root, _, files in os.walk(path):
+                freed += sum(os.lstat(os.path.join(root, fn)).st_size
+                             for fn in files)
+            shutil.rmtree(path)
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of unused PyOpenGL APIs")
     return freed
 
 
@@ -389,6 +478,8 @@ def load_segments_aligned(path):
         is_64bit = header[4] == 2
         order = "<" if header[5] == 1 else ">"
         if is_64bit:
+            if len(header) < 64:
+                return False
             phoff, = struct.unpack_from(order + "Q", header, 32)
             phentsize, phnum = struct.unpack_from(order + "HH", header, 54)
             # p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz,
@@ -401,6 +492,9 @@ def load_segments_aligned(path):
             # p_flags, p_align
             fields, offset, vaddr, align = order + "IIIIIIII", 1, 2, 7
         size = struct.calcsize(fields)
+        elf_type, = struct.unpack_from(order + "H", header, 16)
+        if elf_type == 1 and phnum == 0:  # ET_REL
+            return True
         if phentsize < size:
             return False
         f.seek(phoff)
@@ -505,5 +599,6 @@ if __name__ == "__main__":
         print("Must be called as CHIMERAX/bin/python", file=sys.__stderr__)
         raise SystemExit(1)
     ok = clean_app(os.path.dirname(bin_dir),
-                   keep_debug_info="--keep-debug-info" in sys.argv[1:])
+                   keep_debug_info="--keep-debug-info" in sys.argv[1:],
+                   repack="--repack-parmed" in sys.argv[1:])
     raise SystemExit(0 if ok else 1)

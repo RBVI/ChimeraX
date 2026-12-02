@@ -77,7 +77,7 @@ def fetch_emdb(session, emdb_id, mirror = None, transfer_method = None, fits = F
 
     from chimerax.core.fetch import fetch_file
     filename = fetch_file(session, map_url, 'map %s' % emdb_id, map_name, 'EMDB',
-                          uncompress = True, ignore_cache=ignore_cache)
+                          uncompress = True, ignore_cache=ignore_cache, safe_save = True)
 
     # Use EMDB meta data
     try:

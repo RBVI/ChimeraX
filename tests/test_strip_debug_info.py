@@ -41,6 +41,16 @@ def test_elf_files_skips_links_and_other_files(tmp_path):
     assert sorted(os.path.basename(p) for p in found[0]) == ["a.so", "a.so.1"]
 
 
+def test_load_segments_aligned_for_relocatable_object(tmp_path):
+    clean_app = _load_clean_app_module()
+    header = bytearray(_elf())
+    header[16:18] = (1).to_bytes(2, "little")  # ET_REL
+    obj = tmp_path / "python.o"
+    obj.write_bytes(header)
+
+    assert clean_app.load_segments_aligned(obj)
+
+
 def _sections(path):
     return subprocess.run(["readelf", "-S", "-W", str(path)],
                           capture_output=True, text=True, check=True).stdout

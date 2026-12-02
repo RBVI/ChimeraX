@@ -34,9 +34,78 @@ categories = ["General"]
 classifiers = ["Development Status :: 2 - Pre-Alpha"]
 """
 
+@pytest.mark.parametrize("kind", ["wheel", "editable", "sdist"])
+def test_backend_delivers_requested_archive(temp_bundle, tmp_path, kind):
+    from pathlib import Path
+    import subprocess
+    import sys
+    import tarfile
+    import zipfile
+
+    directory, _ = temp_bundle
+    dist = Path(directory) / "dist"
+    dist.mkdir()
+    for name in ("previous.whl", "previous.tar.gz", "previous.zip"):
+        (dist / name).write_bytes(b"unrelated archive")
+    output = tmp_path / "frontend"
+    output.mkdir()
+    script = ("from chimerax.bundle_builder import cx_pep517 as backend\n"
+              "from pathlib import Path\nimport sys\n"
+              "name = getattr(backend, 'build_' + sys.argv[1])(sys.argv[2])\n"
+              "Path('result.txt').write_text(name)")
+    subprocess.run([sys.executable, "-I", "-c", script, kind, str(output)], cwd=directory, check=True)
+    archive, = output.iterdir()
+    assert archive.name == (Path(directory) / "result.txt").read_text()
+    if kind == "sdist":
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as zipped:
+                paths = zipped.namelist()
+        else:
+            with tarfile.open(archive) as tar:
+                paths = tar.getnames()
+        assert any(path.endswith("/pyproject.toml") for path in paths)
+    else:
+        with zipfile.ZipFile(archive) as wheel:
+            assert any(path.endswith(".dist-info/WHEEL") for path in wheel.namelist())
+            assert any(path.endswith(".pth") for path in wheel.namelist()) == (kind == "editable")
+
+
 MINIMAL_INIT_PY = '''
 __version__ = "1.0.0"
 '''
+
+
+@pytest.mark.parametrize("fetch_table", [False, True], ids=["opener-list", "single-fetch-table"])
+def test_toml_format_providers(temp_bundle, fetch_table):
+    from pathlib import Path
+
+    directory, manifest = temp_bundle
+    with Path(manifest).open("a") as f:
+        f.write("""
+[tool.chimerax.data-format.Example]
+suffixes = [".ex"]
+save = { is-default = false }
+[[tool.chimerax.data-format.Example.open]]
+type = "fetch"
+name = "remote"
+[[tool.chimerax.data-format.Example.open]]
+want-path = true
+""")
+        if fetch_table:
+            f.write('\n[tool.chimerax.data-format.Second.open]\ntype = "fetch"\nname = "second-fetch"\n')
+        f.write('\n[tool.chimerax.toolbar.Empty]\n')
+    data = bundle_builder_toml.read_toml(manifest)
+    bundle = BundleBuilderTOML(MockLogger(), data, bundle_path=directory)
+    again = BundleBuilderTOML(MockLogger(), data, bundle_path=directory)
+    assert again.classifiers == bundle.classifiers
+    assert [tab.name for tab in bundle.toolbars] == ["tab-empty"]
+    if fetch_table:
+        second = bundle.format_readers[-1]
+        assert second.name == "second-fetch" and second.attrs["format_name"] == "Second"
+    fetch, read = bundle.format_readers[:2]
+    assert fetch.name == "remote" and fetch.attrs["format_name"] == "Example"
+    assert read.name == "Example" and read.attrs["want-path"]
+    assert str(bundle.format_savers[0]) == "ChimeraX :: Provider :: Example :: save command :: is_default:false :: compression_okay:true"
 
 
 class MockLogger:
@@ -70,6 +139,32 @@ def temp_bundle():
             f.write(MINIMAL_INIT_PY)
 
         yield bundle_dir, toml_path
+
+
+def test_platform_package_and_extra_files_in_wheel(temp_bundle):
+    from pathlib import Path
+    import subprocess
+    import sys
+    from zipfile import ZipFile
+
+    bundle_dir, manifest = map(Path, temp_bundle)
+    with manifest.open("a") as f:
+        print('[tool.chimerax.package-data]\n"src/assets/" = ["base.txt"]', file=f)
+        print(f'[tool.chimerax.package-data.platform.{sys.platform}]\n"src/assets/" = ["local.txt"]', file=f)
+        print('[tool.chimerax.extra-files]\n"src/assets/" = ["external/common.txt"]', file=f)
+        print(f'[tool.chimerax.extra-files.platform.{sys.platform}]\n"src/assets/" = ["external/extra.txt"]', file=f)
+        print('[tool.chimerax.extra-files.platform.other]\n"src/assets/" = ["external/skipped.txt"]', file=f)
+    for path in ("src/assets/base.txt", "src/assets/local.txt", "external/extra.txt", "external/common.txt", "external/skipped.txt"):
+        source = bundle_dir / path
+        source.parent.mkdir(exist_ok=True)
+        source.write_text(path)
+    subprocess.run([sys.executable, "-I", "-m", "chimerax.bundle_builder", "--build", "."], cwd=bundle_dir, check=True)
+    wheel, = (bundle_dir / "dist").glob("*.whl")
+    with ZipFile(wheel) as archive:
+        texts = {name.split("/")[-1]: archive.read(name).decode() for name in archive.namelist()
+                 if name.endswith(".txt") and ".dist-info/" not in name}
+    assert texts == {"base.txt": "src/assets/base.txt", "local.txt": "src/assets/local.txt",
+                     "extra.txt": "external/extra.txt", "common.txt": "external/common.txt"}
 
 
 def test_from_path_uses_bundle_path_not_cwd(temp_bundle):
@@ -177,9 +272,16 @@ def test_xml_core_build_requirement_accepts_prerelease(monkeypatch):
         'version=">=1" build="true" /></Dependencies></BundleInfo>'
     )
     builder = BundleBuilder.__new__(BundleBuilder)
+    builder.check_build_dependencies = True
     builder._used_elements = set()
     builder._platform_names = ()
     monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.1rc1")
 
     builder._get_dependencies(xml)
     assert builder.dependencies == ["ChimeraX-Core >=1"]
+
+
+def test_toml_classifier_quoting():
+    assert bundle_builder_toml.quote_if_necessary("") == '""'
+    assert bundle_builder_toml.quote_if_necessary("a b") == '"a b"'
+    assert bundle_builder_toml.quote_if_necessary("a,b", {",": ":"}) == '"a:b"'

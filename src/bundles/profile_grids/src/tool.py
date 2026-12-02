@@ -143,6 +143,10 @@ class ProfileGridsTool(ToolInstance):
             s._menu_of_seqs(m, "", s.alignment.seqs,
             lambda seq, *, aln=s.alignment: aln.add_fixed_header(seq.name, seq.characters)))
 
+        action = QAction("Order Rows By Residue Property...", menu)
+        action.triggered.connect(lambda *, f=self.grid_canvas.show_resprop_tool: f())
+        menu.addAction(action)
+
         action = QAction("Scroll To Show New Selection If Needed", menu)
         action.setCheckable(True)
         action.setChecked(self.settings.scroll_to_sel)

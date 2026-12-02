@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-  "ChimeraX-BundleBuilder>=1.4.0",
+  "ChimeraX-BundleBuilder>=CURRENT_BUNDLE_BUILDER_VERSION",
 ]
 build-backend = "chimerax.bundle_builder.cx_pep517"
 

@@ -30,7 +30,7 @@ class PrevalenceTool:
         self.grid = grid
         self.tool_window = tool_window
         tool_window.help = "help:user/tools/profilegrid.html#context"
-        self._prev_chosen_cells = None
+        self._prev_chosen_seqs = None
 
         from Qt.QtWidgets import QVBoxLayout, QLabel, QHBoxLayout, QCheckBox, QPushButton
         from Qt.QtCore import Qt
@@ -116,7 +116,7 @@ class PrevalenceTool:
             return
         do_small = self.do_small_box.isChecked()
         small_percent = self.small_percent_box.value()
-        small_color = self.small_color_button.color
+        small_rgba = self.small_color_button.color
         smooth_transitions = self.transition_button.text() == "smooth"
         # Use same color for text of main cells, and white only if all the colors are dark
         from chimerax.core.colors import contrast_with
@@ -129,39 +129,36 @@ class PrevalenceTool:
             text_rgb = (0,0,0)
         else:
             text_rgb = contrasts.pop()
-        text_brush = QBrush(QColor(*[int(round(c * 255.0)) for c in text_rgb]))
-        seqs = self.grid.seqs_from_cells()
-        if self._prev_chosen_cells is None \
-        or self._prev_chosen_cells != list(self.grid.chosen_cells.keys()):
+        text_color = QColor(*[int(round(c * 255.0)) for c in text_rgb])
+        seqs = set(self.grid.seqs_from_cells())
+        if self._prev_chosen_seqs is None or self._prev_chosen_seqs != seqs:
             self.grid.pg.status("Computing subgrid", secondary=True)
             self._grid, weights = self.grid.pg.compute_grid(seqs)
             self.grid.pg.status("", secondary=True)
-            self._prev_chosen_cells = list(self.grid.chosen_cells.keys())
-            self._chosen_cols = set([col for row, col in self._prev_chosen_cells])
+            self._prev_chosen_seqs = seqs
+            self._chosen_cols = set([col for row, col in self.grid.chosen_cells.keys()])
         tot_sub_seqs = len(seqs)
         tot_orig_seqs = len(self.grid.alignment.seqs)
         orig_grid = self.grid.grid_data
         sub_grid = self._grid
         smooth_transitions = self.transition_button.text() == "smooth"
         if do_small:
-            small_brush = QBrush(QColor(*small_color[:3]))
+            small_color = QColor(*small_rgba[:3])
             small_cutoff = int(small_percent * tot_orig_seqs / 100.0)
-        for row, rect_info in self.grid.cell_rects.items():
-            grid_row, rects = rect_info
+        self.grid.custom_cell_colors = custom_colors = {}
+        for disp_row, rect_info in self.grid.cell_rects.items():
+            data_row, rects = rect_info
             for col, rect in enumerate(rects):
                 if col in self._chosen_cols:
                     continue
-                orig_num = orig_grid[grid_row][col]
+                orig_num = orig_grid[data_row][col]
                 if do_small and orig_num <= small_cutoff:
-                    rect.setBrush(small_brush)
-                    text_info = self.grid.cell_text_infos.get((row,col), None)
-                    if text_info is not None:
-                        text_info[0].setBrush(text_brush)
+                    custom_colors[(data_row, col)] = (small_color, text_color)
                 else:
                     if orig_num == 0:
                         cell_factor = 1.0
                     else:
-                        sub_num = sub_grid[grid_row][col]
+                        sub_num = sub_grid[data_row][col]
                         cell_factor = (sub_num / tot_sub_seqs) / (orig_num / tot_orig_seqs)
                     prev_factor, prev_color = None, None
                     for factor, rgba in waypoints:
@@ -175,69 +172,50 @@ class PrevalenceTool:
                                         + fraction * rgba[c]) for c in range(3)]
                                 else:
                                     cell_rgb = (prev_rgba if fraction < 0.5 else rgba)[:3]
-                            rect.setBrush(QBrush(QColor(*cell_rgb)))
-                            text_info = self.grid.cell_text_infos.get((row,col), None)
-                            if text_info is not None:
-                                text_info[0].setBrush(text_brush)
+                            custom_colors[(data_row, col)] = (QColor(*cell_rgb), text_color)
                             break
                         prev_factor = factor
                         prev_rgba = rgba
                     else:
-                        rect.setBrush(QBrush(QColor(*prev_rgba[:3])))
-                        text_info = self.grid.cell_text_infos.get((row,col), None)
-                        if text_info is not None:
-                            text_info[0].setBrush(text_brush)
+                        custom_colors[(data_row, col)] = (QColor(*prev_rgba[:3]), text_color)
 
         do_chosen_color = self.do_color_chosen_box.isChecked()
         chosen_color = self.chosen_color_button.color
         if do_chosen_color:
             rgb8 = chosen_color[:3]
-            brush = QBrush(QColor(*rgb8))
+            rect_color = QColor(*rgb8)
             text_rgb = contrast_with([c/255.0 for c in rgb8])
-            text_brush = QBrush(QColor(*[round(c*255) for c in text_rgb]))
-            for row, col in self.grid.chosen_cells.keys():
-                rect = self.grid.cell_rects[row][1][col]
-                rect.setBrush(brush)
-                text_info = self.grid.cell_text_infos.get((row,col), None)
-                if text_info is not None:
-                    text_info[0].setBrush(text_brush)
+            text_color = QColor(*[round(c*255) for c in text_rgb])
+            for disp_row, col in self.grid.chosen_cells.keys():
+                data_row = self.grid._display_row_to_data_row(disp_row)
+                custom_colors[(data_row, col)] = (rect_color, text_color)
 
         do_unchosen_color = self.do_color_unchosen_box.isChecked()
         unchosen_color = self.unchosen_color_button.color
         if do_unchosen_color:
             rgb8 = unchosen_color[:3]
-            brush = QBrush(QColor(*rgb8))
+            rect_color = QColor(*rgb8)
+            text_rgb = contrast_with([c/255.0 for c in rgb8])
+            text_color = QColor(*[round(c*255) for c in text_rgb])
             for chosen_col in set([col for row, col in self.grid.chosen_cells]):
-                for row in range(len(self.grid.cell_rects)):
-                    if (row,chosen_col) in self.grid.chosen_cells:
+                for disp_row in range(len(self.grid.cell_rects)):
+                    if (disp_row,chosen_col) in self.grid.chosen_cells:
                         continue
-                    self.grid.cell_rects[row][1][chosen_col].setBrush(brush)
+                    data_row = self.grid._display_row_to_data_row(disp_row)
+                    custom_colors[(data_row, chosen_col)] = (rect_color, text_color)
 
+        self.grid._refresh_cell_contents()
         self.grid.pg.settings.prevalence_main_color_info = (
             True, waypoints,
-            do_small, small_percent, tuple(small_color),
+            do_small, small_percent, tuple(small_rgba),
             smooth_transitions
         )
         self.grid.pg.settings.prevalence_chosen_color_info = (do_chosen_color, tuple(chosen_color))
         self.grid.pg.settings.prevalence_unchosen_color_info = (do_unchosen_color, tuple(unchosen_color))
 
     def remove_coloring(self):
-        from Qt.QtGui import QColor, QBrush
-        from chimerax.core.colors import contrast_with
-        divisor = sum(self.grid.weights)
-        for row, rect_info in self.grid.cell_rects.items():
-            grid_row, rects = rect_info
-            for col, rect in enumerate(rects):
-                val = self.grid.grid_data[grid_row,col]
-                fraction = val / divisor
-                non_blue = int(255 * (1.0 - fraction) + 0.5)
-                rect.setBrush(QBrush(QColor(non_blue, non_blue, 255)))
-                try:
-                    cell_text = self.grid.cell_text_infos[(row,col)][0]
-                except KeyError:
-                    continue
-                text_rgb = contrast_with((non_blue/255.0, non_blue/255.0, 1.0))
-                cell_text.setBrush(QBrush(QColor(*[int(round(c * 255.0)) for c in text_rgb])))
+        self.grid.custom_cell_colors = None
+        self.grid._refresh_cell_contents(self.grid._disp_row_to_dat_row.copy())
 
     def reset_coloring(self):
         from .settings import prevalence_defaults

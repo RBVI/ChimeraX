@@ -29,7 +29,7 @@ def prune_pyside6():
     return _load("prune_pyside6", _ROOT / "prereqs/pips/prune_pyside6.py")
 
 
-def _record_steps(clean_app, monkeypatch, prune_ok=True):
+def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
     events = []
     lock = threading.Lock()
 
@@ -45,25 +45,28 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True):
         return run
 
     for name in ("remove_package_tests", "remove_tkinter",
-                 "remove_babel_locales"):
+                 "remove_babel_locales", "remove_unused_pyopengl"):
         monkeypatch.setattr(clean_app, name, step(name, wait=0.05))
     monkeypatch.setattr(clean_app, "prune_pyside6",
                         step("prune_pyside6", prune_ok, wait=0.05))
+    monkeypatch.setattr(clean_app, "repack_parmed",
+                        step("repack_parmed", repack_ok, wait=0.05))
     # strip_debug_info too: on Linux it really strips whatever is at the path,
     # and in the Flatpak build /app is the app running the tests
     for name in ("remove_pycache", "remove_foreign_binaries",
                  "thin_macos_binaries", "strip_debug_info",
                  "remove_windows_debug_symbols"):
         monkeypatch.setattr(clean_app, name, step(name))
+    monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", lambda _: None)
     return events
 
 
 def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
                                                         tmp_path):
     events = _record_steps(clean_app, monkeypatch)
-    assert clean_app.clean_app(str(tmp_path)) is True
-    first = {"prune_pyside6", "remove_package_tests", "remove_tkinter",
-             "remove_babel_locales"}
+    assert clean_app.clean_app(str(tmp_path), repack=True) is True
+    first = {"prune_pyside6", "repack_parmed", "remove_package_tests",
+             "remove_tkinter", "remove_babel_locales", "remove_unused_pyopengl"}
     # All of the first steps start before any of them ends
     first_end = min(i for i, (kind, name) in enumerate(events)
                     if kind == "end" and name in first)
@@ -76,9 +79,16 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
     assert "remove_foreign_binaries" in later
 
 
-def test_failed_prune_fails_clean_app(clean_app, monkeypatch, tmp_path):
-    _record_steps(clean_app, monkeypatch, prune_ok=False)
-    assert clean_app.clean_app(str(tmp_path)) is False
+@pytest.mark.parametrize("prune_ok,repack_ok", [(False, True), (True, False)])
+def test_failed_cleanup_fails_clean_app(clean_app, monkeypatch, tmp_path, prune_ok, repack_ok):
+    _record_steps(clean_app, monkeypatch, prune_ok, repack_ok)
+    assert clean_app.clean_app(str(tmp_path), repack=True) is False
+
+
+def test_parmed_is_only_repacked_on_request(clean_app, monkeypatch, tmp_path):
+    events = _record_steps(clean_app, monkeypatch, repack_ok=False)
+    assert clean_app.clean_app(str(tmp_path)) is True
+    assert ("start", "repack_parmed") not in events
 
 
 @pytest.mark.parametrize("system,keep_debug_info,removed", [
@@ -94,6 +104,27 @@ def test_windows_symbol_cleanup_respects_platform_and_debug_flag(
     monkeypatch.setattr(clean_app.sys, "platform", system)
     assert clean_app.clean_app(str(tmp_path), keep_debug_info) is True
     assert (("start", "remove_windows_debug_symbols") in events) is removed
+
+
+@pytest.mark.parametrize("system", ["linux", "win32", "darwin"])
+def test_debugpy_attach_cleanup(clean_app, tmp_path, monkeypatch, system):
+    remove_helpers = clean_app.remove_debugpy_windows_helpers
+    _record_steps(clean_app, monkeypatch)
+    monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", remove_helpers)
+    monkeypatch.setattr(clean_app.sysconfig, "get_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(clean_app.sys, "platform", system)
+    attach = tmp_path / "debugpy/_vendored/pydevd/pydevd_attach_to_process"
+    helpers = ["winappdbg/process.py", "windows/attach.cpp"]
+    keep = ["attach_linux_amd64.so", "add_code_to_python_process.py",
+            "linux_and_mac/attach.cpp", "common/hello.h"]
+    for name in helpers + keep:
+        path = attach / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    for _ in range(2):
+        assert clean_app.clean_app(str(tmp_path))
+        assert all((attach / name).exists() == (system != "linux") for name in helpers)
+        assert all((attach / name).exists() for name in keep)
 
 
 def test_remove_windows_debug_symbols_keeps_molecular_pdbs(clean_app, tmp_path):
