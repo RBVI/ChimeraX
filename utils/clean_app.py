@@ -13,18 +13,21 @@ import sysconfig
 from concurrent.futures import ThreadPoolExecutor
 
 
-def clean_app(chimerax_root, keep_debug_info=False):
+def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     """Clean application tree for distribution
 
     Returns whether it succeeded: prune_pyside6 fails if a Qt binding or
     library it removed turns out to be used, and repack_parmed fails if a
     new ParmEd loads its templates differently.
+
+    Recompressing ParmEd's templates is slow and only shrinks the
+    distributed app, so it runs only when 'repack' is true (CI builds).
     """
     site_packages = sysconfig.get_path("purelib")
     # Each of these removes a different part of the tree, so they run at once
     with ThreadPoolExecutor() as pool:
         pruned = pool.submit(prune_pyside6, site_packages)
-        repacked = pool.submit(repack_parmed, site_packages)
+        repacked = pool.submit(repack_parmed, site_packages) if repack else None
         steps = [
             pool.submit(remove_package_tests, site_packages),
             pool.submit(remove_tkinter, sys.base_prefix,
@@ -36,7 +39,8 @@ def clean_app(chimerax_root, keep_debug_info=False):
         for step in steps:
             step.result()
         ok = pruned.result()
-        ok = repacked.result() and ok
+        if repacked is not None:
+            ok = repacked.result() and ok
     if sys.platform == "linux":
         remove_debugpy_windows_helpers(site_packages)
     # These look at every file, so they wait for the removals
@@ -595,5 +599,6 @@ if __name__ == "__main__":
         print("Must be called as CHIMERAX/bin/python", file=sys.__stderr__)
         raise SystemExit(1)
     ok = clean_app(os.path.dirname(bin_dir),
-                   keep_debug_info="--keep-debug-info" in sys.argv[1:])
+                   keep_debug_info="--keep-debug-info" in sys.argv[1:],
+                   repack="--repack-parmed" in sys.argv[1:])
     raise SystemExit(0 if ok else 1)

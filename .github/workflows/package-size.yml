@@ -26,6 +26,7 @@ jobs:
       BUILD_TYPE: daily
       NO_DOGFOODING: "1"
       NO_PREBUILT: "1"
+      REPACK_PARMED: "1"
     steps:
       - uses: actions/checkout@v7
         with:

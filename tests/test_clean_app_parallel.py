@@ -64,7 +64,7 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
 def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
                                                         tmp_path):
     events = _record_steps(clean_app, monkeypatch)
-    assert clean_app.clean_app(str(tmp_path)) is True
+    assert clean_app.clean_app(str(tmp_path), repack=True) is True
     first = {"prune_pyside6", "repack_parmed", "remove_package_tests",
              "remove_tkinter", "remove_babel_locales", "remove_unused_pyopengl"}
     # All of the first steps start before any of them ends
@@ -82,7 +82,13 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
 @pytest.mark.parametrize("prune_ok,repack_ok", [(False, True), (True, False)])
 def test_failed_cleanup_fails_clean_app(clean_app, monkeypatch, tmp_path, prune_ok, repack_ok):
     _record_steps(clean_app, monkeypatch, prune_ok, repack_ok)
-    assert clean_app.clean_app(str(tmp_path)) is False
+    assert clean_app.clean_app(str(tmp_path), repack=True) is False
+
+
+def test_parmed_is_only_repacked_on_request(clean_app, monkeypatch, tmp_path):
+    events = _record_steps(clean_app, monkeypatch, repack_ok=False)
+    assert clean_app.clean_app(str(tmp_path)) is True
+    assert ("start", "repack_parmed") not in events
 
 
 @pytest.mark.parametrize("system,keep_debug_info,removed", [

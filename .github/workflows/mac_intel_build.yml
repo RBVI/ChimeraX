@@ -32,6 +32,8 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   # Build the bundles without starting ChimeraX (see src/bundles/Makefile.bundle)
   NO_DOGFOODING: "1"
+  # Recompress ParmEd's templates in clean_app.py (see the Makefile)
+  REPACK_PARMED: "1"
 
 jobs:
   build-intel-macos:
