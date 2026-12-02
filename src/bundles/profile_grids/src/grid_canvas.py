@@ -532,8 +532,9 @@ class GridCanvas:
         from chimerax.io import open_output
         with open_output(file_name, encoding="utf-8") as f:
             def row_text(row, displayed_row, separator, columns):
+                data_row = self._display_row_to_data_row(displayed_row)
                 items = []
-                items.append(self.row_labels[row])
+                items.append(self.row_labels[data_row])
                 for col in range(columns):
                     try:
                         items.append(self.cell_text_infos[(displayed_row,col)][0].text())
