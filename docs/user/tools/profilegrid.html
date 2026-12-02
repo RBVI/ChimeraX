@@ -705,6 +705,42 @@ The assignments for each category are summarized in the table below.
  <td align="center">X</td> <td align="center"></td> <td align="center"></td>
  <td align="center">X</td></tr>
 </tbody></table>
+<h4>Command Equivalents</h4>
+<p>
+In the rare event that amino acid categorization is needed in a script or
+other automated context, there are command equivalents for the categorization
+functions, briefly summarized here.
+In the below commands, <i>alignment-ID</i> can be omitted if only one
+<b>Profile Grid</b> is open, or if the command should apply to every open
+<b>Profile Grid</b>.
+
+<dl>
+  <dt><b>sequence grid</b> <i>alignment-ID</i> <b>categorize define</b> <i>name colors-and-letters</i></dt>
+  <dd>Define a category named <i>name</i>.
+  <i>colors-and-letters</i> is one or more space-separated specifications for sections of the form
+  <i>color-name</i>:<i>letters</i>.  
+  <i>color-name</i> is the color for the row labels in that section.
+  <i>color-name</i> can be omitted (but not the ':'), in which case the row label will be black.
+  <i>letters</i> is one or more amino-acid characters
+  (upper or lower case, no spaces in between).  Any amino acids not found in any of the
+  given specifications will form a final section with a black row label.
+  </dd>
+
+  <dt><b>sequence grid</b> <i>alignment-ID</i> <b>categorize preset</b> <i>name</i></dt>
+  <dd>Apply the values for category <i>name</i> to the alignment.
+  </dd>
+
+  <dt><b>sequence grid</b> <i>alignment-ID</i> <b>categorize off</b></dt>
+  <dd>Revert the alignment to its default row ordering and row label coloring.
+  </dd>
+
+  <dt><b>sequence grid</b> <i>alignment-ID</i> <b>categorize values</b> <i>colors-and-letters</i></dt>
+  <dd>Order the alignment rows without defining a category.
+  The syntax for <i>colors-and-letters</i> is the same as for <b>categorize define</b> above.
+  </dd>
+
+</dl>
+</p>
 <hr>
 <address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
 December 2026</address>
