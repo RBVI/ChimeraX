@@ -198,3 +198,40 @@ def test_remove_wrong_arch_macos_libs(clean_app, tmp_path, monkeypatch):
     assert freed == len(macho)
     assert not wrong.exists()
     assert right.exists()
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("cc") is None,
+    reason="needs macOS and a C compiler",
+)
+def test_strip_macos_binaries_preserves_exports_and_signatures(clean_app, tmp_path):
+    # Generate enough local symbols to shrink by more than a 16 KB Mach-O page
+    helpers = "\n".join(
+        f"static int local_helper_{i}(int x) {{ return x + {i}; }}"
+        for i in range(400)
+    )
+    calls = " + ".join(f"local_helper_{i}(x)" for i in range(400))
+    src = _write(
+        tmp_path / "lib.c",
+        (f"{helpers}\nint exported(int x) {{ return {calls}; }}\n").encode(),
+    )
+    app = tmp_path / "app"
+    lib_linker = app / "lib/liblinker.dylib"
+    lib_adhoc = app / "lib/libadhoc.dylib"
+    lib_linker.parent.mkdir(parents=True)
+    subprocess.run(["cc", "-O0", "-dynamiclib", str(src), "-o", str(lib_linker)],
+                   check=True)
+    shutil.copy2(lib_linker, lib_adhoc)
+    subprocess.run(["codesign", "-f", "-s", "-", str(lib_adhoc)],
+                   check=True, capture_output=True)
+
+    freed = clean_app.strip_macos_binaries(str(app))
+    assert freed > 0
+    for lib in (lib_linker, lib_adhoc):
+        syms = subprocess.run(["nm", str(lib)], capture_output=True, text=True,
+                              check=True).stdout
+        assert "local_helper_0" not in syms
+        assert "_exported" in syms
+        assert subprocess.run(["codesign", "-v", str(lib)],
+                              capture_output=True).returncode == 0
+        assert not (lib.parent / (lib.name + clean_app.STRIP_SUFFIX)).exists()

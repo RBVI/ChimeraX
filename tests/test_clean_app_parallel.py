@@ -57,7 +57,8 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
     for name in ("remove_compiled_sources", "remove_source_maps",
                  "remove_pycache", "remove_foreign_binaries",
                  "thin_macos_binaries", "remove_wrong_arch_macos_libs",
-                 "strip_debug_info", "remove_windows_debug_symbols"):
+                 "strip_debug_info", "strip_macos_binaries",
+                 "remove_windows_debug_symbols"):
         monkeypatch.setattr(clean_app, name, step(name))
     monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", lambda _: None)
     return events
@@ -131,6 +132,21 @@ def test_debugpy_attach_cleanup(clean_app, tmp_path, monkeypatch, system):
         assert clean_app.clean_app(str(tmp_path))
         assert all((attach / name).exists() == (system == "win32") for name in helpers)
         assert all((attach / name).exists() for name in keep)
+
+
+@pytest.mark.parametrize("system,keep_debug_info,stripped", [
+    ("darwin", False, True),
+    ("darwin", True, False),
+    ("linux", False, False),
+    ("win32", False, False),
+])
+def test_macos_strip_respects_platform_and_debug_flag(
+        clean_app, monkeypatch, tmp_path, system, keep_debug_info, stripped):
+    events = _record_steps(clean_app, monkeypatch)
+    monkeypatch.setattr(clean_app.sysconfig, "get_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(clean_app.sys, "platform", system)
+    assert clean_app.clean_app(str(tmp_path), keep_debug_info) is True
+    assert (("start", "strip_macos_binaries") in events) is stripped
 
 
 def test_remove_windows_debug_symbols_keeps_molecular_pdbs(clean_app, tmp_path):

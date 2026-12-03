@@ -68,6 +68,8 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     # After remove_foreign_binaries, so other platforms' ELF files are gone
     if sys.platform == "linux" and not keep_debug_info:
         strip_debug_info(chimerax_root)
+    if sys.platform == "darwin" and not keep_debug_info:
+        strip_macos_binaries(chimerax_root)
     return ok
     # TODO: figure this out
     #   removing scripts makes multiple "make installs" without
@@ -836,6 +838,93 @@ def strip_debug_info(chimerax_root):
               file=sys.__stderr__)
     freed = before - sum(os.path.getsize(p) for p in paths)
     print(f"clean_app: removed {freed / 1e6:.0f} MB of debug information")
+    return freed
+
+
+def macho_files(chimerax_root):
+    """Return Mach-O files under chimerax_root, grouped by hard links."""
+    links = {}
+    for root, _, files in os.walk(chimerax_root):
+        for fn in files:
+            path = os.path.join(root, fn)
+            if os.path.islink(path):
+                continue
+            fmt = binary_format(path)
+            if fmt is None or fmt[0] != "macho":
+                continue
+            st = os.stat(path)
+            links.setdefault((st.st_dev, st.st_ino), []).append(path)
+    return list(links.values())
+
+
+def _codesign_kind(path):
+    """Classify a Mach-O binary's signature: 'unsigned', 'linker-signed',
+    'adhoc', 'bundle', or 'certificate'."""
+    res = subprocess.run(["codesign", "-dv", path],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        return "unsigned"
+    info = res.stderr
+    if "Sealed Resources version=" in info or "bundle with Mach-O" in info:
+        return "bundle"
+    if "linker-signed" in info:
+        return "linker-signed"
+    if "Signature=adhoc" in info:
+        return "adhoc"
+    return "certificate"
+
+
+def strip_macos_binaries(chimerax_root):
+    """Strip local and debug symbols from macOS Mach-O binaries with strip -x.
+
+    Global/exported symbols remain intact so dynamic linking works.  Copies
+    are stripped and atomically renamed into place to avoid modifying mapped
+    libraries (such as libpython) in place.  Ad-hoc signatures invalidated by
+    strip are re-signed ad-hoc so local Apple Silicon runs stay valid; sealed
+    bundles and certificate-signed binaries are left untouched.
+    """
+    groups = macho_files(chimerax_root)
+
+    def strip_one(links):
+        path = links[0]
+        kind = _codesign_kind(path)
+        if kind in ("bundle", "certificate"):
+            return 0
+        before = os.path.getsize(path)
+        copy = path + STRIP_SUFFIX
+        shutil.copy2(path, copy)
+        try:
+            res = subprocess.run(["strip", "-x", copy],
+                                 capture_output=True, text=True)
+            if res.returncode != 0:
+                os.remove(copy)
+                return 0
+            after = os.path.getsize(copy)
+            if after >= before:
+                os.remove(copy)
+                return 0
+            if kind in ("linker-signed", "adhoc"):
+                valid = subprocess.run(["codesign", "-v", copy],
+                                       capture_output=True)
+                if valid.returncode != 0:
+                    resign = subprocess.run(["codesign", "-f", "-s", "-", copy],
+                                            capture_output=True, text=True)
+                    if resign.returncode != 0:
+                        os.remove(copy)
+                        return 0
+            os.replace(copy, path)
+            for link in links[1:]:
+                os.link(path, link + STRIP_SUFFIX)
+                os.replace(link + STRIP_SUFFIX, link)
+            return before - os.path.getsize(path)
+        except OSError:
+            if os.path.exists(copy):
+                os.remove(copy)
+            return 0
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        freed = sum(pool.map(strip_one, groups))
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of macOS local symbols")
     return freed
 
 
