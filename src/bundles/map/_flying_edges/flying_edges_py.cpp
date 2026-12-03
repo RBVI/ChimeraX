@@ -69,17 +69,30 @@ static PyObject *surface_py2(PyObject *, PyObject *args, PyObject *keywds)
   if (!array_from_python(py_data, 3, &data))
     return NULL;
 
-  Contour_Surface *cs;
+  Contour_Surface *cs = nullptr;
   Py_BEGIN_ALLOW_THREADS
   call_template_function(flying_edges_surface, data.value_type(),
                          (data, threshold, cap_faces, &cs));
   Py_END_ALLOW_THREADS
 
-  float *vxyz, *nxyz;
-  VIndex *tvi;
+  if (!cs) {
+    PyErr_SetString(PyExc_ValueError, "Unsupported volume array data type");
+    return NULL;
+  }
+
+  float *vxyz = nullptr, *nxyz = nullptr;
+  VIndex *tvi = nullptr;
   PyObject *vertex_xyz = python_float_array(cs->vertex_count(), 3, &vxyz);
   PyObject *normals = (return_normals ? python_float_array(cs->vertex_count(), 3, &nxyz) : NULL);
   PyObject *tv_indices = python_int_array(cs->triangle_count(), 3, &tvi);
+
+  if (!vertex_xyz || !tv_indices || (return_normals && !normals)) {
+    delete cs;
+    Py_XDECREF(vertex_xyz);
+    Py_XDECREF(normals);
+    Py_XDECREF(tv_indices);
+    return NULL;
+  }
 
   Py_BEGIN_ALLOW_THREADS
   if (return_normals)
