@@ -46,6 +46,7 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     if sys.platform != "win32":
         remove_debugpy_windows_helpers(site_packages)
     remove_compiled_sources(site_packages)
+    remove_source_maps(chimerax_root)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
@@ -436,6 +437,19 @@ def remove_compiled_sources(site_packages):
                 freed += _remove_tree_or_file(path)
 
     print(f"clean_app: removed {freed / 1e6:.2f} MB of compiled C/Cython sources")
+    return freed
+
+
+def remove_source_maps(chimerax_root):
+    """Remove JavaScript and CSS source maps (.js.map, .css.map)."""
+    freed = 0
+    for root, _, files in os.walk(chimerax_root):
+        for fn in files:
+            if fn.endswith((".js.map", ".css.map")):
+                path = os.path.join(root, fn)
+                if not os.path.islink(path):
+                    freed += _remove_tree_or_file(path)
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of CSS/JS source maps")
     return freed
 
 

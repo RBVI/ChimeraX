@@ -117,6 +117,23 @@ def test_remove_typeshed_stubs_and_django_stubs(clean_app, tmp_path):
     assert clean_app.remove_typeshed_stubs(str(sp)) == 0
 
 
+def test_remove_source_maps(clean_app, tmp_path):
+    removed = [
+        _write(tmp_path / "share/docs/devel/_static/scripts/bootstrap.js.map"),
+        _write(tmp_path / "lib/pydata_sphinx_theme/theme.css.map"),
+    ]
+    kept = [
+        _write(tmp_path / "share/docs/devel/_static/scripts/bootstrap.js"),
+        _write(tmp_path / "lib/data/density.map"),
+    ]
+
+    freed = clean_app.remove_source_maps(str(tmp_path))
+
+    assert freed == 16 * len(removed)
+    assert all(not p.exists() for p in removed)
+    assert all(p.exists() for p in kept)
+
+
 def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp_path):
     sp = tmp_path
     _write(sp / "tables/__init__.py", b"from .tests import print_versions, test\n")
