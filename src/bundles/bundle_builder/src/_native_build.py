@@ -62,6 +62,7 @@ class _NativeTarget:
 
 
 def _copy_openmp_library(builder, copy):
+    import stat
     import subprocess
 
     _, lib_dir = _find_openmp_mac()
@@ -70,8 +71,11 @@ def _copy_openmp_library(builder, copy):
     destination = os.path.join("src", "lib", "libomp.dylib")
     os.makedirs(os.path.dirname(destination), exist_ok=True)
     copy(os.path.join(lib_dir, "libomp.dylib"), destination)
-    # Record the bundled library's install name instead of its Homebrew path.
+    os.chmod(destination, os.stat(destination).st_mode | stat.S_IWUSR)
+    # Record the bundled library's install name instead of its Homebrew path,
+    # then re-sign ad-hoc since install_name_tool invalidates the signature on arm64.
     subprocess.run(["install_name_tool", "-id", "@rpath/libomp.dylib", destination], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", destination], check=True)
     files = builder.setup_arguments["package_data"].setdefault(builder.package, [])
     if "lib/libomp.dylib" not in files:
         files.append("lib/libomp.dylib")

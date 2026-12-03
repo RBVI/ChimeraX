@@ -101,3 +101,32 @@ def test_repair_uses_library_module_directories(tmp_path, monkeypatch):
 
     monkeypatch.setattr(backend.subprocess, "run", repair)
     assert Path(builder._repair_wheel(str(wheel))).name == "repaired.whl"
+
+
+def test_copy_openmp_library_resigns_after_install_name_tool(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+    from chimerax.bundle_builder import _native_build
+
+    monkeypatch.chdir(tmp_path)
+    src_lib = tmp_path / "omp" / "lib"
+    src_lib.mkdir(parents=True)
+    src_dylib = src_lib / "libomp.dylib"
+    src_dylib.write_bytes(b"fake-dylib")
+    src_dylib.chmod(0o444)
+
+    monkeypatch.setattr(_native_build, "_find_openmp_mac", lambda: (str(tmp_path / "omp" / "include"), str(src_lib)))
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append((args, kw)))
+
+    builder = SimpleNamespace(package="chimerax.map", setup_arguments={"package_data": {}})
+    _native_build._copy_openmp_library(builder, shutil.copy2)
+
+    dest = str(Path("src", "lib", "libomp.dylib"))
+    assert Path(dest).exists()
+    assert calls == [
+        (["install_name_tool", "-id", "@rpath/libomp.dylib", dest], {"check": True}),
+        (["codesign", "--force", "--sign", "-", dest], {"check": True}),
+    ]
+    assert builder.setup_arguments["package_data"]["chimerax.map"] == ["lib/libomp.dylib"]
