@@ -17,4 +17,6 @@
 
 # This example catches duplicate Signed-off-by lines.
 
-commitlint --config $(git rev-parse --show-toplevel)/utils/git/commitlintconfig.js <${1}
+TOPLEVEL=$(git rev-parse --show-toplevel)
+python3 "$TOPLEVEL/utils/ci/check_repo_rules.py" --commit-msg-file "$1" || exit 1
+commitlint --config "$TOPLEVEL/utils/git/commitlintconfig.js" <"$1"
