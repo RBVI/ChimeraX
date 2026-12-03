@@ -26,6 +26,40 @@ def _write(path, data=b"x" * 16):
     return path
 
 
+def test_remove_sphinx_locales(clean_app, tmp_path):
+    sp = tmp_path
+    removed = [
+        _write(sp / "sphinx/locale/fr/LC_MESSAGES/sphinx.mo"),
+        _write(sp / "sphinx/locale/fr/LC_MESSAGES/sphinx.po"),
+        _write(sp / "sphinx/locale/en_GB/LC_MESSAGES/sphinx.po"),
+        _write(sp / "sphinx/locale/sphinx.pot"),
+        _write(sp / "sphinx/locale/.tx/config"),
+        _write(sp / "sphinxcontrib/htmlhelp/locales/de/LC_MESSAGES/msg.mo"),
+        _write(sp / "sphinxcontrib/htmlhelp/locales/en/LC_MESSAGES/msg.po"),
+        _write(sp / "pydata_sphinx_theme/locale/ja/LC_MESSAGES/sphinx.mo"),
+        _write(sp / "pydata_sphinx_theme/locale/sphinx.pot"),
+        _write(sp / "sphinx/search/non-minified-js/french-stemmer.js"),
+        _write(sp / "sphinx/search/minified-js/german-stemmer.js"),
+    ]
+    kept = [
+        _write(sp / "sphinx/locale/__init__.py"),
+        _write(sp / "sphinx/locale/en_GB/LC_MESSAGES/sphinx.mo"),
+        _write(sp / "sphinxcontrib/htmlhelp/locales/en/LC_MESSAGES/msg.mo"),
+        _write(sp / "pydata_sphinx_theme/locale/en/LC_MESSAGES/sphinx.mo"),
+        _write(sp / "sphinx/search/non-minified-js/base-stemmer.js"),
+        _write(sp / "sphinx/search/non-minified-js/english-stemmer.js"),
+        _write(sp / "sphinx/search/minified-js/base-stemmer.js"),
+        _write(sp / "sphinx/search/minified-js/english-stemmer.js"),
+    ]
+
+    freed = clean_app.remove_sphinx_locales(str(sp))
+
+    assert freed == 16 * len(removed)
+    assert all(not p.exists() for p in removed)
+    assert all(p.exists() for p in kept)
+    assert clean_app.remove_sphinx_locales(str(sp)) == 0
+
+
 def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp_path):
     sp = tmp_path
     _write(sp / "tables/__init__.py", b"from .tests import print_versions, test\n")

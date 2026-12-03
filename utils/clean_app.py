@@ -34,6 +34,7 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
                         sysconfig.get_path("stdlib"),
                         sysconfig.get_path("scripts")),
             pool.submit(remove_babel_locales, site_packages),
+            pool.submit(remove_sphinx_locales, site_packages),
             pool.submit(remove_unused_pyopengl, site_packages),
         ]
         for step in steps:
@@ -266,6 +267,64 @@ def remove_babel_locales(site_packages):
         freed += os.lstat(path).st_size
         os.remove(path)
     print(f"clean_app: removed {freed / 1e6:.0f} MB of Babel locale data")
+    return freed
+
+
+SPHINX_KEEP_LOCALE_DIR = re.compile(r"en(_\w+)?")
+SPHINX_KEEP_STEMMERS = {"base-stemmer.js", "english-stemmer.js"}
+
+
+def remove_sphinx_locales(site_packages):
+    """Remove non-English locales, gettext .po/.pot sources, and non-English
+    search stemmers from Sphinx, sphinxcontrib, and pydata_sphinx_theme."""
+    locale_dirs = [
+        os.path.join(site_packages, "sphinx", "locale"),
+        os.path.join(site_packages, "pydata_sphinx_theme", "locale"),
+    ]
+    sphinxcontrib = os.path.join(site_packages, "sphinxcontrib")
+    if os.path.isdir(sphinxcontrib) and not os.path.islink(sphinxcontrib):
+        for fn in os.listdir(sphinxcontrib):
+            sub = os.path.join(sphinxcontrib, fn)
+            if not os.path.isdir(sub) or os.path.islink(sub):
+                continue
+            for loc_name in ("locale", "locales"):
+                loc = os.path.join(sub, loc_name)
+                if os.path.isdir(loc) and not os.path.islink(loc):
+                    locale_dirs.append(loc)
+
+    freed = 0
+    for loc_dir in locale_dirs:
+        if not os.path.isdir(loc_dir) or os.path.islink(loc_dir):
+            continue
+        for entry in os.listdir(loc_dir):
+            path = os.path.join(loc_dir, entry)
+            if os.path.islink(path):
+                continue
+            if os.path.isdir(path):
+                if entry == "__pycache__":
+                    continue
+                if SPHINX_KEEP_LOCALE_DIR.fullmatch(entry):
+                    # Keep compiled .mo for English, drop gettext .po/.pot sources
+                    for root, _, files in os.walk(path):
+                        for fn in files:
+                            if fn.endswith((".po", ".pot")):
+                                freed += _remove_tree_or_file(
+                                    os.path.join(root, fn))
+                elif entry == ".tx" or os.path.isdir(
+                        os.path.join(path, "LC_MESSAGES")):
+                    freed += _remove_tree_or_file(path)
+            elif entry.endswith((".po", ".pot")):
+                freed += _remove_tree_or_file(path)
+
+    for js_dir_name in ("non-minified-js", "minified-js"):
+        js_dir = os.path.join(site_packages, "sphinx", "search", js_dir_name)
+        if not os.path.isdir(js_dir) or os.path.islink(js_dir):
+            continue
+        for fn in os.listdir(js_dir):
+            if fn.endswith(".js") and fn not in SPHINX_KEEP_STEMMERS:
+                freed += _remove_tree_or_file(os.path.join(js_dir, fn))
+
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of Sphinx locale data")
     return freed
 
 
