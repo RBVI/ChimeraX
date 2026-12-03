@@ -41,7 +41,7 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
         ok = pruned.result()
         if repacked is not None:
             ok = repacked.result() and ok
-    if sys.platform == "linux":
+    if sys.platform != "win32":
         remove_debugpy_windows_helpers(site_packages)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)

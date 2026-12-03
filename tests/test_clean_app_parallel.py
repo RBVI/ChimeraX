@@ -123,7 +123,7 @@ def test_debugpy_attach_cleanup(clean_app, tmp_path, monkeypatch, system):
         path.touch()
     for _ in range(2):
         assert clean_app.clean_app(str(tmp_path))
-        assert all((attach / name).exists() == (system != "linux") for name in helpers)
+        assert all((attach / name).exists() == (system == "win32") for name in helpers)
         assert all((attach / name).exists() for name in keep)
 
 
