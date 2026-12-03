@@ -26,6 +26,38 @@ def _write(path, data=b"x" * 16):
     return path
 
 
+def test_remove_compiled_sources(clean_app, tmp_path):
+    sp = tmp_path
+    removed = [
+        _write(sp / "fontTools/misc/bezierTools.c"),
+        _write(sp / "cftime/_cftime.c"),
+        _write(sp / "cftime/_cftime.pyx"),
+        _write(sp / "line_profiler/_line_profiler.cpp"),
+        _write(sp / "lxml/etree.pyx"),
+        _write(sp / "lxml/parser.pxi"),
+        _write(sp / "debugpy/_vendored/pydevd/_pydevd_frame_eval/pydevd_frame_evaluator.c"),
+        _write(sp / "debugpy/_vendored/pydevd/_pydevd_frame_eval/pydevd_frame_evaluator.template.pyx"),
+    ]
+    kept = [
+        _write(sp / "fontTools/misc/bezierTools.cpython-314-darwin.so"),
+        _write(sp / "cftime/_cftime.cpython-314-darwin.so"),
+        _write(sp / "line_profiler/_line_profiler.cpython-314-darwin.so"),
+        _write(sp / "lxml/etree.cpython-314-darwin.so"),
+        _write(sp / "blosc2/matmul_kernels.c"),
+        _write(sp / "numpy/_core/include/numpy/__multiarray_api.c"),
+        _write(sp / "Cython/Utility/ObjectHandling.c"),
+        _write(sp / "chimerax/atomic/cymol.pyx"),
+        _write(sp / "chimerax/atomic/cymol.cpython-314-darwin.so"),
+    ]
+
+    freed = clean_app.remove_compiled_sources(str(sp))
+
+    assert freed == 16 * len(removed)
+    assert all(not p.exists() for p in removed)
+    assert all(p.exists() for p in kept)
+    assert clean_app.remove_compiled_sources(str(sp)) == 0
+
+
 def test_remove_sphinx_locales(clean_app, tmp_path):
     sp = tmp_path
     removed = [

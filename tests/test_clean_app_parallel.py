@@ -54,9 +54,9 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
                         step("repack_parmed", repack_ok, wait=0.05))
     # strip_debug_info too: on Linux it really strips whatever is at the path,
     # and in the Flatpak build /app is the app running the tests
-    for name in ("remove_pycache", "remove_foreign_binaries",
-                 "thin_macos_binaries", "strip_debug_info",
-                 "remove_windows_debug_symbols"):
+    for name in ("remove_compiled_sources", "remove_pycache",
+                 "remove_foreign_binaries", "thin_macos_binaries",
+                 "strip_debug_info", "remove_windows_debug_symbols"):
         monkeypatch.setattr(clean_app, name, step(name))
     monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", lambda _: None)
     return events
@@ -75,7 +75,10 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
     assert {name for kind, name in events[:first_end]} == first
     # remove_pycache starts after they have all ended
     pycache = events.index(("start", "remove_pycache"))
-    assert {name for kind, name in events[:pycache] if kind == "end"} == first
+    ended_before_pycache = {name for kind, name in events[:pycache]
+                            if kind == "end"}
+    assert first <= ended_before_pycache
+    assert "remove_compiled_sources" in ended_before_pycache
     # and the binary steps after it
     later = [name for kind, name in events[pycache + 1:] if kind == "start"]
     assert "remove_foreign_binaries" in later

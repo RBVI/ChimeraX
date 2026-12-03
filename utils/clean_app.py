@@ -45,6 +45,7 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
             ok = repacked.result() and ok
     if sys.platform != "win32":
         remove_debugpy_windows_helpers(site_packages)
+    remove_compiled_sources(site_packages)
     # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
@@ -377,6 +378,64 @@ def remove_typeshed_stubs(site_packages):
         freed += _remove_tree_or_file(django_stubs)
 
     print(f"clean_app: removed {freed / 1e6:.2f} MB of unused jedi stubs")
+    return freed
+
+
+COMPILED_SOURCE_EXTS = (".c", ".cpp", ".cc", ".cxx", ".pyx")
+
+
+def remove_compiled_sources(site_packages):
+    """Remove C/C++/Cython source files in third-party packages that already
+    have a matching compiled extension alongside them."""
+    if not os.path.isdir(site_packages):
+        return 0
+    freed = 0
+    for root, dirs, files in os.walk(site_packages):
+        if root == site_packages:
+            # Keep ChimeraX bundles and Cython's own code-generation templates
+            for skip in ("chimerax", "Cython"):
+                if skip in dirs:
+                    dirs.remove(skip)
+        # Never strip header/include trees (e.g. numpy/_core/include)
+        for skip in ("include", "includes"):
+            if skip in dirs:
+                dirs.remove(skip)
+        ext_stems = {fn.split(".", 1)[0] for fn in files
+                     if fn.endswith((".so", ".pyd"))}
+        if not ext_stems:
+            continue
+        for fn in files:
+            if not fn.endswith(COMPILED_SOURCE_EXTS):
+                continue
+            stem = os.path.splitext(fn)[0]
+            if stem in ext_stems:
+                path = os.path.join(root, fn)
+                if not os.path.islink(path):
+                    freed += _remove_tree_or_file(path)
+
+    # lxml ships .pxi include fragments only used to compile etree/objectify
+    lxml_dir = os.path.join(site_packages, "lxml")
+    if os.path.isdir(lxml_dir) and not os.path.islink(lxml_dir):
+        lxml_files = os.listdir(lxml_dir)
+        if any(fn.startswith("etree.") and fn.endswith((".so", ".pyd"))
+               for fn in lxml_files):
+            for fn in lxml_files:
+                if fn.endswith(".pxi"):
+                    path = os.path.join(lxml_dir, fn)
+                    if not os.path.islink(path):
+                        freed += _remove_tree_or_file(path)
+
+    # debugpy's legacy CPython <3.11 frame evaluator sources (uncompiled on 3.11+)
+    frame_eval = os.path.join(site_packages, "debugpy", "_vendored", "pydevd",
+                              "_pydevd_frame_eval")
+    if os.path.isdir(frame_eval) and not os.path.islink(frame_eval):
+        for fn in ("pydevd_frame_evaluator.c",
+                   "pydevd_frame_evaluator.template.pyx"):
+            path = os.path.join(frame_eval, fn)
+            if os.path.isfile(path) and not os.path.islink(path):
+                freed += _remove_tree_or_file(path)
+
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of compiled C/Cython sources")
     return freed
 
 
