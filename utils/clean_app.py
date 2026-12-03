@@ -35,6 +35,7 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
                         sysconfig.get_path("scripts")),
             pool.submit(remove_babel_locales, site_packages),
             pool.submit(remove_sphinx_locales, site_packages),
+            pool.submit(remove_typeshed_stubs, site_packages),
             pool.submit(remove_unused_pyopengl, site_packages),
         ]
         for step in steps:
@@ -325,6 +326,57 @@ def remove_sphinx_locales(site_packages):
                 freed += _remove_tree_or_file(os.path.join(js_dir, fn))
 
     print(f"clean_app: removed {freed / 1e6:.2f} MB of Sphinx locale data")
+    return freed
+
+
+def _installed_top_level_names(site_packages):
+    """Return top-level package/module names installed in site_packages."""
+    names = set()
+    if not os.path.isdir(site_packages):
+        return names
+    for fn in os.listdir(site_packages):
+        if fn.endswith((".dist-info", ".egg-info")) or fn == "__pycache__":
+            continue
+        path = os.path.join(site_packages, fn)
+        if os.path.isdir(path):
+            names.add(fn)
+        elif fn.endswith((".py", ".so", ".pyd")):
+            names.add(fn.split(".", 1)[0])
+    return names
+
+
+def remove_typeshed_stubs(site_packages):
+    """Remove jedi's typeshed stubs for third-party packages not installed
+    in ChimeraX, and django-stubs when django is absent."""
+    third_party = os.path.join(site_packages, "jedi", "third_party")
+    if not os.path.isdir(third_party) or os.path.islink(third_party):
+        return 0
+    installed = _installed_top_level_names(site_packages)
+    freed = 0
+    stubs_dir = os.path.join(third_party, "typeshed", "stubs")
+    if os.path.isdir(stubs_dir) and not os.path.islink(stubs_dir):
+        for dist in os.listdir(stubs_dir):
+            dist_path = os.path.join(stubs_dir, dist)
+            if not os.path.isdir(dist_path) or os.path.islink(dist_path):
+                continue
+            provided = set()
+            for entry in os.listdir(dist_path):
+                if entry == "METADATA.toml" or entry.startswith("@"):
+                    continue
+                mod = entry[:-4] if entry.endswith(".pyi") else entry
+                if mod.endswith("-stubs"):
+                    mod = mod[:-6]
+                if mod:
+                    provided.add(mod)
+            if not (provided & installed):
+                freed += _remove_tree_or_file(dist_path)
+
+    django_stubs = os.path.join(third_party, "django-stubs")
+    if "django" not in installed and os.path.isdir(django_stubs) \
+            and not os.path.islink(django_stubs):
+        freed += _remove_tree_or_file(django_stubs)
+
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of unused jedi stubs")
     return freed
 
 

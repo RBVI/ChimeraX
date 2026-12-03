@@ -60,6 +60,31 @@ def test_remove_sphinx_locales(clean_app, tmp_path):
     assert clean_app.remove_sphinx_locales(str(sp)) == 0
 
 
+def test_remove_typeshed_stubs_and_django_stubs(clean_app, tmp_path):
+    sp = tmp_path
+    _write(sp / "requests/__init__.py")
+    _write(sp / "foo/__init__.py")
+    stubs = sp / "jedi/third_party/typeshed/stubs"
+    kept = [
+        _write(stubs / "requests/requests/__init__.pyi"),
+        _write(stubs / "foo/foo-stubs/__init__.pyi"),
+        _write(sp / "jedi/third_party/typeshed/stdlib/os/__init__.pyi"),
+    ]
+    removed = [
+        _write(stubs / "pywin32/win32/win32api.pyi"),
+        _write(stubs / "pywin32/METADATA.toml"),
+        _write(stubs / "decoy/@tests/requests.txt"),
+        _write(sp / "jedi/third_party/django-stubs/django-stubs/__init__.pyi"),
+    ]
+
+    freed = clean_app.remove_typeshed_stubs(str(sp))
+
+    assert freed == 16 * len(removed)
+    assert all(p.exists() for p in kept)
+    assert all(not p.exists() for p in removed)
+    assert clean_app.remove_typeshed_stubs(str(sp)) == 0
+
+
 def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp_path):
     sp = tmp_path
     _write(sp / "tables/__init__.py", b"from .tests import print_versions, test\n")
