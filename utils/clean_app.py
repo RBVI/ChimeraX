@@ -122,6 +122,13 @@ def remove_pycache(chimerax_root):
 
 
 TEST_DIRS = ("tests", "test")
+# tables/__init__.py imports print_versions and test from tables.tests;
+# keep only the minimal modules needed for that import to succeed.
+TABLES_TEST_KEEP = {"__init__.py", "common.py", "test_suite.py"}
+EXTRA_TEST_DATA_DIRS = (
+    os.path.join("matplotlib", "mpl-data", "sample_data"),
+    os.path.join("jsonschema", "benchmarks"),
+)
 
 
 def imported_at_load(package_dir, name):
@@ -145,15 +152,30 @@ def has_stubs(path):
     return any(fn.endswith(".pyi") for fn in os.listdir(path))
 
 
+def _remove_tree_or_file(path):
+    """Remove a file, symlink, or directory tree, returning bytes freed."""
+    freed = 0
+    if os.path.islink(path) or os.path.isfile(path):
+        freed += os.lstat(path).st_size
+        os.remove(path)
+    elif os.path.isdir(path):
+        for root, _, files in os.walk(path):
+            for fn in files:
+                fp = os.path.join(root, fn)
+                freed += os.lstat(fp).st_size
+        shutil.rmtree(path)
+    return freed
+
+
 def remove_package_tests(site_packages):
-    """Remove third-party packages' test suites"""
+    """Remove third-party packages' test suites, sample data, and benchmarks"""
     test_dirs = []
     for root, dirs, files in os.walk(site_packages):
         if root == site_packages and "chimerax" in dirs:
             # ChimeraX bundles, including chimerax.test, are not third-party
             dirs.remove("chimerax")
-        for name in TEST_DIRS:
-            if name not in dirs:
+        for name in list(dirs):
+            if name.lower() not in TEST_DIRS:
                 continue
             dirs.remove(name)
             path = os.path.join(root, name)
@@ -163,6 +185,19 @@ def remove_package_tests(site_packages):
             test_dirs.append(path)
     for d in test_dirs:
         shutil.rmtree(d)
+    # Trim tables/tests test modules and fixtures while keeping what
+    # tables/__init__.py imports at load time.
+    tables_tests = os.path.join(site_packages, "tables", "tests")
+    if os.path.isdir(tables_tests) and not os.path.islink(tables_tests):
+        for fn in os.listdir(tables_tests):
+            if fn in TABLES_TEST_KEEP:
+                continue
+            _remove_tree_or_file(os.path.join(tables_tests, fn))
+    for rel in EXTRA_TEST_DATA_DIRS:
+        path = os.path.join(site_packages, rel)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+            test_dirs.append(path)
     return test_dirs
 
 
