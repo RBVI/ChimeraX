@@ -66,6 +66,11 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
 
 def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
                                                         tmp_path):
+    # Simulate a small CI runner (e.g. 3-core macOS) where default max_workers
+    # would otherwise be smaller than the number of parallel cleanup steps.
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    if hasattr(clean_app.os, "process_cpu_count"):
+        monkeypatch.setattr("os.process_cpu_count", lambda: 2)
     events = _record_steps(clean_app, monkeypatch)
     assert clean_app.clean_app(str(tmp_path), repack=True) is True
     first = {"prune_pyside6", "repack_parmed", "remove_package_tests",

@@ -24,8 +24,10 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     distributed app, so it runs only when 'repack' is true (CI builds).
     """
     site_packages = sysconfig.get_path("purelib")
-    # Each of these removes a different part of the tree, so they run at once
-    with ThreadPoolExecutor() as pool:
+    # Each of these removes a different part of the tree, so they run at once.
+    # Size the pool explicitly so all 8 steps run concurrently even on small
+    # runners where ThreadPoolExecutor's default (cpu_count + 4) is smaller.
+    with ThreadPoolExecutor(max_workers=8) as pool:
         pruned = pool.submit(prune_pyside6, site_packages)
         repacked = pool.submit(repack_parmed, site_packages) if repack else None
         steps = [
