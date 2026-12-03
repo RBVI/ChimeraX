@@ -156,3 +156,45 @@ def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp
     assert all(p.exists() for p in tables_kept)
     assert cx_test.exists()
     assert all(not p.exists() for p in removed)
+
+
+def test_thin_macos_binaries_drops_32bit_slice_from_rosetta_lib(
+        clean_app, tmp_path, monkeypatch):
+    fat = b"\xca\xfe\xba\xbe" + (2).to_bytes(4, "big") + bytes(92)
+    lib = _write(tmp_path / "lib/libgcc_s.1.dylib", fat)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["lipo", "-archs"]:
+            return subprocess.CompletedProcess(cmd, 0, "x86_64 i386\n", "")
+        if cmd[:2] == ["lipo", "-thin"]:
+            assert cmd[2] == "x86_64"
+            Path(cmd[cmd.index("-output") + 1]).write_bytes(b"thin64")
+            return subprocess.CompletedProcess(cmd, 0)
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(clean_app.subprocess, "run", run)
+    freed = clean_app.thin_macos_binaries(str(tmp_path), "arm64")
+
+    assert freed == len(fat) - len(b"thin64")
+    assert lib.read_bytes() == b"thin64"
+
+
+def test_remove_wrong_arch_macos_libs(clean_app, tmp_path, monkeypatch):
+    macho = b"\xcf\xfa\xed\xfe" + bytes(60)
+    wrong = _write(tmp_path / "openvr/libopenvr_api_32.dylib", macho)
+    right = _write(tmp_path / "numpy/_core/ext.so", macho)
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["lipo", "-archs"]:
+            arch = "x86_64\n" if cmd[2].endswith("libopenvr_api_32.dylib") else "arm64\n"
+            return subprocess.CompletedProcess(cmd, 0, arch, "")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(clean_app.subprocess, "run", run)
+    freed = clean_app.remove_wrong_arch_macos_libs(str(tmp_path), "arm64")
+
+    assert freed == len(macho)
+    assert not wrong.exists()
+    assert right.exists()

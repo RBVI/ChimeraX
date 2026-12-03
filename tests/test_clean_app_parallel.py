@@ -56,8 +56,8 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
     # and in the Flatpak build /app is the app running the tests
     for name in ("remove_compiled_sources", "remove_source_maps",
                  "remove_pycache", "remove_foreign_binaries",
-                 "thin_macos_binaries", "strip_debug_info",
-                 "remove_windows_debug_symbols"):
+                 "thin_macos_binaries", "remove_wrong_arch_macos_libs",
+                 "strip_debug_info", "remove_windows_debug_symbols"):
         monkeypatch.setattr(clean_app, name, step(name))
     monkeypatch.setattr(clean_app, "remove_debugpy_windows_helpers", lambda _: None)
     return events

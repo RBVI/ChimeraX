@@ -59,6 +59,8 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
                                      platform.machine()))
         for step in steps:
             step.result()
+    if sys.platform == "darwin":
+        remove_wrong_arch_macos_libs(site_packages, platform.machine())
     # The binary scanner opens PDBs too; Windows cannot delete them while
     # another thread has them open.
     if sys.platform == "win32" and not keep_debug_info:
@@ -643,12 +645,19 @@ def thin_macos_binaries(chimerax_root, arch):
                                 capture_output=True, text=True)
         if result.returncode != 0:
             return 0
-        if arch not in result.stdout.split():
+        archs = result.stdout.split()
+        if arch in archs:
+            target_arch = arch
+        elif "x86_64" in archs and len(archs) > 1:
+            # Rosetta helper libraries (e.g. libgcc_s.1.dylib for amber20)
+            # may still carry dead 32-bit i386 slices alongside x86_64
+            target_arch = "x86_64"
+        else:
             print(f"clean_app: no {arch} code in {path}", file=sys.__stderr__)
             return 0
         size = os.path.getsize(path)
         thin_path = path + ".thin"
-        subprocess.run(["lipo", "-thin", arch, path, "-output", thin_path],
+        subprocess.run(["lipo", "-thin", target_arch, path, "-output", thin_path],
                        check=True)
         shutil.copymode(path, thin_path)
         os.replace(thin_path, path)
@@ -658,6 +667,47 @@ def thin_macos_binaries(chimerax_root, arch):
     with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
         freed = sum(pool.map(thin, paths))
     print(f"clean_app: removed {freed / 1e6:.0f} MB of non-{arch} code")
+    return freed
+
+
+def remove_wrong_arch_macos_libs(site_packages, arch):
+    """Remove Mach-O shared libraries in site-packages that lack code for
+    this architecture (e.g. x86_64-only dylibs in an arm64 build).
+
+    Standalone executables/libs outside site-packages (such as Rosetta
+    amber20 under Contents/bin and Contents/lib) are left untouched, because
+    they run in their own process; Python extensions/dylibs in site-packages
+    cannot be dlopen'd into a host-architecture Python process.
+    """
+    if not os.path.isdir(site_packages):
+        return 0
+    candidates = []
+    for root, _, files in os.walk(site_packages):
+        for fn in files:
+            if not fn.endswith((".dylib", ".so")):
+                continue
+            path = os.path.join(root, fn)
+            if os.path.islink(path):
+                continue
+            fmt = binary_format(path)
+            if fmt is not None and fmt[0] == "macho":
+                candidates.append(path)
+
+    def check_and_remove(path):
+        result = subprocess.run(["lipo", "-archs", path],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            return 0
+        archs = result.stdout.split()
+        if arch in archs:
+            return 0
+        size = os.lstat(path).st_size
+        os.remove(path)
+        return size
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        freed = sum(pool.map(check_and_remove, candidates))
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of wrong-arch macOS libraries")
     return freed
 
 
