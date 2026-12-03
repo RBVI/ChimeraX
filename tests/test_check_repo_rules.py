@@ -183,3 +183,22 @@ def test_lint_workflow_and_requirements_stay_consistent():
     assert "ruff check --config pyproject.toml" in workflow
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["tool"]["ruff"]["lint"]["select"]
+
+
+def test_slice_annotations_check_catches_invalid_and_allows_valid():
+    bad_src = "def f(x: dict[str:str]) -> list[int:str]:\n    y: dict[str:int] = {}\n"
+    hits = rules.check_slice_annotations_source(bad_src)
+    assert [line for line, _ in hits] == [1, 2]
+
+    good_src = "def f(x: dict[str, str]) -> list[int]:\n    a = x[0:1]\n    return [len(a)]\n"
+    assert rules.check_slice_annotations_source(good_src) == []
+
+
+def test_agents_md_references_exist():
+    import re
+
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    paths = re.findall(r"\b((?:utils|src|tests|\.github)/[\w./-]+)\b", text)
+    assert paths, "AGENTS.md should reference executable verification scripts"
+    missing = [p for p in paths if not (ROOT / p).exists()]
+    assert missing == []

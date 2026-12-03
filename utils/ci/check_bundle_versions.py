@@ -31,10 +31,15 @@ def git(*args, cwd=None):
 
 
 def bundle_configs(rev, cwd=None):
-    """Map each bundle root at rev (or staged index when rev is None) to config names."""
+    """Map each bundle root at rev (None=staged index, 'WORKTREE'=disk) to config names."""
     roots = {}
     if rev is None:
         listing = git("ls-files", "--cached", "-z", "--", BUNDLES_DIR, cwd=cwd)
+    elif rev == "WORKTREE":
+        listing = git(
+            "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+            cwd=cwd,
+        )
     else:
         listing = git("ls-tree", "-r", "--name-only", "-z", rev, "--", BUNDLES_DIR, cwd=cwd)
     for name in listing.split("\0"):
@@ -59,10 +64,15 @@ def owning_bundle(path, roots):
 
 
 def read_version_info(rev, root, config_names, cwd=None):
-    """Return (version, relative_path) for a bundle at rev (or index if rev is None)."""
+    """Return (version, relative_path) for a bundle at rev (None=index, 'WORKTREE'=disk)."""
+    from pathlib import Path
+
     prefix = "" if rev is None else rev
+    base_dir = Path(cwd) if cwd is not None else Path.cwd()
 
     def show(name):
+        if rev == "WORKTREE":
+            return (base_dir / root / name).read_text(encoding="utf-8")
         return git("show", f"{prefix}:{root}/{name}", cwd=cwd)
 
     if "pyproject.toml" in config_names:
@@ -136,6 +146,21 @@ def unbumped_staged_bundles(cwd=None):
     return failures
 
 
+def unbumped_worktree_bundles(base="origin/develop", cwd=None):
+    """Return {bundle root: version} for uncommitted + committed bundle edits vs base."""
+    merge_base = git("merge-base", base, "HEAD", cwd=cwd).strip()
+    changed = git(
+        "diff", "--name-only", "--no-renames", "-z", merge_base, "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    untracked = git(
+        "ls-files", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    failures, _ = _find_unbumped(merge_base, "WORKTREE", changed + untracked, cwd=cwd)
+    return failures
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", default="origin/develop",
@@ -144,6 +169,8 @@ def main(argv=None):
                         help="revision to check (default: %(default)s)")
     parser.add_argument("--staged", action="store_true",
                         help="check staged index changes against HEAD")
+    parser.add_argument("--working-tree", action="store_true",
+                        help="check working-tree and committed changes against --base")
     args = parser.parse_args(argv)
     if args.staged:
         changed = git(
@@ -151,6 +178,16 @@ def main(argv=None):
         )
         failures, locations = _find_unbumped("HEAD", None, changed)
         label = "HEAD"
+    elif args.working_tree:
+        base = git("merge-base", args.base, "HEAD").strip()
+        changed = git(
+            "diff", "--name-only", "--no-renames", "-z", base, "--", BUNDLES_DIR,
+        )
+        untracked = git(
+            "ls-files", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+        )
+        failures, locations = _find_unbumped(base, "WORKTREE", changed + untracked)
+        label = args.base
     else:
         base = git("merge-base", args.base, args.head).strip()
         changed = git(

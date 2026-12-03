@@ -19,7 +19,13 @@ def main():
         [sys.executable, str(root / "utils/ci/check_bundle_versions.py"), "--staged"]
     )
     noqa_check = subprocess.run(
-        [sys.executable, str(root / "utils/ci/check_repo_rules.py"), "--noqa", "--staged"]
+        [
+            sys.executable,
+            str(root / "utils/ci/check_repo_rules.py"),
+            "--noqa",
+            "--annotations",
+            "--staged",
+        ]
     )
     return 1 if (bundle_check.returncode or noqa_check.returncode) else 0
 

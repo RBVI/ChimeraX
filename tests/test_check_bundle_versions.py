@@ -170,6 +170,21 @@ def test_staged_mode_ignores_tests_and_core(repo):
     assert check.unbumped_staged_bundles(cwd=repo.path) == {}
 
 
+def test_working_tree_mode_catches_uncommitted_bundle_edits(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo.path)
+    (repo.path / "src/bundles/static/src/cmd.py").write_text("x = 1\n")
+    assert check.unbumped_worktree_bundles("base", cwd=repo.path) == {
+        "src/bundles/static": "3.0"
+    }
+    assert check.main(["--base", "base", "--working-tree"]) == 1
+    out = capsys.readouterr().out
+    assert "bump in src/bundles/static/pyproject.toml" in out
+
+    (repo.path / "src/bundles/static/pyproject.toml").write_text(STATIC_TOML.format("3.1"))
+    assert check.unbumped_worktree_bundles("base", cwd=repo.path) == {}
+    assert check.main(["--base", "base", "--working-tree"]) == 0
+
+
 def test_every_real_bundle_version_is_readable():
     roots = check.bundle_configs("HEAD", cwd=ROOT)
     assert len(roots) > 150

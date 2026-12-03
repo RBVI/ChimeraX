@@ -10,6 +10,7 @@ Rules enforced here replace prose instructions in AGENTS.md:
 """
 
 import argparse
+import ast
 import io
 import re
 import subprocess
@@ -173,6 +174,61 @@ def _bundle_configs(rev, cwd=None):
     return roots
 
 
+def check_slice_annotations_source(source, changed_lines=None):
+    """Return list of (lineno, reason) for slice-subscripted type annotations (e.g. dict[str:str])."""
+    violations = []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return violations
+    for node in ast.walk(tree):
+        annos = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                if arg.annotation is not None:
+                    annos.append(arg.annotation)
+            if node.args.vararg and node.args.vararg.annotation is not None:
+                annos.append(node.args.vararg.annotation)
+            if node.args.kwarg and node.args.kwarg.annotation is not None:
+                annos.append(node.args.kwarg.annotation)
+            if node.returns is not None:
+                annos.append(node.returns)
+        elif isinstance(node, ast.AnnAssign) and node.annotation is not None:
+            annos.append(node.annotation)
+        for anno in annos:
+            for sub in ast.walk(anno):
+                if isinstance(sub, ast.Slice):
+                    lineno = getattr(sub, "lineno", getattr(anno, "lineno", 0))
+                    if changed_lines is None or lineno in changed_lines:
+                        violations.append((
+                            lineno,
+                            "invalid slice syntax in type annotation (use comma, e.g. dict[str, str])",
+                        ))
+                    break
+    return sorted(set(violations))
+
+
+def check_annotations_diff(base, head="HEAD", staged=False, cwd=None):
+    """Check added/modified Python lines for invalid slice type annotations."""
+    if staged:
+        diff_text = git("diff", "--cached", "-U0", "--no-renames", "--", "*.py", cwd=cwd)
+        prefix = ""
+    else:
+        merge_base = git("merge-base", base, head, cwd=cwd).strip()
+        diff_text = git(
+            "diff", "-U0", "--no-renames", merge_base, head, "--", "*.py", cwd=cwd
+        )
+        prefix = head
+    added_by_file = _added_python_lines_from_diff(diff_text)
+    failures = {}
+    for rel_path, lines in sorted(added_by_file.items()):
+        source = git("show", f"{prefix}:{rel_path}", cwd=cwd)
+        bad = check_slice_annotations_source(source, changed_lines=lines)
+        if bad:
+            failures[rel_path] = bad
+    return failures
+
+
 def check_new_bundles(base, head="HEAD", cwd=None):
     """Return {bundle_root: sorted config names} for new bundles lacking pyproject.toml."""
     merge_base = git("merge-base", base, head, cwd=cwd).strip()
@@ -203,13 +259,16 @@ def main(argv=None):
                         help="with --noqa, inspect these Python files directly")
     parser.add_argument("--new-bundles", action="store_true",
                         help="require newly added bundles to use pyproject.toml")
+    parser.add_argument("--annotations", action="store_true",
+                        help="reject invalid slice syntax in type annotations (e.g. dict[str:str])")
     parser.add_argument("--all", action="store_true",
-                        help="run --commits, --noqa, and --new-bundles")
+                        help="run --commits, --noqa, --annotations, and --new-bundles")
     args = parser.parse_args(argv)
 
     if args.all:
         args.commits = True
         args.noqa = True
+        args.annotations = True
         args.new_bundles = True
 
     failed = False
@@ -243,6 +302,22 @@ def main(argv=None):
                 for lineno, msg, text in items:
                     failed = True
                     print(f"{rel_path}:{lineno}: {msg}: {text}")
+
+    if args.annotations:
+        if args.files:
+            for path in args.files:
+                for lineno, msg in check_slice_annotations_source(
+                    path.read_text(encoding="utf-8")
+                ):
+                    failed = True
+                    print(f"{path}:{lineno}: {msg}")
+        else:
+            for rel_path, items in check_annotations_diff(
+                args.base, args.head, staged=args.staged
+            ).items():
+                for lineno, msg in items:
+                    failed = True
+                    print(f"{rel_path}:{lineno}: {msg}")
 
     if args.new_bundles:
         for root, configs in check_new_bundles(args.base, args.head).items():
