@@ -18,11 +18,11 @@ SRC_NAME = ambertools
 # to upload new binary versions, set USE_PREBUILT to false and UPLOAD_PREBUILT to true;
 # once all platforms have been successfully built, set USE_PREBUILT to true and UPLOAD_PREBUILT to false
 #ifeq ($(OS),Windows)
-#USE_PREBUILT=false
-#UPLOAD_PREBUILT=true
+USE_PREBUILT=false
+UPLOAD_PREBUILT=true
 #else
-USE_PREBUILT=true
-UPLOAD_PREBUILT=false
+#USE_PREBUILT=true
+#UPLOAD_PREBUILT=false
 #endif
 ifeq ($(OS),Linux)
 # From the distribution detectOS.make found; the Red Hat family besides CentOS runs Rocky's build
