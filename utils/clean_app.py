@@ -4,6 +4,7 @@
 # Post-install cleanup up of application directory
 #
 import sys
+import hashlib
 import os
 import platform
 import re
@@ -64,6 +65,8 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
             step.result()
     if sys.platform == "darwin":
         remove_wrong_arch_macos_libs(site_packages, platform.machine())
+    if sys.platform in ("linux", "darwin"):
+        deduplicate_shared_libraries(site_packages)
     # The binary scanner opens PDBs too; Windows cannot delete them while
     # another thread has them open.
     if sys.platform == "win32" and not keep_debug_info:
@@ -713,6 +716,395 @@ def remove_wrong_arch_macos_libs(site_packages, arch):
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         freed = sum(pool.map(check_and_remove, candidates))
     print(f"clean_app: removed {freed / 1e6:.2f} MB of wrong-arch macOS libraries")
+    return freed
+
+
+# Pure C/C++ codec and compression libraries with stable unversioned ABIs
+# that can be safely shared across wheel library directories (e.g. pillow.libs
+# and netcdf4.libs sharing imagecodecs.libs) when stem, full version, exported
+# symbols, and transitive dependencies all verify cleanly.
+SHARED_WHEEL_LIBS = frozenset({
+    "libavif",
+    "libbrotlicommon",
+    "libbrotlidec",
+    "liblcms2",
+    "libopenjp2",
+    "libsharpyuv",
+    "libwebp",
+    "libwebpdemux",
+    "libwebpmux",
+    "libzstd",
+})
+_LINUX_WHEEL_LIB_RE = re.compile(
+    r"(lib[A-Za-z0-9_+]+?)(?:-[0-9a-f]{8})+\.so\.(\d+(?:\.\d+)*)"
+)
+_MACOS_WHEEL_LIB_RE = re.compile(
+    r"(lib[A-Za-z0-9_+]+?)\.(\d+(?:\.\d+)*)\.dylib"
+)
+
+
+def _wheel_lib_dirs(site_packages, system):
+    """Return bundled wheel library directories in site_packages."""
+    if not os.path.isdir(site_packages):
+        return []
+    dirs = []
+    for fn in sorted(os.listdir(site_packages)):
+        path = os.path.join(site_packages, fn)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if system == "linux" and fn.endswith(".libs"):
+            dirs.append(path)
+        elif system == "darwin":
+            dylibs = os.path.join(path, ".dylibs")
+            if os.path.isdir(dylibs) and not os.path.islink(dylibs):
+                dirs.append(dylibs)
+    return dirs
+
+
+def _parse_wheel_lib(filename, system):
+    """Return (stem, version) for an auditwheel/delocate library name."""
+    pat = _LINUX_WHEEL_LIB_RE if system == "linux" else _MACOS_WHEEL_LIB_RE
+    m = pat.fullmatch(filename)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _lib_needed(path, system):
+    """Return direct shared library dependency basenames of path."""
+    if system == "linux":
+        res = subprocess.run(["readelf", "-d", path],
+                             capture_output=True, text=True, errors="replace")
+        if res.returncode != 0:
+            return []
+        return [line.split("[", 1)[1].split("]", 1)[0]
+                for line in res.stdout.splitlines() if "(NEEDED)" in line]
+    if system == "darwin":
+        res = subprocess.run(["otool", "-L", path],
+                             capture_output=True, text=True, errors="replace")
+        if res.returncode != 0:
+            return []
+        deps = []
+        # Skip header line and first entry when it is the dylib's own install ID
+        lines = res.stdout.splitlines()[1:]
+        if lines and os.path.basename(lines[0].strip().split()[0]) == os.path.basename(path):
+            lines = lines[1:]
+        for line in lines:
+            entry = line.strip().split()[0] if line.strip() else ""
+            if entry.startswith(("@loader_path/", "@rpath/")):
+                deps.append(os.path.basename(entry))
+        return deps
+    return []
+
+
+def _lib_verneed_files(path):
+    """Return ELF VERNEED filenames required by path."""
+    res = subprocess.run(["readelf", "-V", path],
+                         capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        return set()
+    files = set()
+    for line in res.stdout.splitlines():
+        if "File:" in line:
+            files.add(line.split("File:", 1)[1].strip().split()[0])
+    return files
+
+
+def _lib_defined_symbols(path, system):
+    """Return global defined dynamic symbols exported by path."""
+    if system == "linux":
+        cmd = ["nm", "-D", "--defined-only", "-g", path]
+    elif system == "darwin":
+        cmd = ["nm", "-gU", "-j", path]
+    else:
+        return set()
+    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        return set()
+    syms = set()
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if system == "linux":
+            if len(parts) < 3:
+                continue
+            sym = parts[2].replace("@@", "@")
+            syms.add(sym)
+            syms.add(sym.split("@", 1)[0])
+        else:
+            syms.add(parts[-1])
+    return syms
+
+
+def _lib_undefined_symbols(path, system):
+    """Return undefined dynamic symbols imported by path."""
+    if system == "linux":
+        cmd = ["nm", "-D", "-u", path]
+    elif system == "darwin":
+        cmd = ["nm", "-u", "-j", path]
+    else:
+        return set()
+    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        return set()
+    syms = set()
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if parts:
+            syms.add(parts[-1])
+    return syms
+
+
+def _scan_library_consumers(site_packages, target_basenames, system):
+    """Map each filename in target_basenames to site_packages binaries that
+    directly link against it."""
+    consumers = {name: [] for name in target_basenames}
+    if not target_basenames:
+        return consumers
+    want_kind = "elf" if system == "linux" else "macho"
+    bin_paths = []
+    for root, dirs, files in os.walk(site_packages):
+        if root == site_packages:
+            for skip in ("PySide6", "chimerax"):
+                if skip in dirs:
+                    dirs.remove(skip)
+        for fn in files:
+            if system == "linux" and ".so" not in fn:
+                continue
+            if system == "darwin" and not fn.endswith((".so", ".dylib")):
+                continue
+            path = os.path.join(root, fn)
+            if os.path.islink(path):
+                continue
+            fmt = binary_format(path)
+            if fmt is not None and fmt[0] == want_kind:
+                bin_paths.append(path)
+
+    if system == "linux":
+        # Batch readelf -d calls for speed across hundreds of extensions.
+        for i in range(0, len(bin_paths), 64):
+            batch = bin_paths[i:i + 64]
+            res = subprocess.run(["readelf", "-d"] + batch,
+                                 capture_output=True, text=True,
+                                 errors="replace")
+            cur = batch[0] if len(batch) == 1 else None
+            for line in res.stdout.splitlines():
+                if line.startswith("File: "):
+                    cur = line[6:].strip()
+                elif cur and "(NEEDED)" in line:
+                    dep = line.split("[", 1)[1].split("]", 1)[0]
+                    if dep in consumers:
+                        consumers[dep].append(cur)
+    else:
+        for path in bin_paths:
+            for dep in _lib_needed(path, system):
+                if dep in consumers:
+                    consumers[dep].append(path)
+    return consumers
+
+
+def _transitive_sibling_deps(lib_path, system):
+    """Return sibling library paths in lib_path's directory that lib_path
+    transitively links against."""
+    lib_dir = os.path.dirname(lib_path)
+    deps = []
+    seen = {lib_path}
+    stack = [lib_path]
+    while stack:
+        cur = stack.pop()
+        for dep_name in _lib_needed(cur, system):
+            dep_path = os.path.join(lib_dir, dep_name)
+            if dep_path not in seen and os.path.exists(dep_path):
+                seen.add(dep_path)
+                deps.append(dep_path)
+                stack.append(dep_path)
+    return deps
+
+
+def _has_sibling_conflict(src_dir, sibling_deps, system):
+    """Check whether exposing sibling_deps inside src_dir would introduce a
+    different version of a library stem already present in src_dir."""
+    existing = {}
+    for fn in os.listdir(src_dir):
+        fp = os.path.join(src_dir, fn)
+        if os.path.islink(fp) or not os.path.isfile(fp):
+            continue
+        parsed = _parse_wheel_lib(fn, system)
+        if parsed is not None:
+            existing.setdefault(parsed[0], set()).add(parsed[1])
+    for dep_path in sibling_deps:
+        parsed = _parse_wheel_lib(os.path.basename(dep_path), system)
+        if parsed is None:
+            continue
+        stem, ver = parsed
+        if stem in existing and any(v != ver for v in existing[stem]):
+            return True
+    return False
+
+
+def _replace_with_shared_symlink(src_path, dst_path, sibling_deps):
+    """Replace src_path with a relative symlink to dst_path and expose any
+    sibling_deps of dst_path inside src_path's directory so $ORIGIN and
+    @loader_path lookups succeed regardless of import order."""
+    src_dir = os.path.dirname(src_path)
+    freed = os.lstat(src_path).st_size
+    os.remove(src_path)
+    os.symlink(os.path.relpath(dst_path, src_dir), src_path)
+    for dep_path in sibling_deps:
+        link_path = os.path.join(src_dir, os.path.basename(dep_path))
+        if not os.path.lexists(link_path):
+            os.symlink(os.path.relpath(dep_path, src_dir), link_path)
+    return freed
+
+
+def deduplicate_shared_libraries(site_packages, system=None):
+    """Share duplicate bundled shared libraries across wheel lib directories
+    using relative symlinks (Linux and macOS; no-op on Windows).
+
+    Deduplicates:
+    1. Byte-for-byte identical libraries with the same filename (e.g.
+       libgfortran/libquadmath in numpy.libs and scipy.libs, libbz2 in
+       netcdf4.libs and tables.libs).
+    2. Vetted codec/compression libraries in SHARED_WHEEL_LIBS that share the
+       exact same library stem and full version across wheel lib directories
+       (e.g. pillow.libs and netcdf4.libs sharing imagecodecs.libs), verified
+       against consumer symbol requirements, ELF VERNEED constraints, and
+       transitive sibling dependencies before replacing any file.
+    """
+    if system is None:
+        system = sys.platform
+    if system not in ("linux", "darwin") or not os.path.isdir(site_packages):
+        return 0
+    lib_dirs = _wheel_lib_dirs(site_packages, system)
+    if len(lib_dirs) < 2:
+        return 0
+
+    freed = 0
+
+    # 1. Exact byte-for-byte identical libraries with the same filename.
+    by_name_size = {}
+    for d in lib_dirs:
+        for fn in sorted(os.listdir(d)):
+            path = os.path.join(d, fn)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            by_name_size.setdefault((fn, os.lstat(path).st_size), []).append(path)
+
+    for (fn, _), paths in sorted(by_name_size.items()):
+        if len(paths) < 2:
+            continue
+        by_hash = {}
+        for p in paths:
+            by_hash.setdefault(_file_sha256(p), []).append(p)
+        for group in by_hash.values():
+            if len(group) < 2:
+                continue
+            group.sort(key=lambda p: os.path.relpath(p, site_packages))
+            keeper = group[0]
+            siblings = _transitive_sibling_deps(keeper, system)
+            for dup in group[1:]:
+                freed += _replace_with_shared_symlink(dup, keeper, siblings)
+
+    # 2. Vetted cross-build library families with identical stem + full version.
+    tools = ("readelf", "nm") if system == "linux" else ("otool", "nm")
+    if not all(shutil.which(t) for t in tools):
+        print(f"clean_app: removed {freed / 1e6:.2f} MB of duplicate shared libraries")
+        return freed
+
+    by_stem_ver = {}
+    for d in lib_dirs:
+        for fn in sorted(os.listdir(d)):
+            path = os.path.join(d, fn)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            parsed = _parse_wheel_lib(fn, system)
+            if parsed is None or parsed[0] not in SHARED_WHEEL_LIBS:
+                continue
+            by_stem_ver.setdefault(parsed, []).append(path)
+
+    candidate_groups = [
+        (key, paths) for key, paths in sorted(by_stem_ver.items())
+        if len(paths) >= 2
+    ]
+    if not candidate_groups:
+        print(f"clean_app: removed {freed / 1e6:.2f} MB of duplicate shared libraries")
+        return freed
+
+    target_basenames = {
+        os.path.basename(p) for _, paths in candidate_groups for p in paths
+    }
+    consumers_map = _scan_library_consumers(site_packages, target_basenames, system)
+    def_cache = {}
+    undef_cache = {}
+    verneed_cache = {}
+
+    def get_def(p):
+        if p not in def_cache:
+            def_cache[p] = _lib_defined_symbols(p, system)
+        return def_cache[p]
+
+    def get_undef(p):
+        if p not in undef_cache:
+            undef_cache[p] = _lib_undefined_symbols(p, system)
+        return undef_cache[p]
+
+    def get_verneed(p):
+        if p not in verneed_cache:
+            verneed_cache[p] = _lib_verneed_files(p)
+        return verneed_cache[p]
+
+    for (stem, version), paths in candidate_groups:
+        # Pick keeper deterministically: prefer the candidate with the most
+        # exported symbols, breaking ties toward imagecodecs then relpath so
+        # macOS arm64 and x86_64 builds choose identical symlink targets.
+        def keeper_key(p):
+            rel = os.path.relpath(p, site_packages)
+            is_ic = 0 if "imagecodecs" in rel.split(os.sep)[0].lower() else 1
+            return (-len(get_def(p)), is_ic, rel)
+
+        ordered = sorted(paths, key=keeper_key)
+        keeper = ordered[0]
+        keeper_defs = get_def(keeper)
+        if not keeper_defs:
+            continue
+        keeper_siblings = _transitive_sibling_deps(keeper, system)
+        keeper_base = os.path.basename(keeper)
+
+        for src in ordered[1:]:
+            if os.path.islink(src) or not os.path.isfile(src):
+                continue
+            src_base = os.path.basename(src)
+            src_defs = get_def(src)
+            if not src_defs:
+                continue
+            src_dir = os.path.dirname(src)
+            if _has_sibling_conflict(src_dir, keeper_siblings, system):
+                continue
+            src_consumers = consumers_map.get(src_base, [])
+            ok = True
+            for consumer in src_consumers:
+                if os.path.islink(consumer) or not os.path.exists(consumer):
+                    continue
+                if system == "linux" and src_base != keeper_base \
+                        and src_base in get_verneed(consumer):
+                    ok = False
+                    break
+                needed_from_src = get_undef(consumer) & src_defs
+                if not needed_from_src <= keeper_defs:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            freed += _replace_with_shared_symlink(src, keeper, keeper_siblings)
+
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of duplicate shared libraries")
     return freed
 
 
