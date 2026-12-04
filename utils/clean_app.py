@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sysconfig
 from concurrent.futures import ThreadPoolExecutor
@@ -98,7 +99,7 @@ def prune_pyside6(site_packages):
 
 
 def repack_parmed(site_packages):
-    """Recompress ParmEd's nonstandard CCD residue templates with
+    """Recompress ParmEd's CCD residue templates with
     prereqs/pips/repack_parmed.py, returning whether it succeeded
     """
     import importlib.util
@@ -743,7 +744,6 @@ def load_segments_aligned(path):
     glibc refuses anything else with "ELF load command address/offset not
     properly aligned".
     """
-    import struct
     with open(path, "rb") as f:
         header = f.read(64)
         if not header.startswith(ELF_MAGIC) or len(header) < 52:
@@ -783,11 +783,13 @@ def load_segments_aligned(path):
 
 
 def strip_debug_info(chimerax_root):
-    """Remove debug information from Linux executables and libraries
+    """Remove debug information and unneeded symbols from Linux ELF binaries
 
-    Wheels from PyPI ship with theirs, and ChimeraX's own code may have been
-    compiled with it.  Symbols stay, so backtraces still have function names.
-    Debug builds (DEBUG=1) keep it.
+    Wheels from PyPI ship with debug info and local symbol tables, and
+    ChimeraX's own code may have been compiled with them.  --strip-unneeded
+    removes debug sections and static symbols not needed for relocation while
+    keeping dynamic/exported symbols (.dynsym) intact so dynamic linking and
+    dlsym work (matching strip -x on macOS).  Debug builds (DEBUG=1) keep it.
 
     This runs in the app's own Python, which has many of these libraries
     mapped, and strip (binutils 2.36 and later) rewrites a file in place,
@@ -814,7 +816,7 @@ def strip_debug_info(chimerax_root):
             copy = links[0] + STRIP_SUFFIX
             shutil.copy2(links[0], copy)
             copies.append(copy)
-        result = subprocess.run([strip, "--strip-debug"] + copies,
+        result = subprocess.run([strip, "--strip-unneeded"] + copies,
                                 capture_output=True, text=True)
         # strip goes on to the other files after one it can't handle,
         # leaving that copy as it was
@@ -839,7 +841,7 @@ def strip_debug_info(chimerax_root):
         print(f"clean_app: strip misaligned {path}, kept it unstripped",
               file=sys.__stderr__)
     freed = before - sum(os.path.getsize(p) for p in paths)
-    print(f"clean_app: removed {freed / 1e6:.0f} MB of debug information")
+    print(f"clean_app: removed {freed / 1e6:.0f} MB of debug info and unneeded symbols")
     return freed
 
 
