@@ -1198,8 +1198,16 @@ class AtomSpec:
 
 def add_implied_bonds(objects):
     atoms = objects.atoms
-    objects.add_bonds(atoms.intra_bonds)
-    objects.add_pseudobonds(atoms.intra_pseudobonds)
+    pre_bonds = set(objects.bonds)
+    pre_pbs = set(objects.pseudobonds)
+    impl_bonds = atoms.intra_bonds
+    impl_pbs = atoms.intra_pseudobonds
+    new_bonds = set(impl_bonds) - pre_bonds
+    new_pbs = set(impl_pbs) - pre_pbs
+    if new_bonds:
+        objects.add_bonds(impl_bonds.__class__(new_bonds))
+    if new_pbs:
+        objects.add_pseudobonds(impl_pbs.__class__(new_pbs))
 
 
 def only_fully_selected_bonds(objects):
