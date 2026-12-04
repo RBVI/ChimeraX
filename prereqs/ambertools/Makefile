@@ -5,15 +5,15 @@ include $(TOP)/mk/config.make
 # Using AmberTools distribution from https://ambermd.org
 
 CMAKE_FLAGS = -DCMAKE_INSTALL_PREFIX=$(CMAKE_INSTALL_DIR) -DDOWNLOAD_MINICONDA=FALSE -DBUILD_PYTHON=FALSE -DFORCE_INTERNAL_LIBS=netcdf -DCOMPILER=CLANG
-ifeq ($(OS),Windows)
+#ifeq ($(OS),Windows)
 VERSION = 26
 SRC_VERSION = 26
 SRC_NAME = ambertools
-else
-VERSION = 20
-SRC_VERSION = 20
-SRC_NAME = amber
-endif
+#else
+#VERSION = 20
+#SRC_VERSION = 20
+#SRC_NAME = amber
+#endif
 
 # to upload new binary versions, set USE_PREBUILT to false and UPLOAD_PREBUILT to true;
 # once all platforms have been successfully built, set USE_PREBUILT to true and UPLOAD_PREBUILT to false
