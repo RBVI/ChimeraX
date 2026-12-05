@@ -1427,7 +1427,7 @@ t0 = t1;
                     if (gi == info_map.end())
                         continue;
                     int n2geom = (*gi).second.geometry;
-                    if (n2geom != 3)
+                    if (n2geom != 3 || n2->idatm_type() == "Car")
                         continue;
                     bool all_single = true;
                     for (auto n3: n2->neighbors()) {
@@ -1437,7 +1437,7 @@ t0 = t1;
                         if (gi == info_map.end())
                             continue;
                         int n3geom = (*gi).second.geometry;
-                        if (n3geom != 3)
+                        if (n3geom != 3 || n3->idatm_type() == "Car")
                             continue;
                         if (n3->neighbors().size() == 1) {
                             all_single = false;
