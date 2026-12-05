@@ -29,6 +29,7 @@ def _compile_so(src_path, out_path, *, soname=None, extra_args=()):
     subprocess.run(cmd, check=True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX relative symlinks")
 def test_exact_identical_libraries_deduplicated_and_idempotent(clean_app, tmp_path):
     a_dir = tmp_path / "numpy.libs"
     b_dir = tmp_path / "scipy.libs"
@@ -49,6 +50,31 @@ def test_exact_identical_libraries_deduplicated_and_idempotent(clean_app, tmp_pa
     assert b_lib.read_bytes() == payload
     # Second run is a no-op
     assert clean_app.deduplicate_shared_libraries(str(tmp_path), system="linux") == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX relative symlinks")
+def test_exact_dedup_succeeds_without_readelf_or_otool(
+    clean_app, tmp_path, monkeypatch
+):
+    """Exact byte-identical deduplication must not require platform binary
+    inspection tools (e.g. running the Linux case on a macOS runner)."""
+    a_dir = tmp_path / "numpy.libs"
+    b_dir = tmp_path / "scipy.libs"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    payload = b"\x7fELF" + b"identical-library-bytes" * 50
+    (a_dir / "libfoo-11111111.so.1").write_bytes(payload)
+    b_lib = b_dir / "libfoo-11111111.so.1"
+    b_lib.write_bytes(payload)
+
+    def missing_tool(*args, **kwargs):
+        raise FileNotFoundError(args[0][0])
+
+    monkeypatch.setattr(clean_app.subprocess, "run", missing_tool)
+    monkeypatch.setattr(clean_app.shutil, "which", lambda _: None)
+
+    assert clean_app.deduplicate_shared_libraries(str(tmp_path), system="linux") == len(payload)
+    assert b_lib.is_symlink()
 
 
 def test_windows_is_noop(clean_app, tmp_path):
@@ -299,6 +325,7 @@ def test_refuses_conflicting_transitive_sibling_abi(clean_app, tmp_path):
     assert not b_so.is_symlink()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX relative symlinks")
 def test_macos_dylibs_deduplication_and_deterministic_keeper(
     clean_app, tmp_path, monkeypatch
 ):

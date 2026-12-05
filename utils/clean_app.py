@@ -779,15 +779,21 @@ def _file_sha256(path):
 def _lib_needed(path, system):
     """Return direct shared library dependency basenames of path."""
     if system == "linux":
-        res = subprocess.run(["readelf", "-d", path],
-                             capture_output=True, text=True, errors="replace")
+        try:
+            res = subprocess.run(["readelf", "-d", path],
+                                 capture_output=True, text=True, errors="replace")
+        except FileNotFoundError:
+            return []
         if res.returncode != 0:
             return []
         return [line.split("[", 1)[1].split("]", 1)[0]
                 for line in res.stdout.splitlines() if "(NEEDED)" in line]
     if system == "darwin":
-        res = subprocess.run(["otool", "-L", path],
-                             capture_output=True, text=True, errors="replace")
+        try:
+            res = subprocess.run(["otool", "-L", path],
+                                 capture_output=True, text=True, errors="replace")
+        except FileNotFoundError:
+            return []
         if res.returncode != 0:
             return []
         deps = []
@@ -805,8 +811,11 @@ def _lib_needed(path, system):
 
 def _lib_verneed_files(path):
     """Return ELF VERNEED filenames required by path."""
-    res = subprocess.run(["readelf", "-V", path],
-                         capture_output=True, text=True, errors="replace")
+    try:
+        res = subprocess.run(["readelf", "-V", path],
+                             capture_output=True, text=True, errors="replace")
+    except FileNotFoundError:
+        return set()
     if res.returncode != 0:
         return set()
     files = set()
@@ -824,7 +833,10 @@ def _lib_defined_symbols(path, system):
         cmd = ["nm", "-gU", "-j", path]
     else:
         return set()
-    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    except FileNotFoundError:
+        return set()
     if res.returncode != 0:
         return set()
     syms = set()
@@ -851,7 +863,10 @@ def _lib_undefined_symbols(path, system):
         cmd = ["nm", "-u", "-j", path]
     else:
         return set()
-    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    except FileNotFoundError:
+        return set()
     if res.returncode != 0:
         return set()
     syms = set()
