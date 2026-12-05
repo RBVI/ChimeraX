@@ -308,6 +308,7 @@ class UI(QApplication):
                     'Already setting window visible!', # Qt 6.6.3
                     'Compositor returned null texture', # Qt 6.6.3
                     'GBM is not supported', # Qt 6.10.2
+                    'GPUInfo not initialized on GpuInfoUpdate', # Qt 6.11.2
                     )):
                 return	# Supress Qt warnings
             if 'QWindowsWindow::setDarkBorderToWindow' in msg_string:
