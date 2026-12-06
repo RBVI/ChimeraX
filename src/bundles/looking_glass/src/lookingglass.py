@@ -464,7 +464,9 @@ class LookingGlassWindow(QWindow):
         self._changing_backend = False
 
     def _backend_changing(self, *args):
+        from Qt.QtCore import Qt
         self._changing_backend = True
+        self._was_fullscreen = bool(self.windowState() & Qt.WindowState.WindowFullScreen)
         self.looking_glass_camera.release_graphics_resources()
         render = self._session.main_view.render
         if hasattr(render, 'release_window'):
@@ -475,7 +477,10 @@ class LookingGlassWindow(QWindow):
         from chimerax.graphics.auxiliary import configure_window_surface
         configure_window_surface(self, self._session.main_view.render)
         self._changing_backend = False
-        self.show()
+        if getattr(self, '_was_fullscreen', False):
+            self.showFullScreen()
+        else:
+            self.show()
         
     def _looking_glass_screen(self):
         screen_name = self.looking_glass_camera.screen_name()
@@ -557,12 +562,18 @@ class LookingGlassWindow(QWindow):
         camera.position = view.camera.position
         redraw = view.redraw_needed
         try:
-            from chimerax.graphics.ral import using_graphics_device
-            from chimerax.graphics.vulkan import VulkanDrawableUnavailable
-            with using_graphics_device(r.opengl_context.graphics_device):
+            from chimerax.graphics.ral import (
+                graphics_device_for_renderer, using_graphics_device,
+            )
+            if hasattr(r, '_vulkan'):
+                from chimerax.graphics.vulkan import VulkanDrawableUnavailable
+                unavailable_exc = (VulkanDrawableUnavailable,)
+            else:
+                unavailable_exc = ()
+            with using_graphics_device(graphics_device_for_renderer(r)):
                 try:
                     view._draw_with_renderer(camera=camera)
-                except VulkanDrawableUnavailable:
+                except unavailable_exc:
                     return
         finally:
             view.redraw_needed = redraw

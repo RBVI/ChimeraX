@@ -57,7 +57,7 @@ def camera(session, type=None, field_of_view=None,
         if type == 'stereo' and not gui:
             from chimerax.core.errors import UserError
             raise UserError('Camera mode stereo requires a graphics window')
-        context = view.render.opengl_context
+        context = view.render.opengl_context if view.render is not None else None
         context_stereo = getattr(context, 'stereo', False)
         if gui and type == 'stereo' and not hasattr(context, 'enable_stereo'):
             from chimerax.core.errors import UserError

@@ -713,6 +713,8 @@ class LightingPreviewWidget(QWindow):
             self.render()
 
     def resizeEvent(self, event):
+        if self._closed:
+            return
         size = event.size()
         self.view.resize(size.width(), size.height())
         self._needs_render = True
@@ -871,6 +873,13 @@ class LightingPreviewWidget(QWindow):
         from Qt.QtCore import QEvent
 
         if event.type() == QEvent.Type.UpdateRequest and self._needs_render:
+            if self._closed:
+                self._needs_render = False
+                return True
+            if self.session.update_loop.blocked():
+                from Qt.QtCore import QTimer
+                QTimer.singleShot(16, self.render)
+                return True
             self._needs_render = False
             if self.isExposed():
                 self._do_render()

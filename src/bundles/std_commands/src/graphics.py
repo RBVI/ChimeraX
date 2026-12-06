@@ -341,6 +341,14 @@ def graphics_restart(session):
 def graphics_backend(session, backend=None):
     '''Switch between OpenGL, Vulkan, and WGPU rendering backends at runtime, or
     report the currently active backend if called with no argument.'''
+    if not session.ui.is_gui:
+        if backend is None:
+            r = getattr(session.main_view, "render", None)
+            name = getattr(r, "backend_name", "none") if r is not None else "none"
+            session.logger.info(f"Current graphics backend: {name}")
+            return
+        from chimerax.core.errors import UserError
+        raise UserError("Switching graphics backend requires a graphics window")
     gw = session.ui.main_window.graphics_window
     if backend is None:
         endpoint = getattr(gw, "render_endpoint", None)

@@ -1085,18 +1085,16 @@ class PlaneViewer(QWindow):
         self._ready_to_render = False
         self._needs_render = False
         self._render_retry_pending = False
+        self._was_visible_before_switch = self.isVisible()
         from chimerax.graphics.auxiliary import release_window
         release_window(self, self.view, self.main_view)
         for overlay in self.view.overlays():
             overlay.release_graphics_resources()
         self.view.release_graphics_context()
-        # On macOS the embedded native child must survive a backend switch.
-        # Destroying it leaves createWindowContainer() attached to a dead
-        # NSView; the main window and other auxiliary tools use the same
-        # preserve-on-macOS rule. Other platforms recreate their native
-        # surface so Qt can install the new surface type.
-        if sys.platform != "darwin":
-            QWindow.destroy(self)
+        # Destroy the native platform window before switching backends so Qt
+        # builds a fresh child surface with the target backend's SurfaceType
+        # (including CAMetalLayer on macOS).
+        QWindow.destroy(self)
 
     def _backend_changed(self, *_):
         if not self._backend_switching:
@@ -1105,8 +1103,9 @@ class PlaneViewer(QWindow):
         self.render_endpoint = main_endpoint.device.create_endpoint(
             self.view, self
         )
-        if sys.platform != "darwin":
-            self.create()
+        self.create()
+        if getattr(self, "_was_visible_before_switch", True):
+            self.show()
         width, height = self.view.window_size
         self.view.resize(width, height)
         self._backend_switching = False
