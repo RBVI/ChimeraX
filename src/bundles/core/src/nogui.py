@@ -195,6 +195,19 @@ class UI:
         session = self._session()  # resolve back reference
         session.logger.status("Exiting ...", blank_after=0)
         session.logger.clear()   # Clear logging timers
+        view = getattr(session, "main_view", None)
+        if view is not None:
+            r = getattr(view, "render", None)
+            device = getattr(getattr(r, "opengl_context", None), "graphics_device", None)
+            try:
+                view.release_graphics_context()
+            except Exception:
+                pass
+            if device is not None:
+                try:
+                    device.close()
+                except Exception:
+                    pass
         sys.exit(os.EX_OK)
 
     def event_loop(self):

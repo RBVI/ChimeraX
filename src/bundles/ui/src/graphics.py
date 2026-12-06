@@ -60,21 +60,19 @@ class GraphicsWindow(QWindow):
 
         QWindow.__init__(self)
         from Qt.QtWidgets import QWidget
-
-        self.widget = w = QWidget.createWindowContainer(self, parent)
-        w.setAcceptDrops(True)
         import os
 
         self._ui = ui
         self._stereo = stereo
         backend = os.environ.get("CHIMERAX_GRAPHICS_BACKEND", "").lower()
-        if backend == "vulkan":
-            oc = self._create_context("vulkan")
-        elif backend == "wgpu":
-            oc = self._create_context("wgpu")
-        elif opengl_context is None:
-            oc = self._create_context("opengl")
-        else:
+        if opengl_context is None and backend in ("vulkan", "wgpu"):
+            from chimerax.graphics.ral import backend_registry
+            backend_registry.get(backend).configure_surface(self, None)
+
+        self.widget = w = QWidget.createWindowContainer(self, parent)
+        w.setAcceptDrops(True)
+
+        if opengl_context is not None:
             self.setSurfaceType(QSurface.SurfaceType.OpenGLSurface)
             from chimerax.graphics import OpenGLError
 
@@ -95,12 +93,33 @@ class GraphicsWindow(QWindow):
             )
             opengl_context.graphics_device = device
             self.graphics_device = device
+        elif backend == "vulkan":
+            oc = self._create_context("vulkan")
+        elif backend == "wgpu":
+            oc = self._create_context("wgpu")
+        else:
+            oc = self._create_context("opengl")
 
         self.opengl_context = oc
         self.view.initialize_rendering(oc)
         self.render_endpoint = self.view.render_endpoint
 
+        self._app_quit_handler = self.session.triggers.add_handler(
+            "app quit", self._on_app_quit
+        )
+        self.screenChanged.connect(self._on_screen_changed)
+
         self.popup = Popup(self)  # For display of atom spec balloons
+
+    def _on_app_quit(self, *_):
+        self._release_graphics_backend()
+
+    def _on_screen_changed(self, _screen):
+        s = self.size()
+        w, h = s.width(), s.height()
+        if w > 0 and h > 0:
+            self.view.resize(w, h)
+            self.view.redraw_needed = True
 
     def _create_context(self, backend):
         '''Construct a graphics context for the requested backend, setting the
@@ -265,6 +284,11 @@ class GraphicsWindow(QWindow):
             self._first_show = True
             self.session.ui.mouse_modes.set_graphics_window(self)
             self._check_opengl()
+        elif hasattr(QEvent.Type, "DevicePixelRatioChange") and event.type() == QEvent.Type.DevicePixelRatioChange:
+            s = self.size()
+            if s.width() > 0 and s.height() > 0:
+                self.view.resize(s.width(), s.height())
+                self.view.redraw_needed = True
         return QWindow.event(self, event)
 
     def _check_opengl(self):
