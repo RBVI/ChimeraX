@@ -2417,10 +2417,31 @@ class VolumeSurface(Surface):
     va, na, ta, hidden_edges = self._adjust_surface_geometry(varray, narray, tarray,
                                                              rendering_options, level)
 
-    # Stash GPU buffer handles so the renderer can use them directly.
-    if vbuf is not None:
+    # Release any previous zero-copy GPU buffers before replacing them.
+    old_vk_bufs = getattr(self, '_vk_buffers', None)
+    if old_vk_bufs:
+      try:
+        from chimerax.graphics import _vulkan
+        for handle in old_vk_bufs.values():
+          if handle is not None:
+            _vulkan.destroy_buffer(buffer=handle)
+      except Exception:
+        pass
+      self._vk_buffers = None
+
+    # Stash GPU buffer handles only if _adjust_surface_geometry kept the same
+    # underlying arrays (subdivide_surface replaces them with larger arrays).
+    if vbuf is not None and va is varray and na is narray and ta is tarray:
       self._vk_buffers = {'vertices': vbuf, 'normals': nbuf, 'indices': ibuf}
     else:
+      if vbuf is not None:
+        try:
+          from chimerax.graphics import _vulkan
+          for handle in (vbuf, nbuf, ibuf):
+            if handle is not None:
+              _vulkan.destroy_buffer(buffer=handle)
+        except Exception:
+          pass
       self._vk_buffers = None
 
     return va, na, ta, hidden_edges

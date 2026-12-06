@@ -1331,7 +1331,7 @@ class VolumeRaycastDrawing(Drawing):
         # TODO: Make step size user configurable
         Drawing.draw(self, renderer, draw_pass)
         renderer.enable_capabilities &= ~renderer.SHADER_VOLUME_RAYCASTING
-        renderer.enable_capabilities &= depth_cue_enabled
+        renderer.enable_capabilities |= depth_cue_enabled
         renderer.enable_backface_culling(False)
 
     def close(self):
