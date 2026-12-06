@@ -277,6 +277,7 @@ class LookingGlassCamera(Camera):
     def combine_rendered_camera_views(self, render):
         if hasattr(render, '_vulkan'):
             self._finish_vulkan_tile(self.number_of_views() - 1, render)
+            render.end_frame()
             fb = self._quilt_framebuffer(render)
             if self._save_quilt_image_path is not None:
                 render.push_framebuffer(fb)
@@ -293,7 +294,10 @@ class LookingGlassCamera(Camera):
         self._draw_quilt(render)
 
     def _finish_vulkan_tile(self, view_num, render):
-        render.end_frame()
+        # Batch all tiles and quilt blits into a single offscreen Vulkan frame
+        # (combine_rendered_camera_views calls render.end_frame() once after
+        # the final tile instead of stalling the GPU twice per view).
+        render._vulkan.end_render_pass(context=render._ctx)
         render.pop_framebuffer()
         texture = self._tile_framebuffer.color_texture
         texture.prepare_for_sampling()
@@ -311,7 +315,7 @@ class LookingGlassCamera(Camera):
             # HoloPlay numbers rows from the bottom; Vulkan viewports from the top.
             render.set_viewport(x*w, self._quilt_size[1] - (y+1)*h, w, h)
             render.draw_fullscreen_quad(texture._handle, 'pt_blit', 'main', 'main', has_depth=True)
-            render.end_frame()
+            render._vulkan.end_render_pass(context=render._ctx)
         finally:
             render.pop_framebuffer()
 
@@ -523,7 +527,17 @@ class LookingGlassWindow(QWindow):
     def event(self, event):
         from Qt.QtCore import QEvent
         if event.type() == QEvent.Expose:
-            self._render()
+            if not self.isExposed():
+                self._exposed_drawn = False
+            else:
+                from sys import platform
+                r = getattr(self._session.main_view, 'render', None)
+                if (platform == 'darwin'
+                        and getattr(r, 'backend_name', None) == 'vulkan'
+                        and getattr(self, '_exposed_drawn', False)):
+                    return QWindow.event(self, event)
+                self._exposed_drawn = True
+                self._render()
         return QWindow.event(self, event)
 
     def _frame_drawn(self, tname, tdata):
@@ -537,13 +551,19 @@ class LookingGlassWindow(QWindow):
             return   # Window deleted
         view = self._session.main_view
         r = view.render
+        if r is None:
+            return
         mvwin = r.use_shared_context(self)
         camera.position = view.camera.position
         redraw = view.redraw_needed
         try:
             from chimerax.graphics.ral import using_graphics_device
+            from chimerax.graphics.vulkan import VulkanDrawableUnavailable
             with using_graphics_device(r.opengl_context.graphics_device):
-                view._draw_with_renderer(camera=camera)
+                try:
+                    view._draw_with_renderer(camera=camera)
+                except VulkanDrawableUnavailable:
+                    return
         finally:
             view.redraw_needed = redraw
             try:
