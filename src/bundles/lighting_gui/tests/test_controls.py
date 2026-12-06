@@ -146,6 +146,62 @@ def test_additional_material_controls_and_external_values(tool):
     assert tool.session.main_view.material.transparent_cast_shadows
 
 
+def test_silhouettes_command_syncs_checkbox_and_preserves_presets(tool):
+    run(tool, "lighting full")
+    run(tool, "material shiny")
+    assert not tool.silhouette_enabled.isChecked()
+    run(tool, "graphics silhouettes true")
+    assert tool.silhouette_enabled.isChecked()
+    assert tool.preset_combo.currentText() == "full"
+    assert tool.material_preset.currentText() == "shiny"
+    run(tool, "set silhouettes false")
+    assert not tool.silhouette_enabled.isChecked()
+    assert tool.preset_combo.currentText() == "full"
+    assert tool.material_preset.currentText() == "shiny"
+
+
+def test_material_preset_commands_update_dropdown_without_clobbering_lighting(tool):
+    run(tool, "lighting full")
+    for preset in ("shiny", "dull", "chimera", "default"):
+        run(tool, f"material {preset}")
+        assert tool.material_preset.currentText() == preset
+        assert tool.preset_combo.currentText() == "full"
+    run(tool, "material shiny exponent 45")
+    assert tool.material_preset.currentIndex() == -1
+    assert tool.preset_combo.currentText() == "full"
+
+
+@pytest.mark.parametrize("setup_cmd,expected", [
+    ("material default", "default"),
+    ("material default; material shiny", "shiny"),
+    ("material default; material dull", "dull"),
+    ("material default; material chimera", "chimera"),
+    ("material default; material reflectivity 0.5", ""),
+])
+def test_material_preset_detected_on_startup(app, monkeypatch, test_production_session, setup_cmd, expected):
+    from Qt.QtWidgets import QWidget
+    from chimerax.graphics import View, Drawing
+    from chimerax.core.commands import run as run_cmd
+
+    module = load_source("lighting_controls", Path(__file__).parents[1] / "src/tool.py")
+    window = SimpleNamespace(ui_area=QWidget(), shown=True, manage=lambda: None)
+    monkeypatch.setattr(module, "MainToolWindow", lambda tool: window)
+    run_cmd(test_production_session, f"lighting default; {setup_cmd}")
+    preview_view = View(Drawing("preview"))
+    monkeypatch.setattr(module, "LightingPreviewWidget", lambda parent, session, gui:
+                        SimpleNamespace(widget=QWidget(parent), view=preview_view,
+                                        update_arrow_directions=lambda: None,
+                                        render=lambda: None, close=preview_view.delete))
+    gui = module.LightingGUI(test_production_session)
+    try:
+        assert gui.material_preset.currentText() == expected
+        if not expected:
+            assert gui.material_preset.currentIndex() == -1
+    finally:
+        gui.delete()
+        window.ui_area.deleteLater()
+
+
 def test_depth_cue_controls_follow_commands_and_send_colors(app, test_production_session):
     from chimerax.core.commands import run
     path = Path(__file__).parents[2] / "sideview/src/tool.py"
