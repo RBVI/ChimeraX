@@ -433,7 +433,7 @@ def save_camera_in_session(session, save = True):
             
 # -----------------------------------------------------------------------------
 #
-def stop_vr(session, simplify_graphics = True, mouse_zoom_speed = 1.0):
+def stop_vr(session, simplify_graphics = True, mouse_zoom_speed = 1.0, restore_vsync = True):
 
     c = vr_camera(session, create = False)
     if c is None or not c.active:
@@ -472,7 +472,8 @@ def stop_vr(session, simplify_graphics = True, mouse_zoom_speed = 1.0):
     if not preserve_camera_position:
         v.view_all()
 
-    wait_for_vsync(session, True)
+    if restore_vsync:
+        wait_for_vsync(session, True)
 
 # -----------------------------------------------------------------------------
 #
@@ -1186,7 +1187,7 @@ class OpenXRCamera(Camera, StateManager):
         # The runtime session holds the VkDevice supplied at creation.
         # End that session before a backend switch destroys the device.
         if self._xr is not None:
-            stop_vr(self._session)
+            stop_vr(self._session, restore_vsync=False)
 
     def hand_controllers(self):
         return self._hand_controllers

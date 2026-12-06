@@ -48,18 +48,30 @@ class XR:
 
     def start_session(self, render=None):
         self._vulkan_render = render if hasattr(render, '_vulkan') else None
-        self._instance = self._create_instance()	# Connect to OpenXR runtime
-        self._system_id = self._create_system()		# Choose headset
-        if self._vulkan_render is not None:
-            from .vulkan import OpenXRRuntime, configure_runtime
-            self._vulkan_runtime = runtime = OpenXRRuntime(self._instance, self._system_id)
-            self._vulkan_render = configure_runtime(render, runtime)
-        self._session = self._create_session()		# Connect to headset
-        self._projection_layer = self._create_projection_layer()
-        self.render_size = self._recommended_render_size()
-        self._frame_started = False
-        self._frame_count = 0
-        self._action_set = self._create_action_set()	# Manage hand controller input
+        try:
+            self._instance = self._create_instance()	# Connect to OpenXR runtime
+            self._system_id = self._create_system()		# Choose headset
+            if self._vulkan_render is not None:
+                from .vulkan import OpenXRRuntime, configure_runtime
+                self._vulkan_runtime = runtime = OpenXRRuntime(self._instance, self._system_id)
+                self._vulkan_render = configure_runtime(render, runtime)
+            self._session = self._create_session()		# Connect to headset
+            self._projection_layer = self._create_projection_layer()
+            self.render_size = self._recommended_render_size()
+            self._frame_started = False
+            self._frame_count = 0
+            self._action_set = self._create_action_set()	# Manage hand controller input
+        except Exception:
+            try:
+                self.close_session()
+            except Exception:
+                pass
+            if render is not None:
+                win = getattr(getattr(render, 'opengl_context', None), 'window', None)
+                if win is not None and getattr(win, '_vulkan_runtime', None) is self._vulkan_runtime:
+                    win._vulkan_runtime = None
+            self._vulkan_runtime = None
+            raise
 
     def _create_instance(self):
         '''Establish connection to OpenXR runtime.'''
@@ -255,39 +267,17 @@ class XR:
 
     def _create_swapchains(self):
         '''Make render textures'''
-        from OpenGL import GL
-        #
-        # OpenXR requires linear color space read from its swapchain
-        # textures.  That means either an OpenGL SRGB texture is used
-        # that automaically converts from internal SRGB to linear when
-        # sampled.  Or a non-SRGB texture is used and the texture values
-        # must be in linear color space.  Since ChimeraX never uses
-        # linear color space we need to use an SRGB texture.  And
-        # it appears GL_FRAMEBUFFER_SRGB is disabled so writing to
-        # this texture is not doing any conversion.
-        #
-        # This leaves the problem that when we render the desktop
-        # mirror image using the SRGB texture it converts to linear
-        # automatically and that gives the wrong colors.  How do I
-        # fix this?  There is an obscure SKIP_DECODE opengl texture
-        # parameter but that might break the OpenXR rendering.
-        # Another choice is to convert linear to sRGB in our fragment
-        # shader when sampling the SRGB texture to draw the desktop
-        # mirror framebuffer.  We would need a special fragment shader
-        # option to enable that encoding.
-        #
-        # Currently the SRGB format gives VR colors similar to screen
-        # when not in VR, but the mirror shows darker colors.  With
-        # non-SRGB formats the VR shows brighter paler colors while
-        # the mirror shows correct colors.  Results are the same whether
-        # using the SteamVR or Oculus OpenXR runtimes.
-        #
-        color_formats = [GL.GL_SRGB8_ALPHA8]
-        color_formats.append(GL.GL_RGBA16F)  # Works on SteamVR with Vive Pro (881A)
-        # Supported openxr color formats on Oculus Quest 2. 8058, 881B, 8C3A, 8C43
-        color_formats.extend([GL.GL_RGBA8, GL.GL_RGB16F, GL.GL_R11F_G11F_B10F, GL.GL_SRGB8_ALPHA8])
         if self._vulkan_render is not None:
-            color_formats = [43]  # VK_FORMAT_R8G8B8A8_SRGB; raw gamma-preserving copy.
+            # Negotiate across standard Vulkan OpenXR swapchain formats:
+            # RGBA8_SRGB (43), BGRA8_SRGB (50), RGBA16F (97),
+            # RGBA8_UNORM (37), BGRA8_UNORM (44).
+            color_formats = [43, 50, 97, 37, 44]
+        else:
+            from OpenGL import GL
+            color_formats = [GL.GL_SRGB8_ALPHA8]
+            color_formats.append(GL.GL_RGBA16F)  # Works on SteamVR with Vive Pro (881A)
+            # Supported openxr color formats on Oculus Quest 2. 8058, 881B, 8C3A, 8C43
+            color_formats.extend([GL.GL_RGBA8, GL.GL_RGB16F, GL.GL_R11F_G11F_B10F, GL.GL_SRGB8_ALPHA8])
         import xr
         swapchain_formats = xr.enumerate_swapchain_formats(self._session)
         for color_format in color_formats:
@@ -409,18 +399,21 @@ class XR:
         ei = 0 if eye == 'left' else 1
         swapchain = self._swapchains[ei]
         import xr
+        acquired = ei in self._acquired_images
         try:
             if self._vulkan_render is not None:
                 render.end_frame()
-                index = self._acquired_images[ei]
-                image = self._swapchain_image_buffer[ei][index].image
-                render._vulkan.copy_framebuffer_to_image(
-                    context=render._ctx, framebuffer=self._framebuffers[ei]._handle,
-                    image=image, format=self._swapchain_format)
+                if acquired:
+                    index = self._acquired_images[ei]
+                    image = self._swapchain_image_buffer[ei][index].image
+                    render._vulkan.copy_framebuffer_to_image(
+                        context=render._ctx, framebuffer=self._framebuffers[ei]._handle,
+                        image=image, format=self._swapchain_format)
         finally:
             render.pop_framebuffer()
-            xr.release_swapchain_image(swapchain, xr.SwapchainImageReleaseInfo())
-            self._acquired_images.pop(ei, None)
+            if acquired:
+                xr.release_swapchain_image(swapchain, xr.SwapchainImageReleaseInfo())
+                self._acquired_images.pop(ei, None)
 
     def start_frame(self):
         self._frame_started = False

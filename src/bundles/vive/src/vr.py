@@ -430,7 +430,7 @@ def vr_camera(session, create = True):
 
 # -----------------------------------------------------------------------------
 #
-def stop_vr(session, simplify_graphics = True):
+def stop_vr(session, simplify_graphics = True, restore_vsync = True):
 
     c = vr_camera(session, create = False)
     if c is None:
@@ -457,7 +457,8 @@ def stop_vr(session, simplify_graphics = True):
     lighting_settings(session).lighting_multishadow_directions = 64
     
     v.view_all()
-    wait_for_vsync(session, True)
+    if restore_vsync:
+        wait_for_vsync(session, True)
 
 # -----------------------------------------------------------------------------
 #
@@ -481,6 +482,7 @@ class SteamVRCamera(Camera, StateManager):
 
         self._session = session
         self._framebuffers = []		# For rendering each eye view to a texture
+        self._mirror_texture = None	# Separate Vulkan mirror copy to preserve TRANSFER_SRC on submitted eye
         self._texture_drawing = None	# For desktop graphics display
         from sys import platform
         self._use_opengl_flush = (platform == 'darwin')	# On macOS 10.14.1 flickers without glFlush().
@@ -784,6 +786,12 @@ class SteamVRCamera(Camera, StateManager):
             for fb in fbs:
                 fb.delete()
             self._framebuffers.clear()
+        if self._mirror_texture is not None:
+            try:
+                self._mirror_texture.delete_texture()
+            except Exception:
+                pass
+            self._mirror_texture = None
 
     name = 'vr'
     '''Name of camera.'''
@@ -1013,7 +1021,14 @@ class SteamVRCamera(Camera, StateManager):
         by set_render_target() when render target switched to right eye.
         '''
         if self.number_of_views() == 2:
-            rtex = render.current_framebuffer().openvr_texture
+            right_fb = render.current_framebuffer()
+            rtex = right_fb.openvr_texture
+            if self.mirror and hasattr(render, '_vulkan'):
+                # Finish the right-eye offscreen render and copy it into a
+                # dedicated mirror texture while keeping right_fb in
+                # TRANSFER_SRC_OPTIMAL as OpenVR's compositor requires.
+                render.end_frame()
+                self._copy_vulkan_mirror(render, right_fb)
             self._submit_eye_image('right', rtex, render)
         elif hasattr(render, '_vulkan'):
             render.end_frame()
@@ -1037,7 +1052,10 @@ class SteamVRCamera(Camera, StateManager):
 
         tw,th = self._render_size
         fbs = self._framebuffers
-        if not fbs or fbs[0].width != tw or fbs[0].height != th:
+        if (not fbs or fbs[0].width != tw or fbs[0].height != th
+                or getattr(fbs[0], '_deleted', False)
+                or (hasattr(render, '_vulkan')
+                    and getattr(fbs[0], '_render', None) is not render)):
             self._delete_framebuffers()
             from chimerax.graphics import Texture, opengl
             for eye in ('left', 'right'):
@@ -1062,11 +1080,39 @@ class SteamVRCamera(Camera, StateManager):
                 ovrt.eColorSpace = openvr.ColorSpace_Gamma
         return fbs
 
+    def _copy_vulkan_mirror(self, render, right_fb):
+        """Copy right_fb into an owned VulkanTexture so desktop mirroring does
+        not transition right_fb away from TRANSFER_SRC_OPTIMAL after submit."""
+        copy_fn = getattr(render._vulkan, 'copy_framebuffer_to_texture', None)
+        if copy_fn is None or getattr(right_fb, '_handle', None) is None:
+            return
+        mt = self._mirror_texture
+        size = (right_fb.width, right_fb.height)
+        if (mt is None or getattr(mt, 'size', None) != size
+                or getattr(mt, '_render', None) is not render
+                or getattr(mt, '_handle', None) is None):
+            if mt is not None:
+                try:
+                    mt.delete_texture()
+                except Exception:
+                    pass
+            from chimerax.graphics.vulkan import VulkanTexture
+            mt = VulkanTexture(dimension=2, linear_interpolation=True,
+                               clamp_to_edge=True, render=render)
+            mt.initialize_rgba(size)
+            self._mirror_texture = mt
+        copy_fn(context=render._ctx, framebuffer=right_fb._handle,
+                texture=mt._handle)
+
     def _desktop_drawing(self):
         '''Used  to render ChimeraX desktop graphics window.'''
         rc = self._room_camera
         if rc:
             texture = rc.framebuffer(self.render).color_texture
+        elif (hasattr(self.render, '_vulkan')
+              and self._mirror_texture is not None
+              and getattr(self._mirror_texture, '_handle', None) is not None):
+            texture = self._mirror_texture
         else:
             texture = self._framebuffers[1].color_texture
         td = self._texture_drawing
@@ -1091,8 +1137,14 @@ class SteamVRCamera(Camera, StateManager):
             self._room_camera.finish_rendering(render)
 
     def release_graphics_resources(self):
+        if self._mirror_texture is not None:
+            try:
+                self._mirror_texture.delete_texture()
+            except Exception:
+                pass
+            self._mirror_texture = None
         if self._vr_system is not None:
-            stop_vr(self._session)
+            stop_vr(self._session, restore_vsync=False)
 
     def hand_controllers(self):
         return self._hand_controllers
