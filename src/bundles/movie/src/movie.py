@@ -190,7 +190,19 @@ class Movie:
             # The frame-drawn trigger runs after the resolved image has been
             # presented. Read it directly instead of monopolizing the UI
             # thread with a second full path-trace accumulation offscreen.
-            rgba = v.frame_buffer_rgba()
+            r = getattr(v, 'render', None)
+            if r is not None and not getattr(r, '_in_frame', False):
+                r.make_current()
+            try:
+                rgba = v.frame_buffer_rgba()
+            except ValueError:
+                if r is not None and hasattr(r, 'set_screen_readback'):
+                    r.set_screen_readback(True)
+                rgba = v.image_rgba(
+                    width, height, supersample=self.supersample,
+                    transparent_background=self.transparent_background,
+                    wait_for_rendering=self.wait_for_rendering,
+                )
         else:
             rgba = v.image_rgba(
                 width, height, supersample=self.supersample,

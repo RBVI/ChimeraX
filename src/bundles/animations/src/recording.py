@@ -32,10 +32,15 @@ class _PathTraceCaptureGate:
         self.session = session
         self.renderer = renderer = getattr(session.main_view, "_render", None)
         self.previous_limit = self._missing
+        self._previous_readback = None
         if renderer is not None:
             attr = "_pathtrace_recording_max_accum"
             self.previous_limit = getattr(renderer, attr, self._missing)
             setattr(renderer, attr, max(int(samples), 1))
+            set_rb = getattr(renderer, "set_screen_readback", None)
+            if set_rb is not None:
+                self._previous_readback = getattr(renderer, "_screen_readback_enabled", False)
+                set_rb(True)
 
     def __call__(self):
         return pathtrace_frame_complete(self.session)
@@ -50,6 +55,14 @@ class _PathTraceCaptureGate:
                 delattr(renderer, attr)
         else:
             setattr(renderer, attr, self.previous_limit)
+        if self._previous_readback is False and renderer is not None:
+            view = getattr(self.session, "main_view", None)
+            overlays = view.overlays() if view is not None else ()
+            if not any(hasattr(o, "capture_image") for o in overlays):
+                set_rb = getattr(renderer, "set_screen_readback", None)
+                if set_rb is not None:
+                    set_rb(False)
+        self._previous_readback = None
         self.renderer = None
         # The recorded frame stopped accumulating at the movie-specific
         # target.  Resume interactive refinement toward the normal lighting
