@@ -81,12 +81,16 @@ void transition_dummy_to_read_only(VulkanContext* ctx, VkImage image,
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(ctx->device, &cai, &cmd);
+    if (vkAllocateCommandBuffers(ctx->device, &cai, &cmd) != VK_SUCCESS)
+        return;
 
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
+    if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &cmd);
+        return;
+    }
 
     // transition_image_layout in vulkan_texture.cpp is single-layer only;
     // the cubemap path needs all 6 layers transitioned, so emit the
@@ -111,29 +115,42 @@ void transition_dummy_to_read_only(VulkanContext* ctx, VkImage image,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &b);
 
-    vkEndCommandBuffer(cmd);
-
-    VkSubmitInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    vkQueueSubmit(ctx->graphics_queue, 1, &si, VK_NULL_HANDLE);
-    vkQueueWaitIdle(ctx->graphics_queue);
+    if (vkEndCommandBuffer(cmd) == VK_SUCCESS) {
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        if (vkQueueSubmit(ctx->graphics_queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS)
+            vkQueueWaitIdle(ctx->graphics_queue);
+    }
     vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &cmd);
 }
 
 bool make_dummy_buffer(VulkanContext* ctx, VkBufferUsageFlags usage,
                        VkBuffer* out_buf, VmaAllocation* out_alloc) {
+    // Must cover the largest static uniform block declared in set 0
+    // (UniformBlock = 640 B, RaycastBlock = 224 B, LightingBlock = 128 B)
+    // to satisfy VUID-vkCmdDrawIndexed-None-08612.
+    constexpr VkDeviceSize kDummyBufferSize = 1024;
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size = 64;  // tiny -- shader doesn't actually read from these
+    bi.size = kDummyBufferSize;
     bi.usage = usage;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
-    return vmaCreateBuffer(ctx->allocator, &bi, &ai,
-                           out_buf, out_alloc, nullptr) == VK_SUCCESS;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+               VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo alloc_info{};
+    if (vmaCreateBuffer(ctx->allocator, &bi, &ai,
+                        out_buf, out_alloc, &alloc_info) != VK_SUCCESS)
+        return false;
+    if (alloc_info.pMappedData) {
+        memset(alloc_info.pMappedData, 0, kDummyBufferSize);
+        vmaFlushAllocation(ctx->allocator, *out_alloc, 0, VK_WHOLE_SIZE);
+    }
+    return true;
 }
 
 }  // namespace
@@ -190,11 +207,13 @@ void create_dummy_resources(VulkanContext* ctx) {
         vkCreateSampler(ctx->device, &si, nullptr, &d.color_sampler);
     }
     // Shadow sampler (compareEnable=true, matching sampler2DShadow).
+    // Use NEAREST on the 1x1 dummy depth image so GPUs without linear
+    // D32_SFLOAT filtering do not trip VUID-vkCmdDrawIndexed-magFilter-04553.
     {
         VkSamplerCreateInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        si.magFilter = VK_FILTER_LINEAR;
-        si.minFilter = VK_FILTER_LINEAR;
+        si.magFilter = VK_FILTER_NEAREST;
+        si.minFilter = VK_FILTER_NEAREST;
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;

@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<BundleInfo name="ChimeraX-Graphics" version="1.4.1" package="chimerax.graphics" minSessionVersion="1" maxSessionVersion="1">
+<BundleInfo name="ChimeraX-Graphics" version="1.4.2" package="chimerax.graphics" minSessionVersion="1" maxSessionVersion="1">
   <Author>UCSF RBVI</Author>
   <Email>chimerax@cgl.ucsf.edu</Email>
   <URL>https://www.rbvi.ucsf.edu/chimerax/</URL>
@@ -51,10 +51,15 @@
     <IncludeDir>_vulkan</IncludeDir>
     <IncludeDir platform="windows">${VULKAN_SDK}/Include</IncludeDir>
     <IncludeDir platform="windows">${VULKAN_SDK}/Include/vma</IncludeDir>
+    <IncludeDir platform="mac">${VULKAN_SDK}/include</IncludeDir>
     <IncludeDir platform="mac">/opt/homebrew/include</IncludeDir>
+    <IncludeDir platform="mac">/usr/local/include</IncludeDir>
     <LibraryDir platform="windows">${VULKAN_SDK}/Lib</LibraryDir>
+    <LibraryDir platform="mac">${VULKAN_SDK}/lib</LibraryDir>
     <LibraryDir platform="mac">/opt/homebrew/opt/vulkan-loader/lib</LibraryDir>
     <LibraryDir platform="mac">/opt/homebrew/opt/shaderc/lib</LibraryDir>
+    <LibraryDir platform="mac">/usr/local/opt/vulkan-loader/lib</LibraryDir>
+    <LibraryDir platform="mac">/usr/local/opt/shaderc/lib</LibraryDir>
     <Library platform="windows">vulkan-1.lib</Library>
     <Library platform="windows">shaderc_combined.lib</Library>
     <Library platform="linux">vulkan</Library>
@@ -75,8 +80,12 @@
     <Framework>AppKit</Framework>
     <IncludeDir>_metal_rt</IncludeDir>
     <IncludeDir>_vulkan</IncludeDir>
+    <IncludeDir platform="mac">${VULKAN_SDK}/include</IncludeDir>
     <IncludeDir platform="mac">/opt/homebrew/include</IncludeDir>
+    <IncludeDir platform="mac">/usr/local/include</IncludeDir>
+    <LibraryDir platform="mac">${VULKAN_SDK}/lib</LibraryDir>
     <LibraryDir platform="mac">/opt/homebrew/opt/vulkan-loader/lib</LibraryDir>
+    <LibraryDir platform="mac">/usr/local/opt/vulkan-loader/lib</LibraryDir>
     <Library platform="mac">vulkan</Library>
   </CModule>
   <Dependencies>

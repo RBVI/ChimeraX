@@ -16,6 +16,7 @@ static struct PyMethodDef vulkan_methods[] =
     {"set_wait_for_vsync", (PyCFunction)vulkan_set_wait_for_vsync, METH_VARARGS|METH_KEYWORDS, NULL},
     {"device_name", (PyCFunction)vulkan_device_name, METH_VARARGS|METH_KEYWORDS, NULL},
     {"max_3d_texture_size", (PyCFunction)vulkan_max_3d_texture_size, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"max_point_size", (PyCFunction)vulkan_max_point_size, METH_VARARGS|METH_KEYWORDS, NULL},
 
     // Frame
     {"begin_frame", (PyCFunction)vulkan_begin_frame, METH_VARARGS|METH_KEYWORDS, NULL},
@@ -45,17 +46,25 @@ static struct PyMethodDef vulkan_methods[] =
     {"destroy_texture", (PyCFunction)vulkan_destroy_texture, METH_VARARGS|METH_KEYWORDS, NULL},
     {"texture_format", (PyCFunction)vulkan_texture_format, METH_VARARGS|METH_KEYWORDS, NULL},
     {"texture_identity", (PyCFunction)vulkan_texture_identity, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"blend_texture", (PyCFunction)vulkan_blend_texture, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"blend_texture_batch", (PyCFunction)vulkan_blend_texture_batch, METH_VARARGS|METH_KEYWORDS, NULL},
 
     // Draw commands
     {"set_vertex_buffer", (PyCFunction)vulkan_set_vertex_buffer, METH_VARARGS|METH_KEYWORDS, NULL},
     {"set_descriptor_buffer", (PyCFunction)vulkan_set_descriptor_buffer, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"upload_uniform", (PyCFunction)vulkan_upload_uniform, METH_VARARGS|METH_KEYWORDS, NULL},
     {"set_fragment_texture", (PyCFunction)vulkan_set_fragment_texture, METH_VARARGS|METH_KEYWORDS, NULL},
     {"draw_indexed", (PyCFunction)vulkan_draw_indexed, METH_VARARGS|METH_KEYWORDS, NULL},
 
     // State
     {"set_viewport", (PyCFunction)vulkan_set_viewport, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"set_depth_range", (PyCFunction)vulkan_set_depth_range, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"set_blend_constants", (PyCFunction)vulkan_set_blend_constants, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"set_line_width", (PyCFunction)vulkan_set_line_width, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"set_screen_readback", (PyCFunction)vulkan_set_screen_readback, METH_VARARGS|METH_KEYWORDS, NULL},
     {"set_depth_stencil_state", (PyCFunction)vulkan_set_depth_stencil_state, METH_VARARGS|METH_KEYWORDS, NULL},
     {"set_cull_mode", (PyCFunction)vulkan_set_cull_mode, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"wait_idle", (PyCFunction)vulkan_wait_idle, METH_VARARGS|METH_KEYWORDS, NULL},
 
     // Offscreen framebuffer (image capture)
     {"create_offscreen_framebuffer", (PyCFunction)vulkan_create_offscreen_framebuffer, METH_VARARGS|METH_KEYWORDS, NULL},
@@ -65,6 +74,7 @@ static struct PyMethodDef vulkan_methods[] =
     {"read_screen", (PyCFunction)vulkan_read_screen, METH_VARARGS|METH_KEYWORDS, NULL},
     {"get_offscreen_texture", (PyCFunction)vulkan_get_offscreen_texture, METH_VARARGS|METH_KEYWORDS, NULL},
     {"copy_framebuffer_to_image", (PyCFunction)vulkan_copy_framebuffer_to_image, METH_VARARGS|METH_KEYWORDS, NULL},
+    {"copy_framebuffer_to_texture", (PyCFunction)vulkan_copy_framebuffer_to_texture, METH_VARARGS|METH_KEYWORDS, NULL},
     {"device_info", (PyCFunction)vulkan_device_info, METH_VARARGS|METH_KEYWORDS, NULL},
 
     // Query

@@ -84,7 +84,8 @@ VkRenderPass create_offscreen_render_pass(VkDevice device, VkFormat color_format
     rp.pDependencies = &dep;
 
     VkRenderPass render_pass = VK_NULL_HANDLE;
-    vkCreateRenderPass(device, &rp, nullptr, &render_pass);
+    if (vkCreateRenderPass(device, &rp, nullptr, &render_pass) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
     return render_pass;
 }
 
@@ -157,32 +158,14 @@ void destroy_offscreen_resource_internal(VulkanContext* ctx,
     destroy_offscreen(ctx, framebuffer);
 }
 
-extern "C"
-PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, PyObject* kwds) {
-    Py_ssize_t ctx_ptr;
-    int width, height;
-    int alpha = 0;
-    int color_bits = 8;
-    static const char* kwlist[] = {"context", "width", "height", "alpha",
-                                   "color_bits", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            const_cast<char*>("nii|ii"), (char**)kwlist,
-            &ctx_ptr, &width, &height, &alpha, &color_bits))
-        return NULL;
-
-    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
-    VK_TRACE("create_offscreen_framebuffer %dx%d alpha=%d", width, height, alpha);
-
-    if (width <= 0 || height <= 0) {
-        PyErr_SetString(PyExc_ValueError, "Framebuffer size must be positive");
-        return NULL;
-    }
-
+OffscreenFramebuffer* create_offscreen_framebuffer_internal(
+    VulkanContext* ctx, uint32_t width, uint32_t height, bool alpha, int color_bits)
+{
     OffscreenFramebuffer* fb = new OffscreenFramebuffer{};
-    fb->width = (uint32_t)width;
-    fb->height = (uint32_t)height;
+    fb->width = width;
+    fb->height = height;
     fb->color_format = color_bits == 16 ? kColorFormat16 : kColorFormat8;
-    fb->alpha = (alpha != 0);
+    fb->alpha = alpha;
     fb->color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     fb->color_texture = {};
 
@@ -194,7 +177,7 @@ PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, Py
                       &fb->color_image, &fb->color_alloc, &fb->color_view)) {
         delete fb;
         PyErr_SetString(PyExc_RuntimeError, "Failed to create offscreen color image");
-        return NULL;
+        return nullptr;
     }
 
     if (!create_image(ctx, fb->width, fb->height, kDepthFormat,
@@ -205,14 +188,14 @@ PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, Py
                       &fb->depth_image, &fb->depth_alloc, &fb->depth_view)) {
         destroy_offscreen(ctx, fb);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create offscreen depth image");
-        return NULL;
+        return nullptr;
     }
 
     fb->render_pass = create_offscreen_render_pass(ctx->device, fb->color_format);
     if (fb->render_pass == VK_NULL_HANDLE) {
         destroy_offscreen(ctx, fb);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create offscreen render pass");
-        return NULL;
+        return nullptr;
     }
 
     VkImageView attachments[2] = { fb->color_view, fb->depth_view };
@@ -227,7 +210,7 @@ PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, Py
     if (vkCreateFramebuffer(ctx->device, &fbi, nullptr, &fb->framebuffer) != VK_SUCCESS) {
         destroy_offscreen(ctx, fb);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create offscreen framebuffer");
-        return NULL;
+        return nullptr;
     }
 
     VkSamplerCreateInfo sampler_info{};
@@ -243,7 +226,7 @@ PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, Py
         destroy_offscreen(ctx, fb);
         PyErr_SetString(PyExc_RuntimeError,
                         "Failed to create offscreen color sampler");
-        return NULL;
+        return nullptr;
     }
     fb->color_texture.image = fb->color_image;
     fb->color_texture.image_view = fb->color_view;
@@ -256,6 +239,37 @@ PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, Py
     fb->color_texture.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     ctx->live_offscreens.insert(fb);
+    return fb;
+}
+
+extern "C"
+PyObject* vulkan_create_offscreen_framebuffer(PyObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t ctx_ptr;
+    int width, height;
+    int alpha = 0;
+    int color_bits = 8;
+    static const char* kwlist[] = {"context", "width", "height", "alpha",
+                                   "color_bits", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds,
+            const_cast<char*>("nii|ii"), (char**)kwlist,
+            &ctx_ptr, &width, &height, &alpha, &color_bits))
+        return NULL;
+
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    VK_TRACE("create_offscreen_framebuffer %dx%d alpha=%d", width, height, alpha);
+
+    if (width <= 0 || height <= 0) {
+        PyErr_SetString(PyExc_ValueError, "Framebuffer size must be positive");
+        return NULL;
+    }
+
+    OffscreenFramebuffer* fb = create_offscreen_framebuffer_internal(
+        ctx, (uint32_t)width, (uint32_t)height, alpha != 0, color_bits);
+    if (!fb) return NULL;
     return PyLong_FromSsize_t(reinterpret_cast<Py_ssize_t>(fb));
 }
 
@@ -268,17 +282,27 @@ PyObject* vulkan_get_offscreen_texture(PyObject* self, PyObject* args,
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
             const_cast<char*>("nn|p"), (char**)kwlist, &ctx_ptr, &fb_ptr, &prepare))
         return NULL;
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
-    if (!fb) {
-        PyErr_SetString(PyExc_ValueError, "framebuffer is null");
+    if (!fb || !ctx->live_offscreens.count(fb)) {
+        PyErr_SetString(PyExc_ValueError, "framebuffer is invalid");
         return NULL;
     }
     if (prepare && fb->color_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-        const bool record_in_frame = ctx->in_frame;
+        if (ctx->in_render_pass && ctx->active_offscreen == fb) {
+            PyErr_SetString(PyExc_RuntimeError,
+                            "Cannot sample active offscreen framebuffer inside its render pass");
+            return NULL;
+        }
+        // Only record into the frame command buffer when outside a render pass;
+        // killing an active render pass would silently drop subsequent draws.
+        const bool record_in_frame = ctx->in_frame && !ctx->in_render_pass;
         VkCommandBuffer command = VK_NULL_HANDLE;
         if (record_in_frame) {
-            end_active_render_pass(ctx);
             command = ctx->frames[ctx->current_frame].command_buffer;
         } else {
             VkCommandBufferAllocateInfo ai{};
@@ -338,17 +362,28 @@ PyObject* vulkan_destroy_offscreen_framebuffer(PyObject* self, PyObject* args, P
             const_cast<char*>("nn"), (char**)kwlist, &ctx_ptr, &fb_ptr))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
     if (!fb) Py_RETURN_NONE;
     if (ctx->live_offscreens.erase(fb) == 0)
         Py_RETURN_NONE;
 
+    for (uint32_t i = 0; i < MAX_TEXTURE_BINDINGS; ++i) {
+        if (ctx->bound_textures[i] == &fb->color_texture) {
+            ctx->bound_textures[i] = nullptr;
+            ctx->descriptor_dirty = true;
+        }
+    }
+
     // A device-idle wait does not protect commands still being recorded.
     // Retire the attachments after this frame's temporary framebuffers,
     // when its fence guarantees that both recorded and submitted uses ended.
     if (ctx->active_offscreen == fb)
-        ctx->active_offscreen = nullptr;
+        ctx->active_offscreen = ctx->headless ? ctx->headless_target : nullptr;
     ctx->pending_deletes[deferred_delete_slot(ctx)].offscreens.push_back(fb);
     Py_RETURN_NONE;
 }
@@ -360,8 +395,17 @@ PyObject* vulkan_set_active_offscreen(PyObject* self, PyObject* args, PyObject* 
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
             const_cast<char*>("nn"), (char**)kwlist, &ctx_ptr, &fb_ptr))
         return NULL;
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
-    ctx->active_offscreen = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
+    OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
+    if (fb && !ctx->live_offscreens.count(fb)) {
+        PyErr_SetString(PyExc_ValueError, "framebuffer is invalid");
+        return NULL;
+    }
+    ctx->active_offscreen = fb ? fb : (ctx->headless ? ctx->headless_target : nullptr);
     return PyLong_FromLong(ctx->active_offscreen ? 1 : 0);
 }
 
@@ -370,34 +414,27 @@ PyObject* vulkan_set_active_offscreen(PyObject* self, PyObject* args, PyObject* 
 // array of shape (h, w, 4)). Performs a layout transition + image-to-buffer
 // copy via a one-shot command buffer and waits for completion before
 // returning. Output is row-major, top-down, RGBA8.
-extern "C"
-PyObject* vulkan_read_framebuffer(PyObject* self, PyObject* args, PyObject* kwds) {
-    Py_ssize_t ctx_ptr, fb_ptr;
-    Py_buffer pybuf;
-    static const char* kwlist[] = {"context", "framebuffer", "data", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            const_cast<char*>("nnw*"), (char**)kwlist,
-            &ctx_ptr, &fb_ptr, &pybuf))
-        return NULL;
-
-    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
-    OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
-    if (!fb) {
-        PyBuffer_Release(&pybuf);
-        PyErr_SetString(PyExc_ValueError, "framebuffer is null");
-        return NULL;
+bool read_offscreen_framebuffer_internal(
+    VulkanContext* ctx, OffscreenFramebuffer* fb, void* dst, Py_ssize_t dst_len)
+{
+    if (!fb || !ctx->live_offscreens.count(fb)) {
+        PyErr_SetString(PyExc_ValueError, "framebuffer is invalid");
+        return false;
+    }
+    if (ctx->in_frame) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "End the Vulkan frame before reading an offscreen framebuffer");
+        return false;
     }
     const int pixel_bytes = fb->color_format == kColorFormat16 ? 8 : 4;
     Py_ssize_t needed = (Py_ssize_t)fb->width * (Py_ssize_t)fb->height * pixel_bytes;
-    if (pybuf.len < needed) {
-        PyBuffer_Release(&pybuf);
+    if (dst_len < needed) {
         PyErr_Format(PyExc_ValueError,
                      "Output buffer too small: have %zd need %zd",
-                     pybuf.len, needed);
-        return NULL;
+                     dst_len, needed);
+        return false;
     }
 
-    // Staging buffer (host-visible).
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size = (VkDeviceSize)needed;
@@ -413,81 +450,114 @@ PyObject* vulkan_read_framebuffer(PyObject* self, PyObject* args, PyObject* kwds
     VmaAllocation stagingAlloc = VK_NULL_HANDLE;
     VmaAllocationInfo sinfo{};
     if (vmaCreateBuffer(ctx->allocator, &bi, &ai, &staging, &stagingAlloc, &sinfo) != VK_SUCCESS) {
-        PyBuffer_Release(&pybuf);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create readback staging buffer");
-        return NULL;
+        return false;
     }
 
-    // One-shot command buffer for the image -> buffer copy.
     VkCommandBufferAllocateInfo cmd_ai{};
     cmd_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cmd_ai.commandPool = ctx->command_pool;
     cmd_ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmd_ai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(ctx->device, &cmd_ai, &cmd);
+    VkResult cmd_res = vkAllocateCommandBuffers(ctx->device, &cmd_ai, &cmd);
+    if (cmd_res != VK_SUCCESS) {
+        vmaDestroyBuffer(ctx->allocator, staging, stagingAlloc);
+        PyErr_SetString(PyExc_RuntimeError, "Failed to allocate readback command buffer");
+        return false;
+    }
 
     VkCommandBufferBeginInfo cbi{};
     cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &cbi);
+    cmd_res = vkBeginCommandBuffer(cmd, &cbi);
+    if (cmd_res == VK_SUCCESS) {
+        if (fb->color_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            transition_image_layout(cmd, fb->color_image,
+                                    fb->color_layout,
+                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                    VK_IMAGE_ASPECT_COLOR_BIT);
+            fb->color_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            fb->color_texture.current_layout = fb->color_layout;
+        }
 
-    // The render pass leaves the image in TRANSFER_SRC_OPTIMAL, so usually
-    // no transition is needed -- but be defensive (capture may be called
-    // without a frame having drawn to this FB yet).
-    if (fb->color_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-        transition_image_layout(cmd, fb->color_image,
-                                fb->color_layout,
-                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                VK_IMAGE_ASPECT_COLOR_BIT);
-        fb->color_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        fb->color_texture.current_layout = fb->color_layout;
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = {0, 0, 0};
+        region.imageExtent = {fb->width, fb->height, 1};
+        vkCmdCopyImageToBuffer(cmd, fb->color_image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               staging, 1, &region);
+
+        cmd_res = vkEndCommandBuffer(cmd);
+    }
+    if (cmd_res == VK_SUCCESS) {
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        cmd_res = vkQueueSubmit(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
+        if (cmd_res == VK_SUCCESS) {
+            Py_BEGIN_ALLOW_THREADS
+            cmd_res = vkQueueWaitIdle(ctx->graphics_queue);
+            Py_END_ALLOW_THREADS
+        }
+    }
+    if (cmd_res != VK_SUCCESS) {
+        vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &cmd);
+        vmaDestroyBuffer(ctx->allocator, staging, stagingAlloc);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Framebuffer readback submission failed (VkResult %d)",
+                     static_cast<int>(cmd_res));
+        return false;
     }
 
-    VkBufferImageCopy region{};
-    region.bufferOffset = 0;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.mipLevel = 0;
-    region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = 1;
-    region.imageOffset = {0, 0, 0};
-    region.imageExtent = {fb->width, fb->height, 1};
-    vkCmdCopyImageToBuffer(cmd, fb->color_image,
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           staging, 1, &region);
-
-    vkEndCommandBuffer(cmd);
-
-    VkSubmitInfo submit{};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &cmd;
-    vkQueueSubmit(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
-    vkQueueWaitIdle(ctx->graphics_queue);
-
-    // HOST_ACCESS_RANDOM steers VMA toward cached memory, which may be
-    // non-coherent. Memory must be mapped before invalidation.
     void* mapped = sinfo.pMappedData;
     const bool mapped_here = mapped == nullptr;
     if (mapped_here &&
         vmaMapMemory(ctx->allocator, stagingAlloc, &mapped) != VK_SUCCESS) {
         vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &cmd);
         vmaDestroyBuffer(ctx->allocator, staging, stagingAlloc);
-        PyBuffer_Release(&pybuf);
         PyErr_SetString(PyExc_RuntimeError,
                         "Failed to map framebuffer readback buffer");
-        return NULL;
+        return false;
     }
     vmaInvalidateAllocation(ctx->allocator, stagingAlloc, 0, VK_WHOLE_SIZE);
-    memcpy(pybuf.buf, mapped, needed);
+    memcpy(dst, mapped, needed);
     if (mapped_here)
         vmaUnmapMemory(ctx->allocator, stagingAlloc);
 
     vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &cmd);
     vmaDestroyBuffer(ctx->allocator, staging, stagingAlloc);
+    return true;
+}
+
+extern "C"
+PyObject* vulkan_read_framebuffer(PyObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t ctx_ptr, fb_ptr;
+    Py_buffer pybuf;
+    static const char* kwlist[] = {"context", "framebuffer", "data", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds,
+            const_cast<char*>("nnw*"), (char**)kwlist,
+            &ctx_ptr, &fb_ptr, &pybuf))
+        return NULL;
+
+    if (!ctx_ptr) {
+        PyBuffer_Release(&pybuf);
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
+    bool ok = read_offscreen_framebuffer_internal(ctx, fb, pybuf.buf, pybuf.len);
     PyBuffer_Release(&pybuf);
+    if (!ok) return NULL;
 
     Py_RETURN_NONE;
 }
@@ -504,20 +574,42 @@ PyObject* vulkan_copy_framebuffer_to_image(PyObject* self, PyObject* args, PyObj
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "nnKi", (char**)kwlist,
                                      &ctx_ptr, &fb_ptr, &image_handle, &format))
         return NULL;
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
     if (!fb || !ctx->live_offscreens.count(fb) || !image_handle || ctx->in_frame) {
         PyErr_SetString(PyExc_ValueError, "Complete the eye frame before copying to OpenXR");
         return NULL;
     }
-    // A raw compatible-format copy preserves ChimeraX's gamma-encoded
-    // colors. Vulkan rendering directly into an sRGB target would encode
-    // them twice; the XR compositor performs the required sRGB decode.
-    if (fb->color_format != VK_FORMAT_R8G8B8A8_UNORM ||
-            format != VK_FORMAT_R8G8B8A8_SRGB) {
-        PyErr_SetString(PyExc_ValueError, "OpenXR eye copy requires RGBA8 to sRGB RGBA8");
+    // Negotiate across standard OpenXR Vulkan swapchain formats:
+    //  - RGBA8_SRGB (43) / RGBA8_UNORM (37) with matching RGBA8 source use a
+    //    raw bit-preserving vkCmdCopyImage (avoids double-gamma encoding).
+    //  - BGRA8_SRGB (50) / BGRA8_UNORM (44) / RGBA16F (97) or format-mismatched
+    //    sources use vkCmdBlitImage so channel swizzle / precision conversion
+    //    happens on the GPU.
+    const VkFormat dst_format = static_cast<VkFormat>(format);
+    const bool supported_dst = (
+        dst_format == VK_FORMAT_R8G8B8A8_SRGB ||
+        dst_format == VK_FORMAT_B8G8R8A8_SRGB ||
+        dst_format == VK_FORMAT_R8G8B8A8_UNORM ||
+        dst_format == VK_FORMAT_B8G8R8A8_UNORM ||
+        dst_format == VK_FORMAT_R16G16B16A16_SFLOAT
+    );
+    if (!supported_dst) {
+        PyErr_Format(PyExc_ValueError,
+                     "Unsupported OpenXR Vulkan swapchain format %d", format);
         return NULL;
     }
+    const bool raw_copy = (
+        (fb->color_format == VK_FORMAT_R8G8B8A8_UNORM &&
+         (dst_format == VK_FORMAT_R8G8B8A8_SRGB ||
+          dst_format == VK_FORMAT_R8G8B8A8_UNORM)) ||
+        (fb->color_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+         dst_format == VK_FORMAT_R16G16B16A16_SFLOAT)
+    );
     VkCommandBufferAllocateInfo ai{};
     ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     ai.commandPool = ctx->command_pool;
@@ -539,13 +631,29 @@ PyObject* vulkan_copy_framebuffer_to_image(PyObject* self, PyObject* args, PyObj
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
         transition_image_layout(command, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-        VkImageCopy region{};
-        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.srcSubresource.layerCount = 1;
-        region.dstSubresource = region.srcSubresource;
-        region.extent = {fb->width, fb->height, 1};
-        vkCmdCopyImage(command, fb->color_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        if (raw_copy) {
+            VkImageCopy region{};
+            region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.srcSubresource.layerCount = 1;
+            region.dstSubresource = region.srcSubresource;
+            region.extent = {fb->width, fb->height, 1};
+            vkCmdCopyImage(command, fb->color_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        } else {
+            VkImageBlit blit{};
+            blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            blit.srcSubresource.layerCount = 1;
+            blit.srcOffsets[0] = {0, 0, 0};
+            blit.srcOffsets[1] = {static_cast<int32_t>(fb->width),
+                                  static_cast<int32_t>(fb->height), 1};
+            blit.dstSubresource = blit.srcSubresource;
+            blit.dstOffsets[0] = {0, 0, 0};
+            blit.dstOffsets[1] = {static_cast<int32_t>(fb->width),
+                                  static_cast<int32_t>(fb->height), 1};
+            vkCmdBlitImage(command, fb->color_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &blit, VK_FILTER_NEAREST);
+        }
         transition_image_layout(command, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
         result = vkEndCommandBuffer(command);
@@ -572,6 +680,90 @@ PyObject* vulkan_copy_framebuffer_to_image(PyObject* self, PyObject* args, PyObj
     Py_RETURN_NONE;
 }
 
+// Copy an offscreen framebuffer's color image into an owned 2D VulkanTexture
+// while leaving the framebuffer in TRANSFER_SRC_OPTIMAL (so SteamVR can keep
+// reading the submitted eye image without a layout hazard while the desktop
+// mirror samples the copied texture).
+extern "C"
+PyObject* vulkan_copy_framebuffer_to_texture(PyObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t ctx_ptr, fb_ptr, tex_ptr;
+    static const char* kwlist[] = {"context", "framebuffer", "texture", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "nnn", (char**)kwlist,
+                                     &ctx_ptr, &fb_ptr, &tex_ptr))
+        return NULL;
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    OffscreenFramebuffer* fb = reinterpret_cast<OffscreenFramebuffer*>(fb_ptr);
+    void* raw_tex = reinterpret_cast<void*>(tex_ptr);
+    if (!fb || !ctx->live_offscreens.count(fb) || !is_owned_texture(raw_tex) || ctx->in_frame) {
+        PyErr_SetString(PyExc_ValueError, "Invalid framebuffer or texture for mirror copy");
+        return NULL;
+    }
+    TextureWithDevice* dst = static_cast<TextureWithDevice*>(raw_tex);
+    if (dst->width != fb->width || dst->height != fb->height || dst->dimension != 2) {
+        PyErr_SetString(PyExc_ValueError, "Mirror texture dimensions do not match framebuffer");
+        return NULL;
+    }
+
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = ctx->command_pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkResult result = vkAllocateCommandBuffers(ctx->device, &ai, &command);
+    if (result != VK_SUCCESS) {
+        PyErr_SetString(PyExc_RuntimeError, "Could not allocate mirror copy command buffer");
+        return NULL;
+    }
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    result = vkBeginCommandBuffer(command, &bi);
+    if (result == VK_SUCCESS) {
+        if (fb->color_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            transition_image_layout(command, fb->color_image, fb->color_layout,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        transition_image_layout(command, dst->image, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkImageCopy region{};
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.srcSubresource.layerCount = 1;
+        region.dstSubresource = region.srcSubresource;
+        region.extent = {fb->width, fb->height, 1};
+        vkCmdCopyImage(command, fb->color_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        transition_image_layout(command, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        result = vkEndCommandBuffer(command);
+    }
+    if (result == VK_SUCCESS) {
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &command;
+        result = vkQueueSubmit(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
+        if (result == VK_SUCCESS) {
+            Py_BEGIN_ALLOW_THREADS
+            result = vkQueueWaitIdle(ctx->graphics_queue);
+            Py_END_ALLOW_THREADS
+        }
+    }
+    vkFreeCommandBuffers(ctx->device, ctx->command_pool, 1, &command);
+    if (result != VK_SUCCESS) {
+        PyErr_Format(PyExc_RuntimeError, "Mirror copy failed (VkResult %d)", (int)result);
+        return NULL;
+    }
+    fb->color_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    fb->color_texture.current_layout = fb->color_layout;
+    dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    Py_RETURN_NONE;
+}
+
 // Read the snapshot copied immediately before the most recent presentation.
 // A presented swapchain image is owned by the presentation engine and cannot
 // legally be transitioned for a direct copy until it is acquired again.
@@ -584,7 +776,19 @@ PyObject* vulkan_read_screen(PyObject* self, PyObject* args, PyObject* kwds) {
             const_cast<char*>("nw*"), (char**)kwlist, &ctx_ptr, &pybuf))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyBuffer_Release(&pybuf);
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    if (ctx->headless && ctx->headless_target != nullptr) {
+        bool ok = read_offscreen_framebuffer_internal(
+            ctx, ctx->headless_target, pybuf.buf, pybuf.len);
+        PyBuffer_Release(&pybuf);
+        if (!ok) return NULL;
+        Py_RETURN_NONE;
+    }
     const uint32_t index = ctx->last_presented_image_index;
     const uint32_t width = ctx->swapchain_extent.width;
     const uint32_t height = ctx->swapchain_extent.height;
@@ -602,7 +806,17 @@ PyObject* vulkan_read_screen(PyObject* self, PyObject* args, PyObject* kwds) {
     // Finish the copy recorded by end_frame.  The current frame, if one is
     // being recorded, has not been submitted and therefore cannot deadlock
     // this wait.
-    vkQueueWaitIdle(ctx->graphics_queue);
+    VkResult wait_res;
+    Py_BEGIN_ALLOW_THREADS
+    wait_res = vkQueueWaitIdle(ctx->graphics_queue);
+    Py_END_ALLOW_THREADS
+    if (wait_res != VK_SUCCESS) {
+        PyBuffer_Release(&pybuf);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed waiting for Vulkan screen snapshot (VkResult %d)",
+                     static_cast<int>(wait_res));
+        return NULL;
+    }
     VmaAllocation allocation = ctx->screen_readback_allocations[index];
     void* mapped = nullptr;
     if (vmaMapMemory(ctx->allocator, allocation, &mapped) != VK_SUCCESS) {

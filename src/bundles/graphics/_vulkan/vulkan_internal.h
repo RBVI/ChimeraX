@@ -10,6 +10,9 @@
 #define CHIMERAX_VULKAN_INTERNAL_H
 
 #include <vulkan/vulkan.h>
+#ifdef __APPLE__
+#include <vulkan/vulkan_metal.h>
+#endif
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -125,6 +128,21 @@ struct VulkanBuffer {
     VkDeviceSize  size;
 };
 
+// Per-frame persistently-mapped linear UBO arena. Eliminates thousands of
+// per-draw VMA buffer allocations/destructions per frame (especially during
+// multishadow passes). Reset to offset 0 at begin_frame after the frame fence.
+struct UniformRingChunk {
+    VulkanBuffer  buf;
+    void*         mapped;
+    VkDeviceSize  capacity;
+    VkDeviceSize  offset;
+};
+
+struct UniformRing {
+    std::vector<UniformRingChunk> chunks;
+    size_t                        active_chunk;
+};
+
 // Allocator-aware buffer wrapper used by vulkan_buffer.cpp. Lives here so
 // the deferred-deletion queue can free it without a back-reference to the
 // .cpp file. Carries the owning context so destroy_buffer can route the
@@ -162,6 +180,7 @@ struct VulkanTexture {
     uint32_t      height;
     uint32_t      depth;        // 1 for 1D / 2D textures, >1 for 3D
     uint32_t      dimension;    // 1, 2, or 3
+    uint32_t      layer_count;  // 1 normally, 6 for cubemaps
     VkImageLayout current_layout;
 };
 
@@ -184,8 +203,12 @@ struct WindowSwapchainState {
     uint32_t                  last_presented_image_index;
     VulkanTexture             depth_image;
     VkRenderPass              main_render_pass;
+    VkRenderPass              swapchain_render_passes[4];
     VkRenderPass              depth_only_render_pass;
     std::vector<VkFramebuffer> swapchain_framebuffers;
+    VkPresentModeKHR          present_mode;
+    bool                      swapchain_suboptimal;
+    bool                      swapchain_abandoned;
     uint32_t                  width;
     uint32_t                  height;
 };
@@ -197,18 +220,35 @@ struct TextureWithDevice : VulkanTexture {
     VulkanContext* ctx;
 };
 
+// Registry of owned TextureWithDevice* wrappers so update/read/destroy can
+// distinguish valid owned textures from stale or non-owning VulkanTexture*
+// handles (offscreen color, scene depth wrapper, OIT textures) before
+// dereferencing TextureWithDevice fields.
+void register_owned_texture(TextureWithDevice* tex);
+bool is_owned_texture(const void* ptr);
+void unregister_owned_texture(TextureWithDevice* tex);
+
 // Per-frame deferred-deletion queue. Populated as objects are released
 // during recording, drained at begin_frame after the corresponding fence
 // has signalled (i.e. the GPU is finished with that frame's commands).
 struct OffscreenFramebuffer;
 void destroy_offscreen_resource_internal(VulkanContext* ctx,
                                          OffscreenFramebuffer* framebuffer);
+OffscreenFramebuffer* create_offscreen_framebuffer_internal(
+    VulkanContext* ctx, uint32_t width, uint32_t height, bool alpha, int color_bits);
+bool read_offscreen_framebuffer_internal(
+    VulkanContext* ctx, OffscreenFramebuffer* fb, void* dst, Py_ssize_t dst_len);
+void destroy_accel_struct_deferred(VulkanContext* ctx, void* accel_struct);
 struct PendingDeletes {
-    std::vector<VkFramebuffer>          framebuffers;
-    std::vector<VkRenderPass>           render_passes;
-    std::vector<BufferWithAllocator*>   buffers;
-    std::vector<TextureWithDevice*>     textures;
-    std::vector<OffscreenFramebuffer*>  offscreens;
+    std::vector<VkFramebuffer>                    framebuffers;
+    std::vector<VkRenderPass>                     render_passes;
+    std::vector<VkImageView>                      image_views;
+    std::vector<VkSampler>                        samplers;
+    std::vector<std::pair<VkImage, VmaAllocation>> images;
+    std::vector<BufferWithAllocator*>             buffers;
+    std::vector<TextureWithDevice*>               textures;
+    std::vector<OffscreenFramebuffer*>            offscreens;
+    std::vector<void*>                            accel_structs;
 };
 
 // ---------------------------------------------------------------------------
@@ -226,8 +266,7 @@ struct VkRtaoPipelineState {
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout      pipeline_layout;
     VkPipeline            pipeline;
-    VkDescriptorPool      descriptor_pool;
-    VkDescriptorSet       sets[MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorPool      descriptor_pools[MAX_FRAMES_IN_FLIGHT];
     VkSampler             sampler;
     bool                  compiled;
 };
@@ -236,11 +275,18 @@ struct VkPathTracerPipelineState {
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout      pipeline_layout;
     VkPipeline            pipeline;
-    VkDescriptorPool      descriptor_pool;
-    VkDescriptorSet       sets[MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorPool      descriptor_pools[MAX_FRAMES_IN_FLIGHT];
     VkSampler             sampler;
     VkBuffer              dummy_buffer;
     VmaAllocation         dummy_buffer_alloc;
+    bool                  compiled;
+};
+
+struct VkBlendPipelineState {
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout      pipeline_layout;
+    VkPipeline            pipeline;
+    VkDescriptorPool      descriptor_pool;
     bool                  compiled;
 };
 
@@ -353,8 +399,9 @@ struct VulkanContext {
     // refreshed on every call. Never routed through destroy_texture.
     VulkanTexture* depth_texture_wrapper;
 
-    // Main render pass and framebuffers (one per swapchain image)
+    // Main render pass, cached (load_color | load_depth<<1) variants, and framebuffers
     VkRenderPass              main_render_pass;
+    VkRenderPass              swapchain_render_passes[4];
     VkRenderPass              depth_only_render_pass;
     std::vector<VkFramebuffer> swapchain_framebuffers;
 
@@ -487,17 +534,56 @@ struct VulkanContext {
 
     VkRtaoPipelineState       rtao_pipeline;
     VkPathTracerPipelineState pathtracer_pipeline;
+    VkBlendPipelineState      blend_2d_pipeline;
+    VkBlendPipelineState      blend_3d_pipeline;
     std::unordered_set<void*> live_accel_structs;
 
     // Currently bound state (for deferred binding)
     VulkanBuffer*   bound_vertex_buffers[16];  // indexed by binding
     VulkanBuffer*   bound_ubo_buffers[MAX_UBO_BINDINGS];
+    VkDeviceSize    bound_ubo_offsets[MAX_UBO_BINDINGS];
+    VkDeviceSize    bound_ubo_ranges[MAX_UBO_BINDINGS];
     VulkanTexture*  bound_textures[MAX_TEXTURE_BINDINGS];
     bool            descriptor_dirty;
 
     // Size
     uint32_t width;
     uint32_t height;
+
+    // Headless context (no window/surface/swapchain; renders to headless_target)
+    bool                  headless;
+    OffscreenFramebuffer* headless_target;
+
+    // Viewport depth range (defaults to [0.0, 1.0])
+    float viewport_min_depth;
+    float viewport_max_depth;
+    // Dynamic blend constant color (for blend_add)
+    float blend_constants[4];
+    // Dynamic line width (clamped to device lineWidthRange)
+    float line_width;
+
+    // Device feature flags & limits enabled/queried at creation
+    bool         independent_blend_supported;
+    bool         wide_lines_supported;
+    float        max_line_width;
+    float        max_point_size;
+    VkDeviceSize min_ubo_offset_alignment;
+
+    // Lazy screen readback toggle: avoids copying full swapchain frames to
+    // host memory every frame unless a caller (MotionBlur/CrossFade/read_screen)
+    // opts in.
+    bool screen_readback_enabled;
+
+    // Per-frame linear UBO ring arenas (one per frame in flight).
+    UniformRing uniform_rings[MAX_FRAMES_IN_FLIGHT];
+
+#ifdef __APPLE__
+    // Dedicated VMA pool with VkExportMetalObjectCreateInfoEXT chained into
+    // VkMemoryAllocateInfo so VK_EXT_metal_objects buffer exports satisfy the
+    // strict Vulkan spec on KosmicKrisp and validation layers.
+    VkExportMetalObjectCreateInfoEXT metal_buffer_export_info;
+    VmaPool                          metal_export_buffer_pool;
+#endif
 
     // Pending viewport/scissor state. set_viewport() can be called outside a
     // frame; the commands must only be emitted while the cmd buffer is in
@@ -575,8 +661,11 @@ static inline VulkanContext* get_vulkan_context(PyObject* args, PyObject* kwds) 
 // for sampling in pass A is rendered into during pass B (otherwise the
 // descriptor's recorded layout would conflict with the attachment usage).
 inline void reset_descriptor_bindings(VulkanContext* ctx) {
-    for (uint32_t i = 0; i < MAX_UBO_BINDINGS; ++i)
+    for (uint32_t i = 0; i < MAX_UBO_BINDINGS; ++i) {
         ctx->bound_ubo_buffers[i] = nullptr;
+        ctx->bound_ubo_offsets[i] = 0;
+        ctx->bound_ubo_ranges[i] = 0;
+    }
     for (uint32_t i = 0; i < MAX_TEXTURE_BINDINGS; ++i)
         ctx->bound_textures[i] = nullptr;
     ctx->descriptor_dirty = true;
@@ -619,6 +708,18 @@ inline void flush_pending_deletes(VulkanContext* ctx, PendingDeletes& pd) {
         vkDestroyRenderPass(ctx->device, rp, nullptr);
     pd.render_passes.clear();
 
+    for (VkImageView iv : pd.image_views)
+        vkDestroyImageView(ctx->device, iv, nullptr);
+    pd.image_views.clear();
+
+    for (VkSampler s : pd.samplers)
+        vkDestroySampler(ctx->device, s, nullptr);
+    pd.samplers.clear();
+
+    for (auto& img : pd.images)
+        vmaDestroyImage(ctx->allocator, img.first, img.second);
+    pd.images.clear();
+
     for (BufferWithAllocator* bwa : pd.buffers) {
         vmaDestroyBuffer(bwa->allocator, bwa->base.buffer, bwa->base.allocation);
         delete bwa;
@@ -635,6 +736,9 @@ inline void flush_pending_deletes(VulkanContext* ctx, PendingDeletes& pd) {
     for (OffscreenFramebuffer* fb : pd.offscreens)
         destroy_offscreen_resource_internal(ctx, fb);
     pd.offscreens.clear();
+    for (void* as : pd.accel_structs)
+        destroy_accel_struct_deferred(ctx, as);
+    pd.accel_structs.clear();
 }
 
 // Drain EVERY per-frame deletion queue. Only valid right after
@@ -678,13 +782,25 @@ VkDescriptorPool create_frame_descriptor_pool(VulkanContext* ctx);
 VkShaderModule create_shader_module(VulkanContext* ctx, const uint32_t* code, size_t size);
 void transition_image_layout(VkCommandBuffer cmd, VkImage image,
                              VkImageLayout old_layout, VkImageLayout new_layout,
-                             VkImageAspectFlags aspect);
+                             VkImageAspectFlags aspect,
+                             uint32_t layer_count = 1);
+bool format_supports_linear_filter(VulkanContext* ctx, VkFormat format);
+bool compile_compute_glsl(const char* source, const char* source_name,
+                          std::vector<uint32_t>& spirv, std::string& error);
+void destroy_blend_resources(VulkanContext* ctx);
+void reset_uniform_ring(VulkanContext* ctx, uint32_t frame_index);
+void destroy_uniform_rings(VulkanContext* ctx);
+void reset_rt_descriptor_pools(VulkanContext* ctx, uint32_t frame_index);
 void create_dummy_resources(VulkanContext* ctx);
 void destroy_dummy_resources(VulkanContext* ctx);
 void destroy_oit_resources_internal(VulkanContext* ctx);
 void destroy_raytracing_resources(VulkanContext* ctx);
 void destroy_offscreen_resource_internal(VulkanContext* ctx,
                                          OffscreenFramebuffer* framebuffer);
+OffscreenFramebuffer* create_offscreen_framebuffer_internal(
+    VulkanContext* ctx, uint32_t width, uint32_t height, bool alpha, int color_bits);
+bool read_offscreen_framebuffer_internal(
+    VulkanContext* ctx, OffscreenFramebuffer* fb, void* dst, Py_ssize_t dst_len);
 // Fill `info` with the dummy view+sampler appropriate for set-1 binding `i`.
 void dummy_image_info_for_binding(VulkanContext* ctx, uint32_t binding,
                                   VkDescriptorImageInfo& info);

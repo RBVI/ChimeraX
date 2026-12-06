@@ -172,7 +172,7 @@ PyObject* metal_rt_init(PyObject* self, PyObject* args, PyObject* kwds) {
 
     if (!deviceInfo.mtlDevice) {
         PyErr_SetString(PyExc_RuntimeError,
-                        "Failed to export MTLDevice from MoltenVK");
+                        "Failed to export MTLDevice via VK_EXT_metal_objects");
         return NULL;
     }
 
@@ -187,7 +187,7 @@ PyObject* metal_rt_init(PyObject* self, PyObject* args, PyObject* kwds) {
 
     if (!queueInfo.mtlCommandQueue) {
         PyErr_SetString(PyExc_RuntimeError,
-                        "Failed to export MTLCommandQueue from MoltenVK");
+                        "Failed to export MTLCommandQueue via VK_EXT_metal_objects");
         return NULL;
     }
 
@@ -251,13 +251,17 @@ PyObject* metal_rt_export_texture(PyObject* self, PyObject* args, PyObject* kwds
     MetalRTContext* ctx = reinterpret_cast<MetalRTContext*>(ctx_ptr);
     VulkanTexture* vk_tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
 
-    // Export the VkImage as MTLTexture.
+    // Export the VkImage as MTLTexture using the matching aspect plane
+    // (DEPTH for depth buffers like the scene depth copy, COLOR otherwise).
     VkExportMetalTextureInfoEXT texInfo{};
     texInfo.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;
     texInfo.image = vk_tex->image;
     texInfo.imageView = VK_NULL_HANDLE;
     texInfo.bufferView = VK_NULL_HANDLE;
-    texInfo.plane = VK_IMAGE_ASPECT_COLOR_BIT;
+    const bool is_depth = (vk_tex->format == VK_FORMAT_D32_SFLOAT ||
+                           vk_tex->format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+    texInfo.plane = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                             : VK_IMAGE_ASPECT_COLOR_BIT;
     texInfo.mtlTexture = nil;
 
     VkExportMetalObjectsInfoEXT exportInfo{};

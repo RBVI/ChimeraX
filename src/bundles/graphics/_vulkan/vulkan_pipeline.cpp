@@ -59,6 +59,13 @@ static bool compile_glsl_cached(const char* source, shaderc_shader_kind kind,
     return true;
 }
 
+bool compile_compute_glsl(const char* source, const char* source_name,
+                          std::vector<uint32_t>& spirv, std::string& error)
+{
+    return compile_glsl_cached(source, shaderc_glsl_compute_shader,
+                               source_name, spirv, error);
+}
+
 // ---------------------------------------------------------------------------
 //  Create a graphics pipeline from GLSL vertex and fragment shader sources.
 // ---------------------------------------------------------------------------
@@ -89,6 +96,8 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     int use_active_render_pass = 0; // create against the currently active
                                     // offscreen/color-only render pass.
     int blending = 1;
+    int blend_add = 0;        // 1 = additive constant-color blend (blend_add(f))
+    int depth_compare_op = 3; // VkCompareOp: 1=LESS, 3=LESS_OR_EQUAL, 4=GREATER, 6=GREATER_OR_EQUAL
     static const char* kwlist[] = {"context", "vert_source", "frag_source",
                                    "has_depth", "constants",
                                    "depth_only", "color_write",
@@ -96,15 +105,21 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
                                    "blend_op_max", "blend_premult",
                                    "depth_write", "topology",
                                    "oit_mode", "use_active_render_pass",
-                                   "blending", NULL};
+                                   "blending", "blend_add",
+                                   "depth_compare_op", NULL};
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            const_cast<char*>("nssiO|iiiiiiiiiii"), (char**)kwlist,
+            const_cast<char*>("nssiO|iiiiiiiiiiiii"), (char**)kwlist,
             &ctx_ptr, &vert_source, &frag_source, &has_depth,
             &constants, &depth_only, &color_write, &instance_colors,
             &face_culling, &blend_op_max, &blend_premult, &depth_write,
-            &topology, &oit_mode, &use_active_render_pass, &blending))
+            &topology, &oit_mode, &use_active_render_pass, &blending,
+            &blend_add, &depth_compare_op))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VK_TRACE("create_pipeline has_depth=%d depth_only=%d color_write=%d instance_colors=%d face_culling=%d blend_max=%d premult=%d depth_write=%d topology=%d",
              has_depth, depth_only, color_write, instance_colors, face_culling,
@@ -290,14 +305,24 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     // ------------------------------------------------------------------
     //  Depth/stencil state.
     // ------------------------------------------------------------------
+    VkCompareOp vk_compare_op = VK_COMPARE_OP_LESS_OR_EQUAL;
+    switch (depth_compare_op) {
+        case 0: vk_compare_op = VK_COMPARE_OP_NEVER; break;
+        case 1: vk_compare_op = VK_COMPARE_OP_LESS; break;
+        case 2: vk_compare_op = VK_COMPARE_OP_EQUAL; break;
+        case 3: vk_compare_op = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+        case 4: vk_compare_op = VK_COMPARE_OP_GREATER; break;
+        case 5: vk_compare_op = VK_COMPARE_OP_NOT_EQUAL; break;
+        case 6: vk_compare_op = VK_COMPARE_OP_GREATER_OR_EQUAL; break;
+        case 7: vk_compare_op = VK_COMPARE_OP_ALWAYS; break;
+        default: vk_compare_op = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+    }
+
     VkPipelineDepthStencilStateCreateInfo depth_stencil{};
     depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     depth_stencil.depthTestEnable = has_depth ? VK_TRUE : VK_FALSE;
     depth_stencil.depthWriteEnable = (has_depth && depth_write) ? VK_TRUE : VK_FALSE;
-    // LESS_OR_EQUAL so a depth pre-pass + color pass workflow (which writes
-    // identical frag_depth values in both passes) doesn't reject the color
-    // pass for fragments that exactly match the prepass-written depth.
-    depth_stencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    depth_stencil.depthCompareOp = vk_compare_op;
     depth_stencil.depthBoundsTestEnable = VK_FALSE;
     depth_stencil.stencilTestEnable = VK_FALSE;
 
@@ -307,8 +332,8 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     VkPipelineColorBlendAttachmentState blend_attachments[2] = {};
     uint32_t blend_count = 0;
 
-    if (oit_mode) {
-        // OIT accumulation: 2 color attachments.
+    if (!depth_only && oit_mode) {
+        // OIT accumulation: 2 color attachments (requires independentBlend).
         // Attachment 0 (accum, RGBA16F): additive blending.
         blend_attachments[0].blendEnable = VK_TRUE;
         blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -330,6 +355,20 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
         blend_attachments[1].alphaBlendOp = VK_BLEND_OP_ADD;
         blend_attachments[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
         blend_count = 2;
+    } else if (!depth_only && blend_add) {
+        // OpenGL blend_add(f): glBlendColor(f,f,f,f); glBlendFunc(CONSTANT_COLOR, ONE).
+        blend_attachments[0].blendEnable = blending ? VK_TRUE : VK_FALSE;
+        blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
+        blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend_attachments[0].colorBlendOp = VK_BLEND_OP_ADD;
+        blend_attachments[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
+        blend_attachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend_attachments[0].alphaBlendOp = VK_BLEND_OP_ADD;
+        blend_attachments[0].colorWriteMask = color_write
+            ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
+            : 0;
+        blend_count = 1;
     } else if (!depth_only) {
         VkBlendFactor src_factor = blend_premult
             ? VK_BLEND_FACTOR_ONE
@@ -339,7 +378,9 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
         blend_attachments[0].srcColorBlendFactor = src_factor;
         blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blend_attachments[0].colorBlendOp = blend_op;
-        blend_attachments[0].srcAlphaBlendFactor = src_factor;
+        // Match OpenGL's glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA,
+        // ONE, ONE_MINUS_SRC_ALPHA) so Porter-Duff alpha does not square src alpha.
+        blend_attachments[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blend_attachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blend_attachments[0].alphaBlendOp = blend_op;
         blend_attachments[0].colorWriteMask = color_write
@@ -356,16 +397,18 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     color_blend.pAttachments = blend_count ? blend_attachments : nullptr;
 
     // ------------------------------------------------------------------
-    //  Dynamic state: viewport and scissor.
+    //  Dynamic state: viewport, scissor, blend constants, and line width.
     // ------------------------------------------------------------------
     VkDynamicState dynamic_states[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        VK_DYNAMIC_STATE_LINE_WIDTH,
     };
 
     VkPipelineDynamicStateCreateInfo dynamic_state{};
     dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic_state.dynamicStateCount = 2;
+    dynamic_state.dynamicStateCount = 4;
     dynamic_state.pDynamicStates = dynamic_states;
 
     // ------------------------------------------------------------------
@@ -392,8 +435,14 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     }
     else if (oit_mode)
         target_render_pass = ctx->oit_render_pass;
-    else if (use_active_render_pass && !ctx->render_pass_stack.empty())
-        target_render_pass = ctx->render_pass_stack.back().render_pass;
+    else if (use_active_render_pass) {
+        if (!ctx->render_pass_stack.empty())
+            target_render_pass = ctx->render_pass_stack.back().render_pass;
+        else if (ctx->active_offscreen != nullptr)
+            target_render_pass = ctx->active_offscreen->render_pass;
+        else
+            target_render_pass = VK_NULL_HANDLE;
+    }
     if (target_render_pass == VK_NULL_HANDLE) {
         vkDestroyShaderModule(ctx->device, vert_module, nullptr);
         vkDestroyShaderModule(ctx->device, frag_module, nullptr);
@@ -442,6 +491,10 @@ PyObject* vulkan_set_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
             &ctx_ptr, &pipeline_ptr))
         return NULL;
 
+    if (!ctx_ptr || !pipeline_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context or pipeline handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanPipeline* pipeline = reinterpret_cast<VulkanPipeline*>(pipeline_ptr);
     VK_TRACE("set_pipeline %p", (void*)pipeline);

@@ -92,11 +92,11 @@ VkRenderPass create_oit_render_pass(VkDevice device) {
     attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     attachments[1].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-    // 2: depth (D32, load from opaque pass, read-only)
+    // 2: depth (D32, load from opaque pass, preserve for subsequent passes)
     attachments[2].format = kDepthFormat;
     attachments[2].samples = VK_SAMPLE_COUNT_1_BIT;
     attachments[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    attachments[2].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[2].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[2].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachments[2].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachments[2].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -122,11 +122,15 @@ VkRenderPass create_oit_render_pass(VkDevice device) {
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     deps[0].dstSubpass = 0;
     deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_SHADER_READ_BIT;
     deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     // Make accum/reveal writes visible to the composite pass's fragment
@@ -150,8 +154,50 @@ VkRenderPass create_oit_render_pass(VkDevice device) {
     rp.pDependencies = deps;
 
     VkRenderPass pass = VK_NULL_HANDLE;
-    vkCreateRenderPass(device, &rp, nullptr, &pass);
+    if (vkCreateRenderPass(device, &rp, nullptr, &pass) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
     return pass;
+}
+
+void retire_oit_deferred(VulkanContext* ctx) {
+    PendingDeletes& pd = ctx->pending_deletes[deferred_delete_slot(ctx)];
+    if (ctx->oit_framebuffer != VK_NULL_HANDLE)
+        pd.framebuffers.push_back(ctx->oit_framebuffer);
+    if (ctx->oit_render_pass != VK_NULL_HANDLE)
+        pd.render_passes.push_back(ctx->oit_render_pass);
+    if (ctx->oit_accum_view != VK_NULL_HANDLE)
+        pd.image_views.push_back(ctx->oit_accum_view);
+    if (ctx->oit_accum_image != VK_NULL_HANDLE)
+        pd.images.emplace_back(ctx->oit_accum_image, ctx->oit_accum_alloc);
+    if (ctx->oit_reveal_view != VK_NULL_HANDLE)
+        pd.image_views.push_back(ctx->oit_reveal_view);
+    if (ctx->oit_reveal_image != VK_NULL_HANDLE)
+        pd.images.emplace_back(ctx->oit_reveal_image, ctx->oit_reveal_alloc);
+    if (ctx->oit_accum_texture.sampler != VK_NULL_HANDLE)
+        pd.samplers.push_back(ctx->oit_accum_texture.sampler);
+    if (ctx->oit_reveal_texture.sampler != VK_NULL_HANDLE)
+        pd.samplers.push_back(ctx->oit_reveal_texture.sampler);
+
+    for (uint32_t i = 0; i < MAX_TEXTURE_BINDINGS; ++i) {
+        if (ctx->bound_textures[i] == &ctx->oit_accum_texture ||
+            ctx->bound_textures[i] == &ctx->oit_reveal_texture) {
+            ctx->bound_textures[i] = nullptr;
+            ctx->descriptor_dirty = true;
+        }
+    }
+
+    ctx->oit_framebuffer = VK_NULL_HANDLE;
+    ctx->oit_render_pass = VK_NULL_HANDLE;
+    ctx->oit_accum_image = VK_NULL_HANDLE;
+    ctx->oit_accum_alloc = VK_NULL_HANDLE;
+    ctx->oit_accum_view = VK_NULL_HANDLE;
+    ctx->oit_reveal_image = VK_NULL_HANDLE;
+    ctx->oit_reveal_alloc = VK_NULL_HANDLE;
+    ctx->oit_reveal_view = VK_NULL_HANDLE;
+    ctx->oit_accum_texture = {};
+    ctx->oit_reveal_texture = {};
+    ctx->oit_width = 0;
+    ctx->oit_height = 0;
 }
 
 void destroy_oit(VulkanContext* ctx) {
@@ -203,30 +249,38 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
             const_cast<char*>("nii"), (char**)kwlist, &ctx_ptr, &width, &height))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    if (width <= 0 || height <= 0) {
+        PyErr_SetString(PyExc_ValueError, "OIT size must be positive");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
 
-    // Tear down old resources if size changed. The per-begin OIT
-    // framebuffers sitting in the deferred-delete queues reference
-    // oit_accum_view / oit_reveal_view as attachments; they must be
-    // destroyed before destroy_oit tears those views down, or their
-    // later deferred destruction dereferences freed driver objects
-    // (SIGBUS in MoltenVK when resizing with a transparent scene).
+    // Tear down old resources if size changed. Never call
+    // flush_all_pending_deletes() mid-frame: that would destroy objects
+    // referenced by the currently recording command buffer. Defer retirement
+    // when recording; wait and flush only outside a frame.
     if (ctx->oit_render_pass && (ctx->oit_width != (uint32_t)width ||
                                   ctx->oit_height != (uint32_t)height)) {
-        vkDeviceWaitIdle(ctx->device);
-        flush_all_pending_deletes(ctx);
-        destroy_oit(ctx);
+        if (ctx->in_frame) {
+            retire_oit_deferred(ctx);
+        } else {
+            vkDeviceWaitIdle(ctx->device);
+            flush_all_pending_deletes(ctx);
+            destroy_oit(ctx);
+        }
     }
     if (ctx->oit_render_pass) Py_RETURN_NONE;  // Already created at this size.
-
-    ctx->oit_width = (uint32_t)width;
-    ctx->oit_height = (uint32_t)height;
 
     // Create images.
     if (!create_oit_image(ctx, width, height, kAccumFormat,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
             &ctx->oit_accum_image, &ctx->oit_accum_alloc, &ctx->oit_accum_view)) {
+        destroy_oit(ctx);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT accum image");
         return NULL;
     }
@@ -247,13 +301,6 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
         return NULL;
     }
 
-    // No framebuffer is created here. The depth attachment must be the
-    // depth buffer of whatever target is active when the pass begins
-    // (swapchain depth normally, the offscreen depth during image
-    // capture), so begin_oit_pass builds a framebuffer per use and
-    // defer-deletes it with the frame. Caching one against the swapchain
-    // depth would be the wrong size or a dangling view during capture.
-
     // Create nearest-neighbor sampler for the composite pass.
     VkSamplerCreateInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -261,18 +308,38 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
     si.minFilter = VK_FILTER_NEAREST;
     si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 
     ctx->oit_accum_texture.image = ctx->oit_accum_image;
     ctx->oit_accum_texture.image_view = ctx->oit_accum_view;
-    ctx->oit_accum_texture.width = width;
-    ctx->oit_accum_texture.height = height;
-    vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_accum_texture.sampler);
+    ctx->oit_accum_texture.format = kAccumFormat;
+    ctx->oit_accum_texture.width = static_cast<uint32_t>(width);
+    ctx->oit_accum_texture.height = static_cast<uint32_t>(height);
+    ctx->oit_accum_texture.depth = 1;
+    ctx->oit_accum_texture.dimension = 2;
+    ctx->oit_accum_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_accum_texture.sampler) != VK_SUCCESS) {
+        destroy_oit(ctx);
+        PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT accum sampler");
+        return NULL;
+    }
 
     ctx->oit_reveal_texture.image = ctx->oit_reveal_image;
     ctx->oit_reveal_texture.image_view = ctx->oit_reveal_view;
-    ctx->oit_reveal_texture.width = width;
-    ctx->oit_reveal_texture.height = height;
-    vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_reveal_texture.sampler);
+    ctx->oit_reveal_texture.format = kRevealFormat;
+    ctx->oit_reveal_texture.width = static_cast<uint32_t>(width);
+    ctx->oit_reveal_texture.height = static_cast<uint32_t>(height);
+    ctx->oit_reveal_texture.depth = 1;
+    ctx->oit_reveal_texture.dimension = 2;
+    ctx->oit_reveal_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_reveal_texture.sampler) != VK_SUCCESS) {
+        destroy_oit(ctx);
+        PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT reveal sampler");
+        return NULL;
+    }
+
+    ctx->oit_width = static_cast<uint32_t>(width);
+    ctx->oit_height = static_cast<uint32_t>(height);
 
     Py_RETURN_NONE;
 }
@@ -284,11 +351,19 @@ PyObject* vulkan_destroy_oit_resources(PyObject* self, PyObject* args, PyObject*
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
             const_cast<char*>("n"), (char**)kwlist, &ctx_ptr))
         return NULL;
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
-    vkDeviceWaitIdle(ctx->device);
-    // Queued OIT framebuffers reference the views destroy_oit removes.
-    flush_all_pending_deletes(ctx);
-    destroy_oit(ctx);
+    if (ctx->in_frame) {
+        retire_oit_deferred(ctx);
+    } else {
+        vkDeviceWaitIdle(ctx->device);
+        // Queued OIT framebuffers reference the views destroy_oit removes.
+        flush_all_pending_deletes(ctx);
+        destroy_oit(ctx);
+    }
     Py_RETURN_NONE;
 }
 
@@ -300,6 +375,10 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
             const_cast<char*>("n"), (char**)kwlist, &ctx_ptr))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     if (!ctx->in_frame || !ctx->oit_render_pass) Py_RETURN_NONE;
 
@@ -308,10 +387,12 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
     // End the current main render pass so the depth buffer is available
     // (queues its owned render pass/framebuffer for deferred deletion).
     end_active_render_pass(ctx);
+    reset_descriptor_bindings(ctx);
 
     // Attach the depth buffer of the *current* render target: the
     // swapchain depth normally, the offscreen depth during image capture.
     OffscreenFramebuffer* off = ctx->active_offscreen;
+    VkImage depth_img = off ? off->depth_image : ctx->depth_image.image;
     VkImageView depth_view = off ? off->depth_view : ctx->depth_image.image_view;
     uint32_t target_w = off ? off->width : ctx->swapchain_extent.width;
     uint32_t target_h = off ? off->height : ctx->swapchain_extent.height;
@@ -320,6 +401,21 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
                      "OIT buffers (%ux%u) do not match render target (%ux%u)",
                      ctx->oit_width, ctx->oit_height, target_w, target_h);
         return NULL;
+    }
+
+    // Ensure the shared depth attachment is in DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+    // before OIT loads it (handles all-transparent scenes or fresh targets).
+    if (!off && ctx->depth_image.current_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        transition_image_layout(frame.command_buffer, depth_img,
+                                ctx->depth_image.current_layout,
+                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                VK_IMAGE_ASPECT_DEPTH_BIT);
+        ctx->depth_image.current_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    } else if (off && off->color_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        transition_image_layout(frame.command_buffer, depth_img,
+                                VK_IMAGE_LAYOUT_UNDEFINED,
+                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                VK_IMAGE_ASPECT_DEPTH_BIT);
     }
 
     VkImageView views[3] = { ctx->oit_accum_view, ctx->oit_reveal_view, depth_view };
@@ -337,8 +433,6 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
         PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT framebuffer");
         return NULL;
     }
-    // Queue for destruction once this frame's fence has signalled.
-    ctx->pending_deletes[deferred_delete_slot(ctx)].framebuffers.push_back(framebuffer);
 
     // Begin the OIT render pass.
     VkClearValue clear_values[3] = {};
@@ -358,6 +452,13 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
     vkCmdBeginRenderPass(frame.command_buffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
     ctx->in_render_pass = true;
 
+    RenderPassState state;
+    state.render_pass = ctx->oit_render_pass;
+    state.framebuffer = framebuffer;
+    state.owns_render_pass = false;
+    state.owns_framebuffer = true;
+    ctx->render_pass_stack.push_back(state);
+
     // Re-apply viewport/scissor on the new render pass.
     if (ctx->has_viewport) {
         vkCmdSetViewport(frame.command_buffer, 0, 1, &ctx->pending_viewport);
@@ -375,16 +476,14 @@ PyObject* vulkan_end_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) {
             const_cast<char*>("n"), (char**)kwlist, &ctx_ptr))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     if (!ctx->in_frame) Py_RETURN_NONE;
 
-    FrameData& frame = ctx->frames[ctx->current_frame];
-
-    // End the OIT render pass.
-    if (ctx->in_render_pass) {
-        vkCmdEndRenderPass(frame.command_buffer);
-        ctx->in_render_pass = false;
-    }
+    end_active_render_pass(ctx);
 
     Py_RETURN_NONE;
 }
@@ -397,6 +496,10 @@ PyObject* vulkan_get_oit_textures(PyObject* self, PyObject* args, PyObject* kwds
             const_cast<char*>("n"), (char**)kwlist, &ctx_ptr))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     return Py_BuildValue("nn",
         reinterpret_cast<Py_ssize_t>(&ctx->oit_accum_texture),

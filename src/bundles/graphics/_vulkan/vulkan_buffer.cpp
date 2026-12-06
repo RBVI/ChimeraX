@@ -53,6 +53,11 @@ PyObject* vulkan_create_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
             const_cast<char*>("ny*"), (char**)kwlist, &ctx_ptr, &py_buf))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyBuffer_Release(&py_buf);
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     Py_ssize_t data_len = py_buf.len;
     VK_TRACE("create_buffer size=%zd", (Py_ssize_t)data_len);
@@ -75,6 +80,11 @@ PyObject* vulkan_create_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
     VmaAllocationCreateInfo alloc_info = {};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
     alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+#ifdef __APPLE__
+    if (ctx->metal_objects_supported && ctx->metal_export_buffer_pool != VK_NULL_HANDLE) {
+        alloc_info.pool = ctx->metal_export_buffer_pool;
+    }
+#endif
 
     VkBuffer vk_buffer;
     VmaAllocation allocation;
@@ -96,10 +106,10 @@ PyObject* vulkan_create_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
         return NULL;
     }
     memcpy(mapped, py_buf.buf, data_len);
-    vmaUnmapMemory(ctx->allocator, allocation);
     // HOST_ACCESS_SEQUENTIAL_WRITE does not guarantee a HOST_COHERENT
-    // memory type; flush so the GPU sees the writes. No-op when coherent.
+    // memory type; flush while still mapped (VUID-VkMappedMemoryRange-memory-00684).
     vmaFlushAllocation(ctx->allocator, allocation, 0, VK_WHOLE_SIZE);
+    vmaUnmapMemory(ctx->allocator, allocation);
 
     PyBuffer_Release(&py_buf);
 
@@ -130,6 +140,10 @@ PyObject* vulkan_create_mapped_buffer(PyObject* self, PyObject* args, PyObject* 
             const_cast<char*>("nn"), (char**)kwlist, &ctx_ptr, &size_bytes))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
 
     if (size_bytes <= 0) {
@@ -154,6 +168,11 @@ PyObject* vulkan_create_mapped_buffer(PyObject* self, PyObject* args, PyObject* 
     // on a non-coherent type the GPU would read stale data.
     alloc_info.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                              | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+#ifdef __APPLE__
+    if (ctx->metal_objects_supported && ctx->metal_export_buffer_pool != VK_NULL_HANDLE) {
+        alloc_info.pool = ctx->metal_export_buffer_pool;
+    }
+#endif
 
     VkBuffer vk_buffer;
     VmaAllocation allocation;
@@ -224,6 +243,12 @@ PyObject* vulkan_update_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
         VmaAllocationCreateInfo alloc_info = {};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+#ifdef __APPLE__
+        if (bwa->ctx->metal_objects_supported &&
+            bwa->ctx->metal_export_buffer_pool != VK_NULL_HANDLE) {
+            alloc_info.pool = bwa->ctx->metal_export_buffer_pool;
+        }
+#endif
 
         VkBuffer new_buffer;
         VmaAllocation new_allocation;
@@ -235,6 +260,18 @@ PyObject* vulkan_update_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
                             "Failed to allocate Vulkan buffer for update");
             return NULL;
         }
+
+        void* mapped = nullptr;
+        VkResult map_res = vmaMapMemory(bwa->allocator, new_allocation, &mapped);
+        if (map_res != VK_SUCCESS) {
+            vmaDestroyBuffer(bwa->allocator, new_buffer, new_allocation);
+            PyBuffer_Release(&py_buf);
+            PyErr_SetString(PyExc_RuntimeError, "Failed to map Vulkan buffer for update");
+            return NULL;
+        }
+        memcpy(mapped, py_buf.buf, py_buf.len);
+        vmaFlushAllocation(bwa->allocator, new_allocation, 0, VK_WHOLE_SIZE);
+        vmaUnmapMemory(bwa->allocator, new_allocation);
 
         // Hand the old handles to the deferred-delete queue via a
         // throwaway wrapper; the live wrapper keeps its identity for
@@ -249,6 +286,18 @@ PyObject* vulkan_update_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
         bwa->base.buffer = new_buffer;
         bwa->base.allocation = new_allocation;
         bwa->base.size = static_cast<VkDeviceSize>(py_buf.len);
+
+        // If this wrapper is currently bound as a UBO/SSBO, force a fresh
+        // descriptor set so subsequent draws see the orphaned new VkBuffer.
+        for (uint32_t i = 0; i < MAX_UBO_BINDINGS; ++i) {
+            if (bwa->ctx->bound_ubo_buffers[i] == &bwa->base) {
+                bwa->ctx->descriptor_dirty = true;
+                break;
+            }
+        }
+
+        PyBuffer_Release(&py_buf);
+        Py_RETURN_NONE;
     } else if (static_cast<VkDeviceSize>(py_buf.len) > bwa->base.size) {
         PyBuffer_Release(&py_buf);
         PyErr_SetString(PyExc_RuntimeError,
@@ -264,8 +313,8 @@ PyObject* vulkan_update_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
         return NULL;
     }
     memcpy(mapped, py_buf.buf, py_buf.len);
-    vmaUnmapMemory(bwa->allocator, bwa->base.allocation);
     vmaFlushAllocation(bwa->allocator, bwa->base.allocation, 0, VK_WHOLE_SIZE);
+    vmaUnmapMemory(bwa->allocator, bwa->base.allocation);
 
     PyBuffer_Release(&py_buf);
     Py_RETURN_NONE;
@@ -285,6 +334,14 @@ PyObject* vulkan_destroy_buffer(PyObject* self, PyObject* args, PyObject* kwds) 
     unregister_buffer_handle(bwa);
     if (bwa->ctx->live_buffers.erase(bwa) == 0)
         Py_RETURN_NONE;
+
+    for (uint32_t i = 0; i < MAX_UBO_BINDINGS; ++i) {
+        if (bwa->ctx->bound_ubo_buffers[i] == &bwa->base) {
+            bwa->ctx->bound_ubo_buffers[i] = nullptr;
+            bwa->ctx->bound_ubo_offsets[i] = 0;
+            bwa->ctx->descriptor_dirty = true;
+        }
+    }
 
     // Queue for destruction once any in-flight frame that could reference
     // this buffer has retired. deferred_delete_slot routes to the slot
@@ -337,11 +394,24 @@ PyObject* vulkan_set_vertex_buffer(PyObject* self, PyObject* args, PyObject* kwd
             &ctx_ptr, &buf_ptr, &index, &offset))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     BufferWithAllocator* bwa = resolve_buffer_handle(buf_ptr);
     if (!bwa)
         return NULL;
     VulkanBuffer* buf = &bwa->base;
+
+    if (index < 0 || index >= 16) {
+        PyErr_Format(PyExc_ValueError, "Vertex buffer binding %d out of range", index);
+        return NULL;
+    }
+    if (offset < 0 || static_cast<VkDeviceSize>(offset) >= buf->size) {
+        PyErr_Format(PyExc_ValueError, "Vertex buffer offset %zd out of range", offset);
+        return NULL;
+    }
 
     // Recording into the command buffer is only valid while a frame is
     // being recorded; between end_frame and begin_frame the buffer is not
@@ -367,6 +437,10 @@ PyObject* vulkan_set_descriptor_buffer(PyObject* self, PyObject* args, PyObject*
             &ctx_ptr, &buf_ptr, &index, &offset))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     BufferWithAllocator* bwa = resolve_buffer_handle(buf_ptr);
     if (!bwa)
@@ -378,13 +452,158 @@ PyObject* vulkan_set_descriptor_buffer(PyObject* self, PyObject* args, PyObject*
                      "UBO index %d out of range [0, %u)", index, MAX_UBO_BINDINGS);
         return NULL;
     }
+    if (offset < 0 || static_cast<VkDeviceSize>(offset) >= buf->size) {
+        PyErr_Format(PyExc_ValueError,
+                     "UBO offset %d out of range for buffer size %zu",
+                     offset, static_cast<size_t>(buf->size));
+        return NULL;
+    }
 
     ctx->bound_ubo_buffers[index] = buf;
+    ctx->bound_ubo_offsets[index] = static_cast<VkDeviceSize>(offset);
+    ctx->bound_ubo_ranges[index] = 0;
     ctx->descriptor_dirty = true;
     VK_TRACE("set_descriptor_buffer index=%d buf=%p size=%zd",
              index, (void*)buf, (Py_ssize_t)buf->size);
 
     Py_RETURN_NONE;
+}
+
+// ---------------------------------------------------------------------------
+//  Per-frame persistently-mapped linear UBO ring arena.
+//  Sub-allocates aligned slices inside the current frame slot's ring buffer
+//  so per-draw uniform uploads incur zero VMA allocations/destructions.
+// ---------------------------------------------------------------------------
+
+static constexpr VkDeviceSize kUniformRingChunkBytes = 2u * 1024u * 1024u;
+
+void reset_uniform_ring(VulkanContext* ctx, uint32_t frame_index) {
+    if (frame_index >= MAX_FRAMES_IN_FLIGHT)
+        return;
+    UniformRing& ring = ctx->uniform_rings[frame_index];
+    for (auto& chunk : ring.chunks)
+        chunk.offset = 0;
+    ring.active_chunk = 0;
+}
+
+void destroy_uniform_rings(VulkanContext* ctx) {
+    for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+        UniformRing& ring = ctx->uniform_rings[f];
+        for (auto& chunk : ring.chunks) {
+            if (chunk.buf.buffer != VK_NULL_HANDLE) {
+                vmaDestroyBuffer(ctx->allocator, chunk.buf.buffer, chunk.buf.allocation);
+            }
+        }
+        ring.chunks.clear();
+        ring.active_chunk = 0;
+    }
+}
+
+static UniformRingChunk* alloc_uniform_ring_chunk(VulkanContext* ctx,
+                                                  UniformRing& ring,
+                                                  VkDeviceSize min_bytes) {
+    VkDeviceSize cap = std::max(kUniformRingChunkBytes, min_bytes);
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = cap;
+    bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+             | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                     | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+    UniformRingChunk chunk{};
+    VmaAllocationInfo vma_info{};
+    if (vmaCreateBuffer(ctx->allocator, &bi, &ai,
+                        &chunk.buf.buffer, &chunk.buf.allocation,
+                        &vma_info) != VK_SUCCESS) {
+        return nullptr;
+    }
+    chunk.buf.size = cap;
+    chunk.mapped = vma_info.pMappedData;
+    chunk.capacity = cap;
+    chunk.offset = 0;
+    ring.chunks.push_back(chunk);
+    return &ring.chunks.back();
+}
+
+extern "C"
+PyObject* vulkan_upload_uniform(PyObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t ctx_ptr;
+    int index;
+    Py_buffer py_buf;
+    static const char* kwlist[] = {"context", "index", "data", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds,
+            const_cast<char*>("niy*"), (char**)kwlist,
+            &ctx_ptr, &index, &py_buf))
+        return NULL;
+
+    if (!ctx_ptr) {
+        PyBuffer_Release(&py_buf);
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    if (index < 0 || index >= static_cast<int>(MAX_UBO_BINDINGS)) {
+        PyBuffer_Release(&py_buf);
+        PyErr_Format(PyExc_ValueError,
+                     "UBO index %d out of range [0, %u)", index, MAX_UBO_BINDINGS);
+        return NULL;
+    }
+    if (set0_descriptor_type(static_cast<uint32_t>(index)) != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+        PyBuffer_Release(&py_buf);
+        PyErr_Format(PyExc_ValueError, "Binding %d is not a UBO slot", index);
+        return NULL;
+    }
+    if (py_buf.len <= 0) {
+        PyBuffer_Release(&py_buf);
+        PyErr_SetString(PyExc_ValueError, "Uniform data size must be positive");
+        return NULL;
+    }
+
+    VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    if (!ctx->in_frame) {
+        PyBuffer_Release(&py_buf);
+        Py_RETURN_FALSE;
+    }
+
+    const VkDeviceSize size = static_cast<VkDeviceSize>(py_buf.len);
+    const VkDeviceSize align = std::max<VkDeviceSize>(ctx->min_ubo_offset_alignment, 16);
+    const VkDeviceSize aligned_size = (size + align - 1) & ~(align - 1);
+
+    UniformRing& ring = ctx->uniform_rings[ctx->current_frame];
+    UniformRingChunk* target = nullptr;
+    while (ring.active_chunk < ring.chunks.size()) {
+        UniformRingChunk& c = ring.chunks[ring.active_chunk];
+        if (c.offset + aligned_size <= c.capacity) {
+            target = &c;
+            break;
+        }
+        ring.active_chunk++;
+    }
+    if (!target) {
+        target = alloc_uniform_ring_chunk(ctx, ring, aligned_size);
+        if (!target) {
+            PyBuffer_Release(&py_buf);
+            PyErr_SetString(PyExc_RuntimeError, "Failed to grow Vulkan uniform ring buffer");
+            return NULL;
+        }
+        ring.active_chunk = ring.chunks.size() - 1;
+    }
+
+    const VkDeviceSize offset = target->offset;
+    memcpy(static_cast<char*>(target->mapped) + offset, py_buf.buf, size);
+    target->offset += aligned_size;
+    PyBuffer_Release(&py_buf);
+
+    ctx->bound_ubo_buffers[index] = &target->buf;
+    ctx->bound_ubo_offsets[index] = offset;
+    ctx->bound_ubo_ranges[index] = size;
+    ctx->descriptor_dirty = true;
+    Py_RETURN_TRUE;
 }
 
 extern "C"
@@ -397,6 +616,10 @@ PyObject* vulkan_set_fragment_texture(PyObject* self, PyObject* args, PyObject* 
             &ctx_ptr, &tex_ptr, &index))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanTexture* tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
 
@@ -488,9 +711,14 @@ static bool flush_descriptors(VulkanContext* ctx) {
     for (uint32_t i = 0; i < MAX_UBO_BINDINGS; i++) {
         VulkanBuffer* buf = ctx->bound_ubo_buffers[i];
         if (buf) {
+            VkDeviceSize off = ctx->bound_ubo_offsets[i];
+            if (off >= buf->size) off = 0;
+            VkDeviceSize rng = ctx->bound_ubo_ranges[i];
+            if (rng == 0 || off + rng > buf->size)
+                rng = buf->size - off;
             buffer_infos[i].buffer = buf->buffer;
-            buffer_infos[i].offset = 0;
-            buffer_infos[i].range = buf->size;
+            buffer_infos[i].offset = off;
+            buffer_infos[i].range = rng;
         } else if (set0_descriptor_type(i) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             buffer_infos[i].buffer = ctx->dummy.ssbo_buffer;
             buffer_infos[i].offset = 0;
@@ -574,6 +802,15 @@ PyObject* vulkan_draw_indexed(PyObject* self, PyObject* args, PyObject* kwds) {
             &index_count, &index_offset, &instance_count))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
+    if (index_count < 0 || index_offset < 0 || instance_count < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Draw index_count, index_offset, and instance_count must be non-negative");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     BufferWithAllocator* index_bwa = resolve_buffer_handle(index_buf_ptr);
     if (!index_bwa)
@@ -582,7 +819,7 @@ PyObject* vulkan_draw_indexed(PyObject* self, PyObject* args, PyObject* kwds) {
     VK_TRACE("draw_indexed prim=%d count=%d offset=%d inst=%d in_pass=%d",
              primitive_type, index_count, index_offset, instance_count, ctx->in_render_pass ? 1 : 0);
 
-    if (!ctx->in_render_pass)
+    if (!ctx->in_render_pass || index_count == 0 || instance_count == 0)
         Py_RETURN_NONE;
 
     VkCommandBuffer cmd = ctx->frames[ctx->current_frame].command_buffer;
