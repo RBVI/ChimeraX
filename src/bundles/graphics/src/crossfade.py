@@ -170,6 +170,12 @@ class MotionBlur(Drawing):
         self.redraw_needed()
         return True
 
+    def graphics_context_changed(self):
+        v = getattr(self, 'viewer', None)
+        r = getattr(v, 'render', None) if v is not None else None
+        if r is not None and hasattr(r, 'set_screen_readback'):
+            r.set_screen_readback(True)
+
     def delete(self):
         v = getattr(self, 'viewer', None)
         r = getattr(v, 'render', None) if v is not None else None

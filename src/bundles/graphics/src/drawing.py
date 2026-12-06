@@ -1376,6 +1376,8 @@ class Drawing:
                 self.multitexture = None
         if not _orphan_tex(self.colormap):
             self.colormap = None
+        if not _orphan_tex(self.ambient_texture):
+            self.ambient_texture = None
         self._opengl_context = None
         self._attribute_changes.update(self._effects_buffers)
         self.redraw_needed(shape_changed=True)
@@ -1407,8 +1409,11 @@ class Drawing:
                 raise RuntimeError('OpenGL context make_current() raised an error during Drawing.delete()  for drawing "%s"' % self.name) from e
         else:
             # Drawing was never drawn so opengl context was not set.
+            # Avoid getattr(t, 'id') on RAL Texture, which lazily allocates a
+            # native texture (and fails if already deleted or outside device).
+            from .ral import Texture as LogicalTexture
             t = self.texture
-            if t and t.id is not None:
+            if t and not isinstance(t, LogicalTexture) and getattr(t, 'id', None) is not None:
                 raise RuntimeError("Don't have opengl context needed to delete texture from drawing '%s' because drawing was never drawn" % self.name)
         self._delete_geometry()
         self.remove_all_drawings()

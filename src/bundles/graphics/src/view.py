@@ -112,11 +112,39 @@ class View:
         self._center_of_rotation_method = "front center"
 
     def delete(self):
+        r = self._render
+        self.camera.release_graphics_resources()
+        rg = getattr(self, "_render_graph", None)
+        if rg is not None:
+            for p in (getattr(rg, "_pre_view_passes", ())
+                      + getattr(rg, "_per_view_passes", ())
+                      + getattr(rg, "_post_view_passes", ())):
+                release = getattr(p, "release_resources", None)
+                if release is not None:
+                    try:
+                        release(r)
+                    except Exception:
+                        pass
+            for name in list(rg.resources._entries.keys()):
+                tex = rg.resources.remove(name)
+                if tex is None:
+                    continue
+                if r is not None and hasattr(r, "destroy_depth_texture"):
+                    try:
+                        r.destroy_depth_texture(tex)
+                        continue
+                    except Exception:
+                        pass
+                if hasattr(tex, "delete_texture"):
+                    try:
+                        tex.delete_texture()
+                    except Exception:
+                        pass
+            del self._render_graph
         endpoint = self._render_endpoint
         if endpoint is not None:
             endpoint.close()
         else:
-            r = self._render
             if r:
                 r.delete()
                 self._render = None
@@ -180,6 +208,11 @@ class View:
         self.update_lighting = True
         self.redraw_needed = True
         self.drawing.release_graphics_resources()
+        for o in self._overlays:
+            o.release_graphics_resources()
+        rect_d = getattr(self, "_rectangle_drawing", None)
+        if rect_d is not None:
+            rect_d.release_graphics_resources()
 
     @property
     def render(self):
@@ -203,6 +236,10 @@ class View:
         pscale = endpoint.device.context.pixel_scale()
         self.silhouette.thickness = pscale
         self.highlight_thickness = pscale
+        if any(hasattr(o, "capture_image") for o in self._overlays):
+            set_rb = getattr(r, "set_screen_readback", None)
+            if set_rb is not None:
+                set_rb(True)
         self._opengl_initialized = False
         self.redraw_needed = True
 

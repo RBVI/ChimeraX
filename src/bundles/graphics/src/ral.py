@@ -302,10 +302,14 @@ class GraphicsDevice:
     def close(self):
         if self._closed:
             return
-        # Endpoints normally close themselves before their device.  Sweep any
-        # stragglers here so no renderer can retain a native context pointer
-        # after context.delete() destroys the device.
-        for endpoint in tuple(self._endpoints):
+        # Endpoints normally close themselves before their device.  Close
+        # auxiliary endpoints before the primary endpoint so releasing an
+        # auxiliary surface never encounters a promoted/destroyed primary.
+        endpoints = sorted(
+            tuple(self._endpoints),
+            key=lambda e: 1 if e.renderer is self.primary_renderer else 0,
+        )
+        for endpoint in endpoints:
             try:
                 endpoint.close()
             except Exception:
@@ -377,6 +381,14 @@ class RenderEndpoint:
         is_primary = self.device.primary_renderer is self.renderer
         try:
             if not is_primary:
+                ctx = getattr(self.renderer, "opengl_context", None)
+                if getattr(ctx, "window", None) is self.surface:
+                    primary = self.device.primary_renderer
+                    primary_win = getattr(primary, "_target_window", None)
+                    if primary is not None and primary_win is not None and primary_win is not self.surface:
+                        shared = getattr(primary, "use_shared_context", None)
+                        if shared is not None:
+                            shared(primary_win)
                 self.device.backend.release_surface(self.renderer, self.surface)
         finally:
             try:
@@ -513,9 +525,13 @@ class Texture:
         if device is not None and getattr(device.backend, "name", None) == "vulkan":
             # Update the existing VulkanTexture in place instead of bumping
             # _revision (which would destroy and recreate the VkImage).
+            # Invalidate any other devices holding a cached copy at this revision.
             existing = device.resources.get(self, "texture", self._revision)
             if existing is not None:
                 existing.reload_texture(self.data, now=now)
+                for other_dev in tuple(self._devices):
+                    if other_dev is not device:
+                        other_dev.resources.release(self, "texture")
                 return
         self._revision += 1
         if now and device is not None:

@@ -188,6 +188,9 @@ class VulkanContext:
         runtime_args = {} if runtime is None else {'runtime': runtime}
         extensions = [] if runtime is None else runtime.instance_extensions()
 
+        self._window_surfaces = {}
+        from weakref import WeakKeyDictionary
+        self._window_handles = WeakKeyDictionary()
         if self.headless:
             self._ctx = _vulkan.create_context(
                 window_handle=0,
@@ -195,7 +198,6 @@ class VulkanContext:
                 height=self.height,
                 headless=1,
             )
-            self._window_surfaces = {}
         elif sys.platform == "darwin":
             # NSView* for the CAMetalLayer-backed surface.
             window_handle = int(graphics_window.winId())
@@ -221,6 +223,7 @@ class VulkanContext:
                 self._instance = None
                 raise
             self._window_surfaces = {window_handle: (surface, True)}
+            self._remember_window_handle(graphics_window, window_handle)
         else:
             # HWND on Windows, xcb_window_t on Linux.  ChimeraX forces Qt's
             # xcb platform (XWayland under Wayland), and PySide6 does not
@@ -239,6 +242,7 @@ class VulkanContext:
                     window_handle=window_handle, instance=instance,
                     owns_instance=1, owns_surface=1, **runtime_args)
             self._window_surfaces = {window_handle: (0, True)}
+            self._remember_window_handle(graphics_window, window_handle)
         self._device_name = _vulkan.device_name(context=self._ctx)
         self._max_3d_texture_size = _vulkan.max_3d_texture_size(context=self._ctx)
 
@@ -284,14 +288,46 @@ class VulkanContext:
             self._vulkan.destroy_context(context=self._ctx)
             self._ctx = None
         self._window_surfaces.clear()
+        self._window_handles.clear()
 
     def prepare_window(self, window):
         """Attach platform Vulkan state before Qt creates a native window."""
         pass
 
+    def _remember_window_handle(self, window, window_handle):
+        handles = getattr(self, "_window_handles", None)
+        if handles is not None:
+            try:
+                handles[window] = window_handle
+                return
+            except TypeError:
+                pass
+        try:
+            setattr(window, "_chimerax_vk_window_handle", window_handle)
+        except Exception:
+            pass
+
+    def _pop_window_handle(self, window):
+        handles = getattr(self, "_window_handles", None)
+        if handles is not None:
+            try:
+                found = handles.pop(window, None)
+                if found is not None:
+                    return found
+            except TypeError:
+                pass
+        found = getattr(window, "_chimerax_vk_window_handle", None)
+        if found is not None:
+            try:
+                delattr(window, "_chimerax_vk_window_handle")
+            except Exception:
+                pass
+        return found
+
     def surface_for_window(self, window):
         """Return (VkSurfaceKHR, ownership) for another QWindow."""
         window_handle = int(window.winId())
+        self._remember_window_handle(window, window_handle)
         cached = self._window_surfaces.get(window_handle)
         if cached is not None:
             return cached
@@ -312,7 +348,14 @@ class VulkanContext:
         """Release an inactive auxiliary window's cached presentation state."""
         if self._ctx is None:
             return
-        window_handle = int(window.winId())
+        window_handle = self._pop_window_handle(window)
+        if window_handle is None:
+            # Never call winId() on an already-destroyed QWindow: Qt would
+            # synchronously allocate a fresh native platform window.
+            handle_fn = getattr(window, "handle", None)
+            if handle_fn is not None and handle_fn() is None:
+                return
+            window_handle = int(window.winId())
         self._vulkan.release_window(
             context=self._ctx, window_handle=window_handle)
         self._window_surfaces.pop(window_handle, None)
@@ -465,6 +508,7 @@ class VulkanFramebuffer:
             texture._components = 4
             texture.size = (self.width, self.height)
             texture._framebuffer = self
+            texture._top_down = True
             self.color_texture = texture
         return self._handle is not None
 
@@ -514,10 +558,53 @@ del _os
 # by the renderer (everything else in the dict is memoized arrays and
 # bookkeeping). Used by _release_drawing_buffers below.
 _DRAWING_GPU_BUFFER_KEYS = (
-    "vertices", "indices", "normals", "tcoords", "colors",
+    "vertices", "indices", "indices_hl", "normals", "tcoords", "colors",
     "uniforms", "sas", "matrices", "raycast_ubo",
     "colors_hl", "sas_hl", "matrices_hl",
 )
+
+
+def _same_refs(a, b):
+    """Identity comparison of cached reference tuples (never invokes numpy __eq__)."""
+    return a is not None and len(a) == len(b) and all(x is y for x, y in zip(a, b))
+
+
+def _invalidate_drawing_cache(bufs, changes):
+    """Invalidate cached GPU upload sources matching Drawing._attribute_changes."""
+    if "_vertices" in changes:
+        bufs.pop("vertices_src", None)
+    if "_normals" in changes:
+        bufs.pop("normals_src", None)
+    if "texture_coordinates" in changes:
+        bufs.pop("tcoords_src", None)
+    if "_vertex_colors" in changes or "_colors" in changes:
+        bufs.pop("colors_src", None)
+        bufs.pop("colors_hl_src", None)
+        bufs.pop("_hl_colors_key", None)
+        bufs.pop("_disp_colors_key", None)
+    if (changes & {"_triangles", "_display_style", "_triangle_mask",
+                   "_edge_mask", "_highlighted_triangles_mask"}):
+        bufs.pop("_indices_src", None)
+        bufs.pop("_indices_hl_src", None)
+        bufs.pop("_solid_elements_key", None)
+        bufs.pop("_mesh_edges_key", None)
+        bufs.pop("_dot_indices_key", None)
+        bufs.pop("_hl_elements_key", None)
+        bufs.pop("_hl_mesh_edges_key", None)
+        bufs.pop("_hl_dot_indices_key", None)
+    if changes & {"_positions", "_displayed_positions", "_highlighted_positions"}:
+        bufs.pop("sas_src", None)
+        bufs.pop("sas_hl_src", None)
+        bufs.pop("matrices_src", None)
+        bufs.pop("matrices_hl_src", None)
+        bufs.pop("colors_src", None)
+        bufs.pop("colors_hl_src", None)
+        bufs.pop("_hl_sas_mask", None)
+        bufs.pop("_hl_mat_mask", None)
+        bufs.pop("_hl_colors_key", None)
+        bufs.pop("_disp_sas_mask", None)
+        bufs.pop("_disp_mat_mask", None)
+        bufs.pop("_disp_colors_key", None)
 
 
 def _release_drawing_buffers(render_ref, draw_id):
@@ -577,6 +664,8 @@ def _expand_to_rgba8(arr, dimension=None):
     if arr.ndim < 2:
         return arr
     if dimension is not None and arr.ndim <= dimension:
+        if arr.dtype == np.float64:
+            return arr.astype(np.float32)
         return arr
     last = arr.shape[-1]
     if arr.dtype == np.uint8:
@@ -608,6 +697,21 @@ def _expand_to_rgba8(arr, dimension=None):
             out[..., 2] = scaled[..., 0]
             out[..., 3] = scaled[..., 1]
         return out
+    elif arr.dtype in (np.float16, np.float32, np.float64) and last in (2, 3, 4):
+        if last == 4:
+            return arr.astype(np.float16)
+        out = np.empty(arr.shape[:-1] + (4,), dtype=np.float16)
+        if last == 3:
+            out[..., :3] = arr
+            out[..., 3] = 1.0
+        else:
+            out[..., 0] = arr[..., 0]
+            out[..., 1] = arr[..., 0]
+            out[..., 2] = arr[..., 0]
+            out[..., 3] = arr[..., 1]
+        return out
+    elif arr.dtype == np.float64 and last == 1:
+        return arr.astype(np.float32)
     return arr
 
 
@@ -673,6 +777,7 @@ class VulkanTexture:
         self._format_code = None    # one of _FORMAT_* above
         self._components = None
         self._external = False      # owning framebuffer destroys this handle
+        self._depth_compare_mode = True
         self._render = render
         if self._render is not None:
             self._render._context._textures.add(self)
@@ -709,7 +814,7 @@ class VulkanTexture:
             height=h,
             format=format_code,
             linear_filter=1 if self.linear_interpolation else 0,
-            depth_compare=1 if is_depth else 0,
+            depth_compare=1 if (is_depth and self._depth_compare_mode) else 0,
             dimension=self.dimension,
             depth=d,
             clamp_to_edge=1 if self.clamp_to_edge else 0,
@@ -775,6 +880,7 @@ class VulkanTexture:
         self._allocate(size, _FORMAT_R8, 1)
 
     def initialize_depth(self, size, depth_compare_mode=True):
+        self._depth_compare_mode = bool(depth_compare_mode)
         self._allocate(size, _FORMAT_DEPTH32F, 1)
 
     def reload_texture(self, data, now=False):
@@ -784,17 +890,31 @@ class VulkanTexture:
         # assumption. If the existing texture doesn't match, destroy and
         # re-allocate. (Mirrors OpenGL Texture.fill_opengl_texture.)
         import numpy as np
-        arr = _expand_to_rgba8(np.ascontiguousarray(data), self.dimension)
-        new_format, new_components = _infer_format_from_data(arr, self.dimension)
-        new_size = self._size_from_shape(arr.shape, new_components)
+        is_cube_data = (
+            self.is_cubemap
+            and (isinstance(data, (list, tuple))
+                 or (getattr(data, "ndim", 0) >= 3 and len(data) == 6))
+        )
+        if is_cube_data:
+            face0 = _expand_to_rgba8(np.asarray(data[0]), 2)
+            new_format, new_components = _infer_format_from_data(face0, 2)
+            new_size = self._size_from_shape(face0.shape, new_components)
+            upload_data = data
+        else:
+            upload_data = _expand_to_rgba8(np.ascontiguousarray(data), self.dimension)
+            new_format, new_components = _infer_format_from_data(upload_data, self.dimension)
+            new_size = self._size_from_shape(upload_data.shape, new_components)
         if self._handle is not None:
-            if (self._format_code != new_format
+            if (self._external
+                    or self._format_code != new_format
                     or tuple(self.size or ()) != new_size):
                 self.delete_texture()
+                self._external = False
+                self._framebuffer = None
         if self._handle is None:
             self._allocate(new_size, new_format, new_components)
         if self._handle is not None:
-            self._upload(arr)
+            self._upload(upload_data)
             self.data = None
         else:
             self.data = data
@@ -904,6 +1024,8 @@ class VulkanTexture:
             raise ValueError("Vulkan texture format cannot be read back")
         dtype, channels = format_info
         shape = tuple(reversed(self._size_xyz(self.size)[:self.dimension]))
+        if self.is_cubemap:
+            shape = (6,) + shape
         if channels > 1:
             shape += (channels,)
         data = np.empty(shape, dtype=dtype)
@@ -1121,12 +1243,17 @@ class VulkanRender:
             _vulkan_renders.discard(self)
             return
         if self._in_frame:
-            self.end_frame()
+            try:
+                self.end_frame()
+            except Exception:
+                pass
         self._destroy_rt_accel_struct()
         if isinstance(getattr(self, "outline", None), VulkanOutline):
             self.outline.delete()
         if getattr(self, "_silhouette_impl", None) is not None:
             self._silhouette_impl.delete()
+        if getattr(self, "blend", None) is not None:
+            self.blend.delete()
         self.offscreen.delete()
         if self._scene_depth_copy is not None:
             self.destroy_texture(self._scene_depth_copy)
@@ -1175,10 +1302,15 @@ class VulkanRender:
         if getattr(self, "_exported_buffers", None) is not None:
             self._exported_buffers.clear()
         if getattr(self, "_metal_rt_module", None) is not None:
-            try:
-                self._metal_rt_module.destroy()
-            except Exception:
-                pass
+            other_live = any(
+                r is not self and r._context is self._context and not r._deleted
+                for r in _vulkan_renders
+            )
+            if not other_live:
+                try:
+                    self._metal_rt_module.destroy()
+                except Exception:
+                    pass
             self._metal_rt_module = None
             self._metal_rt_ctx = None
         # OIT images/render passes belong to VulkanContext, not to one
@@ -1235,13 +1367,15 @@ class VulkanRender:
         # swapchain on behalf of an inactive sideview.
         if target is not self._context.window:
             return
+        if self._in_frame:
+            self.end_frame()
         # The swapchain/depth textures are about to be destroyed and their
         # native wrapper addresses may be recycled.  Release MetalRT exports
         # before any recycled address can hit the cache.
         self._release_exported_textures()
         # On macOS, sync the CAMetalLayer's bounds before swapchain
         # recreation so MoltenVK sees the correct drawableSize.
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" and target is not None:
             try:
                 from chimerax.graphics import _metal_rt
                 _metal_rt.resize_surface(window_handle=int(target.winId()),
@@ -1251,7 +1385,8 @@ class VulkanRender:
         self._context._vulkan.resize_drawable(
             context=self._ctx, width=self._width, height=self._height
         )
-        self.set_viewport(0, 0, self._width, self._height)
+        if self._width > 0 and self._height > 0 and not self._framebuffer_stack:
+            self.set_viewport(0, 0, self._width, self._height)
 
     def opengl_version(self):
         return "Vulkan"
@@ -1296,17 +1431,19 @@ class VulkanRender:
 
         if descriptor.depth_only and descriptor.depth_texture is not None:
             tex = descriptor.depth_texture
-            # Vulkan depth textures are raw handles (long), not Texture objects.
-            # Width/height come from the descriptor viewport or texture size.
+            tex_handle = getattr(tex, "_handle", tex)
             if descriptor.viewport:
                 _, _, w, h = descriptor.viewport
             else:
-                # Infer from the texture -- the multishadow/shadow code knows
-                # the size and passes it via viewport.
-                w = h = getattr(tex, "width", 1024)
-            m.begin_depth_pass(context=ctx, depth_texture=tex, width=w, height=h)
+                size = getattr(tex, "size", None)
+                if size is not None and len(size) >= 2:
+                    w, h = int(size[0]), int(size[1])
+                else:
+                    w = h = getattr(tex, "width", 1024)
+            m.begin_depth_pass(context=ctx, depth_texture=tex_handle, width=w, height=h)
             self._depth_only_rendering = True
         elif descriptor.color_texture is not None:
+            self._depth_only_rendering = False
             tex = descriptor.color_texture
             tex_handle = getattr(tex, "_handle", tex)
             if descriptor.viewport:
@@ -1324,6 +1461,7 @@ class VulkanRender:
             self._color_pass_active = True
             self._color_pass_target = m.texture_format(texture=tex_handle)
         else:
+            self._depth_only_rendering = False
             load_color = 1 if descriptor.clear_color is None else 0
             cc = descriptor.clear_color or self._background_color
             r, g, b, a = cc
@@ -1349,6 +1487,8 @@ class VulkanRender:
         ctx = self._ctx
         m.end_render_pass(context=ctx)
         self._depth_only_rendering = False
+        self._color_pass_active = False
+        self._color_pass_target = None
         self.full_viewport()
 
     # -- Framebuffer stack (stub) ---------------------------------------------
@@ -1428,6 +1568,9 @@ class VulkanRender:
                 active = f
                 break
         if active is None:
+            if (not front_buffer and getattr(self, "_in_frame", False)
+                    and getattr(getattr(self, "_context", None), "headless", False)):
+                self.end_frame()
             swap_state = getattr(self._vulkan, "swapchain_state", None)
             if swap_state is not None:
                 _gen, sw, sh = swap_state(context=self._ctx)
@@ -1441,6 +1584,9 @@ class VulkanRender:
             self._vulkan.read_screen(context=self._ctx, data=rgba)
             rgba[:] = rgba[::-1, :, :]
             return rgba
+        if front_buffer and getattr(self, "_in_frame", False):
+            raise ValueError(
+                "Cannot read front buffer during active offscreen Vulkan frame")
         if active.width != w or active.height != h:
             return rgba
 
@@ -1514,11 +1660,14 @@ class VulkanRender:
         # alpha_factor=False switches src factor from SRC_ALPHA to ONE
         # (used by volume planes when dim_transparent_voxels is off).
         self._blend_add = False
+        self._blend_op_max = False
         self._blend_premult = not bool(alpha_factor)
 
     def blend_add(self, f):
         f = float(f)
         self._blend_add = True
+        self._blend_op_max = False
+        self._blend_premult = False
         self._blend_constant = f
         self._blending_enabled = True
         set_bc = getattr(self._vulkan, "set_blend_constants", None)
@@ -1528,6 +1677,7 @@ class VulkanRender:
     def blend_max(self, enable):
         # Maximum intensity projection: BLEND_OP_MAX instead of ADD.
         self._blend_add = False
+        self._blend_premult = False
         self._blend_op_max = bool(enable)
 
     def enable_xor(self, enable):
@@ -1544,17 +1694,24 @@ class VulkanRender:
 
     def draw_transparent(self, draw_depth, draw):
         """Draw the nearest transparent layer, then alpha-blend its color."""
-        # The first pass must write depth only.  Calling draw_depth() by
-        # itself merely selects transparent geometry; without this pipeline
-        # state it also writes/blends color and makes the second pass darken
-        # the model a second time.
-        self.draw_depth_only(True)
+        # First pass writes depth only (color_write=0) while preserving color/
+        # texture/colormap capabilities so alpha filtering discards opaque
+        # fragments accurately. Second pass allows equal depth so fragments
+        # match the depth just written, matching opengl.Render.draw_transparent.
+        prev_prepass = self._depth_prepass_rendering
+        prev_depth_op = self._depth_compare_op
+        self._depth_prepass_rendering = True
         try:
             draw_depth()
         finally:
-            self.draw_depth_only(False)
+            self._depth_prepass_rendering = prev_prepass
+        self.allow_equal_depth(True)
         self.enable_blending(True)
-        draw()
+        try:
+            draw()
+        finally:
+            self._depth_compare_op = prev_depth_op
+            self._depth_compare_func = prev_depth_op
 
     def finish_rendering(self):
         # OpenGL's glFinish equivalent: wait for all submitted GPU work on the
@@ -1595,7 +1752,12 @@ class VulkanRender:
     def begin_oit_pass(self):
         """Begin OIT accumulation. Ends the current render pass, creates
         OIT resources if needed, and starts the OIT render pass."""
-        w, h = self.render_size()
+        depth_size_fn = getattr(self._vulkan, "depth_texture_size", None)
+        size = depth_size_fn(context=self._ctx) if depth_size_fn is not None else None
+        if size is not None:
+            w, h = int(size[0]), int(size[1])
+        else:
+            w, h = self.render_size()
         if w <= 0 or h <= 0:
             return
         self._vulkan.create_oit_resources(context=self._ctx, width=w, height=h)
@@ -1763,6 +1925,8 @@ class VulkanRender:
                     renderer._postprocess_pipelines.clear()
                     renderer._test_pipeline = None
                     renderer._test_pipeline_render_target = None
+                    if isinstance(getattr(renderer, "outline", None), VulkanOutline):
+                        renderer.outline.delete()
             for shader in self._context.shader_programs.values():
                 shader._pipeline = None
                 shader._pipeline_render_target = None
@@ -1978,6 +2142,12 @@ class VulkanRender:
                 self._in_frame = False
                 self._color_pass_active = False
                 self._color_pass_target = None
+                self._depth_only_rendering = False
+                self._depth_prepass_rendering = False
+                self._oit_rendering = False
+                self._sphere_ao_active = False
+                if isinstance(getattr(self, "outline", None), VulkanOutline):
+                    self.outline.recover_state()
             self._sync_swapchain_state()
 
     def _sync_swapchain_state(self):
@@ -2098,6 +2268,10 @@ void main() {
             )
             indices = np.array([0, 1, 2], dtype=np.uint32)
 
+            if getattr(self, "_test_vbuf", None) is not None:
+                m.destroy_buffer(buffer=self._test_vbuf)
+            if getattr(self, "_test_ibuf", None) is not None:
+                m.destroy_buffer(buffer=self._test_ibuf)
             self._test_vbuf = m.create_buffer(context=ctx, data=verts)
             self._test_ibuf = m.create_buffer(context=ctx, data=indices)
         except Exception as e:
@@ -2109,7 +2283,7 @@ void main() {
 
     def allow_equal_depth(self, equal):
         # VkCompareOp values: 1 = LESS, 3 = LESS_OR_EQUAL, 4 = GREATER, 6 = GREATER_OR_EQUAL
-        if self._depth_inverted:
+        if getattr(self, "_depth_inverted", False):
             self._depth_compare_op = 6 if equal else 4
         else:
             self._depth_compare_op = 3 if equal else 1
@@ -2144,7 +2318,7 @@ void main() {
         # Active offscreen framebuffer overrides window size so projection
         # matrix / viewport setup match the capture target.
         for f in reversed(self._framebuffer_stack):
-            if isinstance(f, VulkanFramebuffer):
+            if isinstance(f, VulkanFramebuffer) and f._handle is not None:
                 return (f.width, f.height)
         return (self._width, self._height)
 
@@ -2351,7 +2525,11 @@ void main() {
             or getattr(drawing, "_force_instancing", lambda: False)()
         )
         if use_instancing:
-            spos = drawing.parent.get_scene_positions(displayed_only=True)
+            if drawing.parent is not None:
+                spos = drawing.parent.get_scene_positions(displayed_only=True)
+            else:
+                from chimerax.geometry import Places
+                spos = Places()
         else:
             spos = drawing.get_scene_positions(displayed_only=True)
         for p in spos:
@@ -2392,6 +2570,19 @@ void main() {
             weakref.finalize(drawing, _release_drawing_buffers,
                              weakref.ref(self), draw_id)
 
+        # In-place mutations (e.g. set_transparency, set_highlighted) reuse
+        # the same numpy array object and record changed names in
+        # drawing._attribute_changes. Consume them across every renderer
+        # sharing this context so cached GPU buffers re-upload.
+        changes = getattr(drawing, "_attribute_changes", None)
+        if changes:
+            for r_other in _vulkan_renders:
+                if r_other._context is self._context:
+                    ob = r_other._drawing_buffers.get(draw_id)
+                    if ob is not None:
+                        _invalidate_drawing_cache(ob, changes)
+            changes.clear()
+
         # Pick primitive topology and the matching index array from the
         # drawing's display style. Mesh derives unique edges from the
         # triangle index buffer; Dot uses the unique vertex set. Impostor
@@ -2405,46 +2596,59 @@ void main() {
         style = getattr(drawing, "display_style", _D.Solid)
         impostor = bool(capabilities & (SHADER_IMPOSTOR_SPHERE | SHADER_IMPOSTOR_CYLINDER))
         raycast = bool(capabilities & SHADER_VOLUME_RAYCASTING)
+        tm = getattr(drawing, "triangle_mask", None)
+        em = getattr(drawing, "edge_mask", None)
+        tmask = (getattr(drawing, "highlighted_displayed_triangles_mask", None)
+                 if highlighted_only else tm)
         if impostor or raycast or style == _D.Solid:
-            elements = triangles
             topology = 0
+            if not impostor and not raycast and tmask is not None:
+                val_key = "_hl_elements" if highlighted_only else "_solid_elements"
+                ref_key = val_key + "_key"
+                refs = (triangles, tmask)
+                if not _same_refs(bufs.get(ref_key), refs):
+                    bufs[val_key] = np.ascontiguousarray(triangles[tmask])
+                    bufs[ref_key] = refs
+                elements = bufs[val_key]
+            else:
+                elements = triangles
         elif style == _D.Mesh:
-            tm = getattr(drawing, "triangle_mask", None)
-            em = getattr(drawing, "edge_mask", None)
-            edges_key = (id(triangles), id(tm), id(em))
-            elements = bufs.get("_mesh_edges")
-            if elements is None or bufs.get("_mesh_edges_key") != edges_key:
-                elements = drawing.masked_edges
-                bufs["_mesh_edges"] = elements
-                bufs["_mesh_edges_key"] = edges_key
             topology = 1
+            if highlighted_only and tmask is not None and tmask is not tm:
+                refs = (triangles, tmask, em)
+                elements = bufs.get("_hl_mesh_edges")
+                if elements is None or not _same_refs(bufs.get("_hl_mesh_edges_key"), refs):
+                    if triangles.ndim == 2 and triangles.shape[1] == 3:
+                        from ._graphics import masked_edges
+                        mk = {"triangle_mask": tmask}
+                        if em is not None:
+                            mk["edge_mask"] = em
+                        elements = masked_edges(triangles, **mk)
+                    else:
+                        elements = np.ascontiguousarray(triangles[tmask])
+                    bufs["_hl_mesh_edges"] = elements
+                    bufs["_hl_mesh_edges_key"] = refs
+            else:
+                refs = (triangles, tm, em)
+                elements = bufs.get("_mesh_edges")
+                if elements is None or not _same_refs(bufs.get("_mesh_edges_key"), refs):
+                    elements = drawing.masked_edges
+                    bufs["_mesh_edges"] = elements
+                    bufs["_mesh_edges_key"] = refs
         elif style == _D.Dot:
-            dot_key = id(triangles)
-            elements = bufs.get("_dot_indices")
-            if elements is None or bufs.get("_dot_indices_key") != dot_key:
-                elements = np.unique(triangles)
-                bufs["_dot_indices"] = elements
-                bufs["_dot_indices_key"] = dot_key
             topology = 2
+            val_key = "_hl_dot_indices" if highlighted_only else "_dot_indices"
+            ref_key = val_key + "_key"
+            refs = (triangles, tmask)
+            elements = bufs.get(val_key)
+            if elements is None or not _same_refs(bufs.get(ref_key), refs):
+                src_tris = triangles[tmask] if tmask is not None else triangles
+                elements = np.unique(src_tris)
+                bufs[val_key] = elements
+                bufs[ref_key] = refs
         else:
             elements = triangles
             topology = 0
-
-        # Highlight-mask pass (selection outlines): restrict drawing to
-        # the highlighted subset. Surfaces select triangles via the
-        # highlight triangle mask; instanced drawings (atoms/bonds)
-        # select instances via highlighted_positions, applied to the
-        # instance arrays further down. None means fully highlighted.
-        hl_positions = None
-        if highlighted_only:
-            hl_positions = drawing.highlighted_positions
-            tmask = drawing.highlighted_displayed_triangles_mask
-            if tmask is not None and topology == 0 and not raycast:
-                key = (id(triangles), id(tmask))
-                if bufs.get("_hl_elements_key") != key:
-                    bufs["_hl_elements"] = np.ascontiguousarray(triangles[tmask])
-                    bufs["_hl_elements_key"] = key
-                elements = bufs["_hl_elements"]
 
         if elements is None or len(elements) == 0:
             return
@@ -2468,12 +2672,19 @@ void main() {
             return
         instance_count = len(pos) if use_instancing else 1
 
-        # Highlight pass: draw only the highlighted instances.
-        hl_inst = None
-        if (hl_positions is not None and use_instancing
-                and len(hl_positions) == len(pos)):
-            hl_inst = hl_positions
-            instance_count = int(np.count_nonzero(hl_inst))
+        # Instance mask: honor both display_positions and highlighted_positions
+        # via Drawing._position_mask(highlighted_only).
+        pos_mask_fn = getattr(drawing, "_position_mask", None)
+        if pos_mask_fn is not None:
+            pos_mask = pos_mask_fn(highlighted_only)
+        else:
+            pos_mask = (getattr(drawing, "highlighted_positions", None)
+                        if highlighted_only
+                        else getattr(drawing, "display_positions", None))
+        active_inst_mask = None
+        if pos_mask is not None and use_instancing and len(pos_mask) == len(pos):
+            active_inst_mask = pos_mask
+            instance_count = int(np.count_nonzero(active_inst_mask))
             if instance_count == 0:
                 return
 
@@ -2495,6 +2706,8 @@ void main() {
         # Get or create Vulkan pipeline for these capabilities
         shader = self.shader(capabilities)
         render_target = self._pipeline_render_target()
+        eff_depth_write = False if self._oit_rendering else self._depth_write_enabled
+        eff_depth_test = self._depth_test_enabled or self._depth_only_rendering
         if (
             shader._pipeline is None
             or shader._pipeline_depth_only != self._depth_only_rendering
@@ -2505,8 +2718,8 @@ void main() {
             or getattr(shader, "_pipeline_blend_premult", False) != self._blend_premult
             or getattr(shader, "_pipeline_blend_add", False) != self._blend_add
             or getattr(shader, "_pipeline_blending", True) != self._blending_enabled
-            or getattr(shader, "_pipeline_depth_write", True) != self._depth_write_enabled
-            or getattr(shader, "_pipeline_depth_test", True) != self._depth_test_enabled
+            or getattr(shader, "_pipeline_depth_write", True) != eff_depth_write
+            or getattr(shader, "_pipeline_depth_test", True) != eff_depth_test
             or getattr(shader, "_pipeline_depth_compare_op", 3) != self._depth_compare_op
             or getattr(shader, "_pipeline_topology", 0) != topology
             or getattr(shader, "_pipeline_oit", False) != self._oit_rendering
@@ -2616,15 +2829,19 @@ void main() {
         # (e.g. from flying edges writing directly into GPU memory), bind
         # them directly and skip the upload.
         vk_bufs = getattr(drawing, '_vk_buffers', None)
-        # `elements is not triangles` means the highlight pass substituted
-        # a triangle subset; the zero-copy index buffer holds the full set.
-        if vk_bufs and topology == 0 and elements is triangles:
+        idx_key = "indices_hl" if highlighted_only else "indices"
+        icount_key = "icount_hl" if highlighted_only else "icount"
+        itopo_key = "itopology_hl" if highlighted_only else "itopology"
+        isrc_key = "_indices_hl_src" if highlighted_only else "_indices_src"
+        _used_gpu_normals = False
+        if not highlighted_only and vk_bufs and topology == 0 and elements is triangles:
             m.set_vertex_buffer(context=ctx, buffer=vk_bufs['vertices'],
                                 index=10, offset=0)
             normals = drawing.normals
             if normals is not None and 'normals' in vk_bufs:
                 m.set_vertex_buffer(context=ctx, buffer=vk_bufs['normals'],
                                     index=12, offset=0)
+                _used_gpu_normals = True
             if "indices" in bufs and not bufs.get("_indices_external"):
                 m.destroy_buffer(buffer=bufs["indices"])
             bufs["indices"] = vk_bufs['indices']
@@ -2634,83 +2851,96 @@ void main() {
             # The index buffer belongs to the drawing's zero-copy
             # _vk_buffers; never destroy it from this cache.
             bufs["_indices_external"] = True
-            _used_gpu_bufs = True
         else:
-            _used_gpu_bufs = False
             _upload("vertices", "vcount", vertices,
                     lambda: np.ascontiguousarray(vertices, dtype=np.float32), 10)
 
             # Index buffer. `elements` is the topology-specific index array:
             # (N,3) triangles for Solid, (M,2) edges for Mesh, (P,) points for
-            # Dot. The element-array identity is stable across frames (the Mesh
-            # edges are memoized above), so we can short-circuit the upload.
-            if not (bufs.get("indices") is not None
-                    and bufs.get("_indices_src") is elements
-                    and bufs.get("itopology") == topology):
+            # Dot. Highlight passes use a separate slot so they do not thrash
+            # the main index buffer or zero-copy _vk_buffers.
+            if not (bufs.get(idx_key) is not None
+                    and bufs.get(isrc_key) is elements
+                    and bufs.get(itopo_key) == topology):
                 idata = np.ascontiguousarray(np.asarray(elements).reshape(-1),
                                              dtype=np.uint32)
                 idata_len = len(idata)
-                if ("indices" not in bufs
-                        or bufs.get("_indices_external")
-                        or bufs.get("icount") != idata_len
-                        or bufs.get("itopology") != topology):
-                    if "indices" in bufs and not bufs.get("_indices_external"):
-                        m.destroy_buffer(buffer=bufs["indices"])
-                    bufs["indices"] = m.create_buffer(context=ctx, data=idata)
-                    bufs["icount"] = idata_len
-                    bufs["itopology"] = topology
-                    bufs["_indices_external"] = False
+                is_ext = (idx_key == "indices" and bufs.get("_indices_external"))
+                if (idx_key not in bufs
+                        or is_ext
+                        or bufs.get(icount_key) != idata_len
+                        or bufs.get(itopo_key) != topology):
+                    if idx_key in bufs and not is_ext:
+                        m.destroy_buffer(buffer=bufs[idx_key])
+                    bufs[idx_key] = m.create_buffer(context=ctx, data=idata)
+                    bufs[icount_key] = idata_len
+                    bufs[itopo_key] = topology
+                    if idx_key == "indices":
+                        bufs["_indices_external"] = False
                 else:
-                    m.update_buffer(buffer=bufs["indices"], data=idata)
-                bufs["_indices_src"] = elements
+                    m.update_buffer(buffer=bufs[idx_key], data=idata)
+                bufs[isrc_key] = elements
 
         # Normals (buffer index 12)
         normals = drawing.normals
-        if normals is not None and not _used_gpu_bufs:
+        if normals is not None and len(normals) > 0 and not _used_gpu_normals:
             _upload("normals", "ncount", normals,
                     lambda: np.ascontiguousarray(normals, dtype=np.float32), 12)
 
         # Texture coordinates (vertex binding 11). Pipeline binding 11 is
         # vec3 (12-byte stride): .xy is sampled for 2D textures, .xyz for 3D
-        # / cubemap. Drawings expose either (N,2) tex coords (planes,
-        # outline images) or (N,3) (volume ray-cast box); pad the 2D case
-        # to 3 floats so the stride matches the binding.
+        # / cubemap. Rendered Vulkan textures (offscreen color_texture, VR
+        # mirror) are stored top-down (V=0 at top) while Drawing UVs follow
+        # OpenGL bottom-up (V=0 at bottom), so flip V when _top_down is set.
+        tex_native = tex
+        if tex_native is not None and hasattr(tex_native, "native_texture"):
+            try:
+                tex_native = tex_native.native_texture(getattr(self, "graphics_device", None))
+            except Exception:
+                pass
+        flip_v = bool(
+            getattr(tex, "_top_down", False)
+            or getattr(tex_native, "_top_down", False)
+        )
         tcoords = getattr(drawing, "texture_coordinates", None)
-        if tcoords is not None:
+        if tcoords is not None and len(tcoords) > 0:
+            if bufs.get("tcoords_flip_v") != flip_v:
+                bufs.pop("tcoords_src", None)
             def _make_tdata():
                 tarr = np.asarray(tcoords, dtype=np.float32)
+                if flip_v and tarr.ndim == 2 and tarr.shape[1] >= 2:
+                    tarr = tarr.copy()
+                    tarr[:, 1] = 1.0 - tarr[:, 1]
                 if tarr.ndim == 2 and tarr.shape[1] == 2:
                     pad = np.zeros((tarr.shape[0], 1), dtype=np.float32)
                     tarr = np.concatenate((tarr, pad), axis=1)
                 return np.ascontiguousarray(tarr)
             _upload("tcoords", "tccount", tcoords, _make_tdata, 11)
+            bufs["tcoords_flip_v"] = flip_v
 
-        # Color buffer at vertex binding 13. Drawings expose two color
-        # arrays: per-vertex (ribbons / meshes via `vertex_colors`) and
-        # per-instance (atoms / cylinders via `colors`). Prefer
-        # vertex_colors when present so meshes get a per-vertex stride
-        # buffer matching the per-vertex pipeline binding rate set by the
-        # mesh shader path.
+        # Color buffer at vertex binding 13. Single-color drawings (len == 1)
+        # read u.color and keep the oversized _dummy_color_buffer bound so
+        # hardware vertex fetch never reads past a 4-byte buffer.
         vcolors = getattr(drawing, "vertex_colors", None)
         colors = vcolors if vcolors is not None else drawing.colors
+        needed_colors = instance_count if instance_colors else len(vertices)
         if colors is not None and len(colors) > 0:
-            if (hl_positions is not None and vcolors is None
-                    and len(colors) == len(hl_positions)):
-                # Highlight pass with per-instance colors: the instance
-                # arrays are subset below, so the instance-rate color
-                # buffer must match in length or trailing instances read
-                # past its end. (Values are irrelevant — the mask draws
-                # ALL_WHITE — only the length matters.)
-                key = (id(colors), id(hl_positions))
-                if bufs.get("_hl_colors_key") != key:
-                    bufs["_hl_colors"] = np.ascontiguousarray(
-                        colors[hl_positions], dtype=np.uint8)
-                    bufs["_hl_colors_key"] = key
-                hl_colors = bufs["_hl_colors"]
-                if len(hl_colors) > 0:
-                    _upload("colors_hl", "ccount_hl", hl_colors,
-                            lambda: hl_colors, 13)
-            else:
+            if (active_inst_mask is not None and vcolors is None
+                    and len(colors) == len(active_inst_mask)):
+                c_val_key = "_hl_colors" if highlighted_only else "_disp_colors"
+                c_ref_key = c_val_key + "_key"
+                c_buf_key = "colors_hl" if highlighted_only else "colors"
+                c_cnt_key = "ccount_hl" if highlighted_only else "ccount"
+                refs = (colors, active_inst_mask)
+                if not _same_refs(bufs.get(c_ref_key), refs):
+                    bufs[c_val_key] = np.ascontiguousarray(
+                        colors[active_inst_mask], dtype=np.uint8)
+                    bufs[c_ref_key] = refs
+                sub_colors = bufs[c_val_key]
+                if len(sub_colors) >= needed_colors:
+                    _upload(c_buf_key, c_cnt_key, sub_colors,
+                            lambda: sub_colors, 13)
+            elif len(colors) >= needed_colors:
                 _upload("colors", "ccount", colors,
                         lambda: np.ascontiguousarray(colors, dtype=np.uint8), 13)
 
@@ -2763,17 +2993,20 @@ void main() {
 
         # Shift-and-scale instances (buffer index 14)
         sas = pos.shift_and_scale_array()
-        if sas is not None and hl_inst is not None:
-            # Subset for the highlight pass, uploaded under separate keys
-            # so the full-instance cache stays intact.
-            if (bufs.get("_hl_sas_src") is not sas
-                    or bufs.get("_hl_sas_mask") is not hl_inst):
-                bufs["_hl_sas"] = np.ascontiguousarray(sas[hl_inst],
+        if sas is not None and active_inst_mask is not None:
+            s_val_key = "_hl_sas" if highlighted_only else "_disp_sas"
+            s_src_key = s_val_key + "_src"
+            s_msk_key = s_val_key + "_mask"
+            s_buf_key = "sas_hl" if highlighted_only else "sas"
+            s_cnt_key = "sas_hl_count" if highlighted_only else "sas_count"
+            if (bufs.get(s_src_key) is not sas
+                    or bufs.get(s_msk_key) is not active_inst_mask):
+                bufs[s_val_key] = np.ascontiguousarray(sas[active_inst_mask],
                                                        dtype=np.float32)
-                bufs["_hl_sas_src"] = sas
-                bufs["_hl_sas_mask"] = hl_inst
-            sasdata = bufs["_hl_sas"]
-            _upload("sas_hl", "sas_hl_count", sasdata, lambda: sasdata, 14)
+                bufs[s_src_key] = sas
+                bufs[s_msk_key] = active_inst_mask
+            sasdata = bufs[s_val_key]
+            _upload(s_buf_key, s_cnt_key, sasdata, lambda: sasdata, 14)
         elif sas is not None and len(sas) > 0:
             _upload("sas", "sas_count", sas,
                     lambda: np.ascontiguousarray(sas, dtype=np.float32), 14)
@@ -2785,15 +3018,20 @@ void main() {
         # drawing's matrix data.
         if sas is None:
             matrices = pos.opengl_matrices()
-            if matrices is not None and hl_inst is not None:
-                if (bufs.get("_hl_mat_src") is not matrices
-                        or bufs.get("_hl_mat_mask") is not hl_inst):
-                    bufs["_hl_matrices"] = np.ascontiguousarray(
-                        matrices[hl_inst], dtype=np.float32)
-                    bufs["_hl_mat_src"] = matrices
-                    bufs["_hl_mat_mask"] = hl_inst
-                mdata = bufs["_hl_matrices"]
-                _upload("matrices_hl", "mcount_hl", mdata, lambda: mdata, 15)
+            if matrices is not None and active_inst_mask is not None:
+                m_val_key = "_hl_matrices" if highlighted_only else "_disp_matrices"
+                m_src_key = "_hl_mat_src" if highlighted_only else "_disp_mat_src"
+                m_msk_key = "_hl_mat_mask" if highlighted_only else "_disp_mat_mask"
+                m_buf_key = "matrices_hl" if highlighted_only else "matrices"
+                m_cnt_key = "mcount_hl" if highlighted_only else "mcount"
+                if (bufs.get(m_src_key) is not matrices
+                        or bufs.get(m_msk_key) is not active_inst_mask):
+                    bufs[m_val_key] = np.ascontiguousarray(
+                        matrices[active_inst_mask], dtype=np.float32)
+                    bufs[m_src_key] = matrices
+                    bufs[m_msk_key] = active_inst_mask
+                mdata = bufs[m_val_key]
+                _upload(m_buf_key, m_cnt_key, mdata, lambda: mdata, 15)
             elif matrices is not None and len(matrices) > 0:
                 _upload("matrices", "mcount", matrices,
                         lambda: np.ascontiguousarray(matrices, dtype=np.float32), 15)
@@ -2807,13 +3045,8 @@ void main() {
                 context=ctx, buffer=drawing._ao_neighbor_buffer, index=4, offset=0
             )
 
-        # Draw. For 2D plane volumes with `multitexture`, bind each slice's
-        # texture and draw its 6-index quad in turn. Index buffer holds the
-        # quad triangles for all slices concatenated; each slice gets
-        # total_indices / num_textures indices. Multitexture is only used
-        # for Solid-style volume planes, so we use the triangle count.
-        # `icount` is whatever the index buffer was last (re)allocated with.
-        index_count = bufs["icount"]
+        index_count = bufs[icount_key]
+        index_buf = bufs[idx_key]
         if mtex:
             nt = len(mtex)
             ne = index_count // nt
@@ -2823,7 +3056,7 @@ void main() {
                 mtex[ti].bind_texture()
                 m.draw_indexed(
                     context=ctx,
-                    index_buffer=bufs["indices"],
+                    index_buffer=index_buf,
                     primitive_type=0,
                     index_count=ne,
                     index_offset=ti * ne,
@@ -2832,7 +3065,7 @@ void main() {
         else:
             m.draw_indexed(
                 context=ctx,
-                index_buffer=bufs["indices"],
+                index_buffer=index_buf,
                 primitive_type=0,
                 index_count=index_count,
                 index_offset=0,
@@ -3247,23 +3480,8 @@ void main() {
             shader._pipeline_instance_colors = instance_colors
             shader._pipeline_render_target = render_target
         except Exception as e:
-            self._pipeline_cache[cache_key] = None
             shader._pipeline = None
-            shader._pipeline_depth_only = depth_only
-            shader._pipeline_depth_prepass = depth_prepass
-            shader._pipeline_sphere_ao = self._sphere_ao_active
-            shader._pipeline_face_culling = face_culling
-            shader._pipeline_blend_op_max = blend_op_max
-            shader._pipeline_blend_premult = blend_premult
-            shader._pipeline_blend_add = blend_add
-            shader._pipeline_blending = blending
-            shader._pipeline_depth_write = depth_write
-            shader._pipeline_depth_test = depth_test
-            shader._pipeline_depth_compare_op = depth_compare_op
-            shader._pipeline_topology = topology
-            shader._pipeline_oit = oit_mode
-            shader._pipeline_instance_colors = instance_colors
-            shader._pipeline_render_target = render_target
+            shader._pipeline_render_target = None
             raise RuntimeError(
                 f"Vulkan {shader_name} pipeline creation failed: {e}"
             ) from e
@@ -3275,7 +3493,7 @@ void main() {
             # RGBA16F), which are distinct render-pass compatibility classes.
             return ("color", self._color_pass_target)
         for framebuffer in reversed(self._framebuffer_stack):
-            if isinstance(framebuffer, VulkanFramebuffer):
+            if isinstance(framebuffer, VulkanFramebuffer) and framebuffer._handle is not None:
                 return "offscreen%d" % framebuffer.color_bits
         return "main"
 
@@ -3658,6 +3876,7 @@ void main() {
     _rtao_sphere_buffer = None
     _rtao_shader_source = None
     _rtao_pipeline_compiled = False
+    _rt_accel_owner = None
 
     def _destroy_rt_accel_struct(self):
         """Release the current acceleration structure and its buffers.
@@ -3685,6 +3904,7 @@ void main() {
         self._rtao_sphere_buffer = None
         self._rtao_cylinder_buffer = None
         self._rtao_triangle_buffer = None
+        self._rt_accel_owner = None
 
     def build_sphere_acceleration_structure(self, sphere_data):
         """Build a ray tracing acceleration structure from sphere positions/radii.
@@ -3800,13 +4020,14 @@ void main() {
         num_rays=8,
         frame=0,
         accum_count=1,
+        texture_size=None,
     ):
         """Dispatch the RTAO compute kernel."""
         if self._rtao_accel_struct is None:
             return
         self._ensure_rtao_pipeline()
 
-        w, h = self.render_size()
+        w, h = (int(texture_size[0]), int(texture_size[1])) if texture_size is not None else self.render_size()
         uniforms = np.zeros(40, dtype=np.float32)
         uniforms[0:16] = np.asarray(inv_projection, dtype=np.float32).reshape(-1)
         uniforms[16:32] = np.asarray(inv_view, dtype=np.float32).reshape(-1)
@@ -3965,6 +4186,7 @@ void main() {
         volume_sigma_max=1.0,
         volume_phase_g=0.0,
         volume_colormap_range=(0.0, 1.0),
+        texture_size=None,
     ):
         """Dispatch the path tracer compute kernel.
 
@@ -3978,7 +4200,7 @@ void main() {
             return
         self._ensure_pt_pipeline()
 
-        w, h = self.render_size()
+        w, h = (int(texture_size[0]), int(texture_size[1])) if texture_size is not None else self.render_size()
         uniforms = np.zeros(76, dtype=np.float32)
         uniforms[0:16] = np.asarray(inv_projection, dtype=np.float32).reshape(-1)
         uniforms[16:32] = np.asarray(inv_view, dtype=np.float32).reshape(-1)
@@ -4472,6 +4694,8 @@ class VulkanSilhouette:
             clear_r=0, clear_g=0, clear_b=0, clear_a=1,
             clear_depth=0, load_color=1, load_depth=1,
         )
+        r._color_pass_active = False
+        r._color_pass_target = None
 
         u = np.zeros(12, dtype=np.float32)
         u[0:4] = p.color
@@ -4552,35 +4776,50 @@ class VulkanOutline:
             context=r._ctx, color_texture=self._mask_texture,
             width=w, height=h,
         )
+        r._color_pass_active = False
+        r._color_pass_target = None
         self._saved_state = (
             r.enable_capabilities,
             r.disable_capabilities,
             r._depth_write_enabled,
             r._blending_enabled,
+            getattr(r, "_depth_compare_op", 3),
         )
         # Unlit all-white mask, like the OpenGL outline path. Depth writes
-        # and blending off so transparent selected items still fill the mask.
+        # and blending off so transparent selected items still fill the mask;
+        # equal-depth compare matches the live scene depth buffer.
         r.disable_capabilities |= (
             r.SHADER_VERTEX_COLORS
             | r.SHADER_TEXTURE_2D
             | r.SHADER_TEXTURE_3D
             | r.SHADER_TEXTURE_CUBEMAP
             | r.SHADER_LIGHTING
+            | getattr(r, "SHADER_DEPTH_CUE", 0)
         )
         r.enable_capabilities |= r.SHADER_ALL_WHITE
         r._depth_write_enabled = False
         r._blending_enabled = False
+        r.allow_equal_depth(True)
 
-    def finish_rendering_outline(self, color=(0, 1, 0, 1), pixel_width=1):
-        r = self._render
+    def recover_state(self):
+        """Restore saved renderer state if an outline pass aborted mid-draw."""
         if self._saved_state is None:
-            return  # start_rendering_outline skipped (capture in progress)
-        ec, dc, dw, bl = self._saved_state
+            return
+        r = self._render
+        ec, dc, dw, bl, dco = self._saved_state
         self._saved_state = None
         r.enable_capabilities = ec
         r.disable_capabilities = dc
         r._depth_write_enabled = dw
         r._blending_enabled = bl
+        r._depth_compare_op = dco
+        r._depth_compare_func = dco
+
+    def finish_rendering_outline(self, color=(0, 1, 0, 1), pixel_width=1):
+        r = self._render
+        if self._saved_state is None:
+            return  # start_rendering_outline skipped (capture in progress)
+        self.recover_state()
 
         # End the mask pass and resume the main pass with the scene intact.
         r._vulkan.end_render_pass(context=r._ctx)
@@ -4589,6 +4828,8 @@ class VulkanOutline:
             clear_r=0, clear_g=0, clear_b=0, clear_a=1,
             clear_depth=0, load_color=1, load_depth=1,
         )
+        r._color_pass_active = False
+        r._color_pass_target = None
 
         w, h = self._mask_size
         u = np.zeros(8, dtype=np.float32)
@@ -4617,6 +4858,8 @@ class VulkanOffscreen:
 
     def start(self, render):
         width, height = render.render_size()
+        if width <= 0 or height <= 0:
+            return
         framebuffer = self._framebuffer
         if (framebuffer is not None and
                 ((framebuffer.width, framebuffer.height) != (width, height) or
@@ -4634,6 +4877,8 @@ class VulkanOffscreen:
 
     def finish(self, render):
         framebuffer = render.current_framebuffer()
+        if framebuffer is not self._framebuffer:
+            return
         texture = framebuffer.color_texture
         stack = render._framebuffer_stack
         underlying = (stack[-2] if len(stack) >= 2
@@ -4644,6 +4889,8 @@ class VulkanOffscreen:
             # deliberately acquired no swapchain image. Submit it before
             # beginning the distinct presentation frame used for resolve.
             render.end_frame()
+        else:
+            render._vulkan.end_render_pass(context=render._ctx)
         texture.prepare_for_sampling()
         render.pop_framebuffer()
         # Clear the underlying swapchain/camera target, then resolve the
@@ -4666,10 +4913,12 @@ class VulkanBlendTextures:
         self._dest_texture = None
         self._shader_sources = {}
         self._pending_ops = []
+        self._pending_refs = []
         self._pending_clear = False
 
     def delete(self):
         self._pending_ops.clear()
+        self._pending_refs.clear()
         self._pending_clear = False
         self._dest_texture = None
 
@@ -4701,41 +4950,46 @@ class VulkanBlendTextures:
     def _flush(self):
         dst = self._dest_texture
         ops = self._pending_ops
+        refs = self._pending_refs
         clear = self._pending_clear
         self._pending_ops = []
+        self._pending_refs = []
         self._pending_clear = False
         if dst is None or dst._handle is None or (not ops and not clear):
             return
-        batch_fn = getattr(self._render._vulkan, "blend_texture_batch", None)
-        if batch_fn is not None:
-            batch_fn(
-                context=self._render._ctx,
-                dst_texture=dst._handle,
-                ops=ops,
-                shader_source=self._shader_source(dst.dimension),
-                clear_dst=bool(clear),
-            )
-            return
-        if clear:
-            self._render._vulkan.blend_texture(
-                context=self._render._ctx,
-                dst_texture=dst._handle,
-                clear_dst=1,
-            )
-        src_code = self._shader_source(dst.dimension)
-        for src_h, cmap_h, mr, mg, mb, ma, co, cs, use_cmap in ops:
-            self._render._vulkan.blend_texture(
-                context=self._render._ctx,
-                dst_texture=dst._handle,
-                src_texture=src_h,
-                colormap_texture=cmap_h,
-                mr=mr, mg=mg, mb=mb, ma=ma,
-                cmap_offset=co,
-                cmap_scale=cs,
-                use_colormap=use_cmap,
-                clear_dst=0,
-                shader_source=src_code,
-            )
+        try:
+            batch_fn = getattr(self._render._vulkan, "blend_texture_batch", None)
+            if batch_fn is not None:
+                batch_fn(
+                    context=self._render._ctx,
+                    dst_texture=dst._handle,
+                    ops=ops,
+                    shader_source=self._shader_source(dst.dimension),
+                    clear_dst=bool(clear),
+                )
+                return
+            if clear:
+                self._render._vulkan.blend_texture(
+                    context=self._render._ctx,
+                    dst_texture=dst._handle,
+                    clear_dst=1,
+                )
+            src_code = self._shader_source(dst.dimension)
+            for src_h, cmap_h, mr, mg, mb, ma, co, cs, use_cmap in ops:
+                self._render._vulkan.blend_texture(
+                    context=self._render._ctx,
+                    dst_texture=dst._handle,
+                    src_texture=src_h,
+                    colormap_texture=cmap_h,
+                    mr=mr, mg=mg, mb=mb, ma=ma,
+                    cmap_offset=co,
+                    cmap_scale=cs,
+                    use_colormap=use_cmap,
+                    clear_dst=0,
+                    shader_source=src_code,
+                )
+        finally:
+            refs.clear()
 
     def start_blending(self, texture):
         if self._pending_ops or self._pending_clear:
@@ -4775,6 +5029,7 @@ class VulkanBlendTextures:
                 mc[0], mc[1], mc[2], mc[3],
                 cmap_offset, cmap_scale, use_cmap,
             ))
+            self._pending_refs.append((src, cmap_native))
             # Match native descriptor pool maxSets=64 per batch.
             if len(self._pending_ops) >= 64:
                 self._flush()

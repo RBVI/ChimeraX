@@ -64,6 +64,8 @@ class ShadowMapPass(RenderPass):
 
         center, radius, sdrawings = _shadow_bounds(shadow_drawings)
         if center is None or radius == 0:
+            r.enable_shader_shadows(False)
+            r.enable_shader_multishadows(False)
             return
 
         proj = _shadow_projection(radius)
@@ -546,11 +548,14 @@ class RTAOPass(RenderPass):
         if sphere_data is None or len(sphere_data) == 0:
             return
 
-        # Rebuild when the geometry *content* changes, not just the count.
+        # Rebuild when the geometry *content* changes, not just the count,
+        # or if another RT pass (e.g. PathTracePass) replaced the shared AS.
         if (len(sphere_data) != self._last_atom_count
                 or self._last_sphere_data is None
-                or not np.array_equal(sphere_data, self._last_sphere_data)):
+                or not np.array_equal(sphere_data, self._last_sphere_data)
+                or getattr(r, "_rt_accel_owner", "rtao") != "rtao"):
             r.build_sphere_acceleration_structure(sphere_data)
+            r._rt_accel_owner = "rtao"
             self._last_atom_count = len(sphere_data)
             self._last_sphere_data = np.array(sphere_data, copy=True)
             self._reset_all_views()
@@ -605,18 +610,33 @@ class RTAOPass(RenderPass):
 
         r._ensure_rtao_pipeline()
 
-        r.dispatch_rtao(
-            ao_tex,
-            prev_tex,
-            accum_tex,
-            inv_proj,
-            inv_view,
-            ao_radius=ao_radius,
-            intensity=intensity,
-            num_rays=num_rays,
-            frame=self._frame_counter,
-            accum_count=st["accum_count"],
-        )
+        try:
+            r.dispatch_rtao(
+                ao_tex,
+                prev_tex,
+                accum_tex,
+                inv_proj,
+                inv_view,
+                ao_radius=ao_radius,
+                intensity=intensity,
+                num_rays=num_rays,
+                frame=self._frame_counter,
+                accum_count=st["accum_count"],
+                texture_size=(w, h),
+            )
+        except TypeError:
+            r.dispatch_rtao(
+                ao_tex,
+                prev_tex,
+                accum_tex,
+                inv_proj,
+                inv_view,
+                ao_radius=ao_radius,
+                intensity=intensity,
+                num_rays=num_rays,
+                frame=self._frame_counter,
+                accum_count=st["accum_count"],
+            )
         st["ping"] = 1 - st["ping"]
         if vnum == 0:
             self._ping = st["ping"]
@@ -826,16 +846,22 @@ class PathTracePass(RenderPass):
             sphere_data, sphere_colors, cyl_data, cyl_colors, \
                 tri_data, tri_colors = self._geom_cache
         if sphere_data is None or len(sphere_data) == 0:
-            # No atoms. If a density volume is shown, still path trace it: the
-            # acceleration structure needs at least one primitive, so inject a
-            # single zero-radius sphere that no ray can intersect.
-            if _pt_volume_drawing(ctx) is None:
+            # No atoms. If cylinders, triangles, or a density volume are shown,
+            # still path trace them; inject a single zero-radius placeholder
+            # sphere (rejected by ray_sphere) so both Vulkan and Metal RT AS
+            # builders always see a non-empty sphere geometry without wiping
+            # cylinder/triangle data.
+            has_other_geom = (
+                (cyl_data is not None and len(cyl_data) > 0)
+                or (tri_data is not None and len(tri_data) > 0)
+                or _pt_volume_drawing(ctx) is not None
+            )
+            if not has_other_geom:
                 return
             sphere_data = np.zeros((1, 4), dtype=np.float32)
             sphere_colors = np.zeros((1, 4), dtype=np.uint8)
-            cyl_data = cyl_colors = tri_data = tri_colors = None
 
-        if not reuse:
+        if not reuse or getattr(r, "_rt_accel_owner", "pathtrace") != "pathtrace":
             self._upload_geometry(
                 r, sphere_data, sphere_colors, cyl_data, cyl_colors,
                 tri_data, tri_colors)
@@ -914,15 +940,7 @@ class PathTracePass(RenderPass):
             self._last_lighting_key = st["last_lighting_key"]
 
         r._ensure_pt_pipeline()
-        r.dispatch_pathtracer(
-            color_tex,
-            prev_tex,
-            accum_tex,
-            self._color_buffer,
-            self._cyl_color_buffer,
-            self._tri_color_buffer,
-            inv_proj,
-            inv_view,
+        pt_dispatch_kw = dict(
             frame=self._frame_counter,
             accum_count=st["accum_count"],
             key_light_dir=tuple(key_light_world),
@@ -934,6 +952,31 @@ class PathTracePass(RenderPass):
             max_bounces=int(lp.pt_max_bounces),
             **vol_kwargs,
         )
+        try:
+            r.dispatch_pathtracer(
+                color_tex,
+                prev_tex,
+                accum_tex,
+                self._color_buffer,
+                self._cyl_color_buffer,
+                self._tri_color_buffer,
+                inv_proj,
+                inv_view,
+                texture_size=(w, h),
+                **pt_dispatch_kw,
+            )
+        except TypeError:
+            r.dispatch_pathtracer(
+                color_tex,
+                prev_tex,
+                accum_tex,
+                self._color_buffer,
+                self._cyl_color_buffer,
+                self._tri_color_buffer,
+                inv_proj,
+                inv_view,
+                **pt_dispatch_kw,
+            )
         st["ping"] = 1 - st["ping"]
         if vnum == 0:
             self._ping = st["ping"]
@@ -951,7 +994,8 @@ class PathTracePass(RenderPass):
             denoise_name = f"pt_denoised{suffix}"
             if res.needs_resize(denoise_name, w, h):
                 r.destroy_texture(res.remove(denoise_name))
-                res.put(denoise_name, r.create_color_texture(w, h),
+                mk_tex = getattr(r, "create_rgba_texture", r.create_color_texture)
+                res.put(denoise_name, mk_tex(w, h),
                         width=w, height=h)
             denoise_tex = res.get(denoise_name)
 
@@ -963,7 +1007,8 @@ class PathTracePass(RenderPass):
 
             r.begin_color_pass(denoise_tex, w, h, clear=True)
             r.draw_pt_denoise(color_tex, depth_tex, denoise_data)
-            r._vulkan.end_render_pass(context=r._ctx)
+            if hasattr(r, "_vulkan") and hasattr(r, "_ctx"):
+                r._vulkan.end_render_pass(context=r._ctx)
 
         # Blit the result to the framebuffer. Preserve color for secondary
         # sub-viewport stereo eyes sharing the same framebuffer.
@@ -998,7 +1043,8 @@ class PathTracePass(RenderPass):
         # against the stale BVH accumulates wrong images. memcmp-speed.
         geom_data = (sphere_data, cyl_data, tri_data)
         changed = (geom_key != self._last_geom_key
-                   or self._last_geom_data is None)
+                   or self._last_geom_data is None
+                   or getattr(r, "_rt_accel_owner", "pathtrace") != "pathtrace")
         if not changed:
             for a, b in zip(geom_data, self._last_geom_data):
                 if (a is None) != (b is None) or (
@@ -1016,6 +1062,7 @@ class PathTracePass(RenderPass):
                 )
             else:
                 r.build_sphere_acceleration_structure(sphere_data)
+            r._rt_accel_owner = "pathtrace"
             self._last_geom_key = geom_key
             self._last_geom_data = tuple(
                 None if a is None else np.array(a, copy=True)

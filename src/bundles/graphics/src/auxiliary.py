@@ -115,6 +115,14 @@ def release_window(window, view, main_view):
 
     endpoint = getattr(view, "render_endpoint", None)
     if endpoint is not None:
+        context = getattr(render, "opengl_context", None)
+        if getattr(context, "window", None) is window:
+            main_render = main_view.render
+            main_window = getattr(main_render, "_target_window", None)
+            if main_window is not None and main_window is not window:
+                shared = getattr(main_render, "use_shared_context", None)
+                if shared is not None:
+                    shared(main_window)
         endpoint.device.backend.release_surface(render, window)
         return
 
