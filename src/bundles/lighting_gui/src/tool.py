@@ -271,6 +271,7 @@ class LightingGUI(ToolInstance):
         # Sync UI with current state
         self._sync_from_session()
         self._detect_preset()
+        self._detect_material_preset()
 
         # Listen for lighting/material command changes
         from chimerax.core.core_triggers import LIGHTING_CHANGED
@@ -388,20 +389,39 @@ class LightingGUI(ToolInstance):
 
     def _on_material_changed(self, attr, value):
         self.material_preset.setCurrentIndex(-1)
+        self._material_preset_values = None
         setattr(self.session.main_view.material, attr, value)
         self.session.main_view.update_lighting = True
         self.session.main_view.redraw_needed = True
         self._sync_preview()
 
-    def _on_lighting_changed(self, trigger_name, preset):
+    def _on_lighting_changed(self, trigger_name, data):
+        material_preset = None
+        lighting_preset = None
+        if isinstance(data, tuple) and len(data) == 2 and data[0] == "material":
+            material_preset = data[1]
+        elif isinstance(data, str):
+            lighting_preset = data
+
         self.preset_combo.blockSignals(True)
-        if preset is not None:
-            idx = self.preset_combo.findText("simple" if preset == "default" else preset)
+        if lighting_preset is not None:
+            idx = self.preset_combo.findText(
+                "simple" if lighting_preset == "default" else lighting_preset
+            )
             if idx >= 0:
                 self.preset_combo.setCurrentIndex(idx)
         elif self._last_lighting_values != self._lighting_values():
             self.preset_combo.setCurrentIndex(-1)
         self.preset_combo.blockSignals(False)
+
+        if material_preset is not None:
+            self.material_preset.blockSignals(True)
+            idx = self.material_preset.findText(material_preset)
+            if idx >= 0:
+                self.material_preset.setCurrentIndex(idx)
+                self._material_preset_values = self._material_values()
+            self.material_preset.blockSignals(False)
+
         self._sync_from_session()
 
     def _sync_from_session(self):
@@ -429,6 +449,7 @@ class LightingGUI(ToolInstance):
             checkbox.setChecked(getattr(mat, attr))
         if self._material_preset_values != self._material_values():
             self.material_preset.setCurrentIndex(-1)
+            self._material_preset_values = None
         self.silhouette_enabled.setChecked(v.silhouette.enabled)
         self._last_lighting_values = self._lighting_values()
 
@@ -526,6 +547,37 @@ class LightingGUI(ToolInstance):
             if idx >= 0:
                 self.preset_combo.setCurrentIndex(idx)
             self.preset_combo.blockSignals(False)
+
+    def _detect_material_preset(self):
+        """Check if current material matches a known preset and select it."""
+        mat = self.session.main_view.material
+
+        def close(a, b, tol=0.01):
+            return abs(a - b) < tol
+
+        preset = None
+        if (
+            close(mat.diffuse_reflectivity, 0.8)
+            and close(mat.ambient_reflectivity, 0.8)
+            and not mat.transparent_cast_shadows
+            and not mat.meshes_cast_shadows
+        ):
+            if close(mat.specular_reflectivity, 0.3) and close(mat.specular_exponent, 30):
+                preset = "default"
+            elif close(mat.specular_reflectivity, 1.0) and close(mat.specular_exponent, 30):
+                preset = "shiny"
+            elif close(mat.specular_reflectivity, 0.0) and close(mat.specular_exponent, 30):
+                preset = "dull"
+            elif close(mat.specular_reflectivity, 1.0) and close(mat.specular_exponent, 6):
+                preset = "chimera"
+
+        if preset is not None:
+            self.material_preset.blockSignals(True)
+            idx = self.material_preset.findText(preset)
+            if idx >= 0:
+                self.material_preset.setCurrentIndex(idx)
+                self._material_preset_values = self._material_values()
+            self.material_preset.blockSignals(False)
 
     def _on_preset_changed(self, preset):
         run(self.session, f"lighting {preset}")
