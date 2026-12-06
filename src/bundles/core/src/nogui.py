@@ -151,11 +151,16 @@ class UI:
 
     def initialize_offscreen_rendering(self):
         session = self._session()
+        import os
         from chimerax import graphics
+        backend = os.environ.get("CHIMERAX_GRAPHICS_BACKEND", "").lower()
         try:
-            c = graphics.OffScreenRenderingContext()
+            if backend == "vulkan":
+                c = graphics.OffScreenVulkanContext()
+            else:
+                c = graphics.OffScreenRenderingContext()
         except Exception as e:
-            # EGL library was not found, or no device could render
+            # EGL or Vulkan headless device was not available
             if not session.silent:
                 session.logger.info('Offscreen rendering is not available.')
                 session.logger.info(str(e))

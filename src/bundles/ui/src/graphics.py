@@ -14,59 +14,39 @@
 from Qt.QtGui import QWindow, QSurface
 
 
-def _setup_moltenvk_icd():
-    """Point the Vulkan loader at the bundled MoltenVK before libvulkan loads.
+def _setup_macos_vulkan_icd():
+    """Point the Vulkan loader at KosmicKrisp (or MoltenVK fallback) on macOS
+    before libvulkan loads."""
+    from chimerax.graphics.vulkan import setup_macos_vulkan_icd
+    return setup_macos_vulkan_icd()
 
-    Writes a temporary ICD JSON with an absolute path to libMoltenVK.dylib
-    so dlopen succeeds without DYLD_LIBRARY_PATH (which SIP strips).
-    """
-    import os, json, tempfile
-    lib_dir = os.path.join(
-        os.path.dirname(__file__), "..", "..", "graphics", "src", "lib"
-    )
-    lib_dir = os.path.normpath(lib_dir)
-    mvk_path = os.path.join(lib_dir, "libMoltenVK.dylib")
-    if not os.path.exists(mvk_path):
-        return  # Not bundled; rely on system Vulkan SDK
-    icd = {
-        "file_format_version": "1.0.0",
-        "ICD": {
-            "library_path": mvk_path,
-            "api_version": "1.4.0",
-            "is_portability_driver": True,
-        },
-    }
-    fd, icd_path = tempfile.mkstemp(suffix=".json", prefix="chimerax_mvk_")
-    with os.fdopen(fd, "w") as f:
-        json.dump(icd, f)
-    os.environ["VK_DRIVER_FILES"] = icd_path
-    os.environ["VK_ICD_FILENAMES"] = icd_path
-    import sys
-    print(f"[MoltenVK] ICD={icd_path} MVK={mvk_path} exists={os.path.exists(mvk_path)}", file=sys.stderr, flush=True)
-    print(f"[MoltenVK] VK_DRIVER_FILES={os.environ.get('VK_DRIVER_FILES')}", file=sys.stderr, flush=True)
-    with open(icd_path) as _f:
-        print(f"[MoltenVK] JSON contents: {_f.read()}", file=sys.stderr, flush=True)
+
+# Compatibility alias for existing callers/tests.
+_setup_moltenvk_icd = _setup_macos_vulkan_icd
 
 
 # Must run at module import time, before any Vulkan import loads libvulkan.
 import os as _os, sys as _sys
-_moltenvk_icd_initialized = False
+_vulkan_icd_initialized = False
 if _sys.platform == "darwin" and _os.environ.get("CHIMERAX_GRAPHICS_BACKEND", "").lower() == "vulkan":
-    _setup_moltenvk_icd()
-    _moltenvk_icd_initialized = True
+    _setup_macos_vulkan_icd()
+    _vulkan_icd_initialized = True
 del _os, _sys
 
 
-def _ensure_moltenvk_icd():
-    '''Idempotent guard around _setup_moltenvk_icd(). Used when switching to
+def _ensure_vulkan_icd():
+    '''Idempotent guard around _setup_macos_vulkan_icd(). Used when switching to
     Vulkan at runtime on macOS — the ICD must be configured before libvulkan
     is loaded, which has not yet happened if startup backend was OpenGL.'''
-    global _moltenvk_icd_initialized
+    global _vulkan_icd_initialized
     import sys
-    if _moltenvk_icd_initialized or sys.platform != "darwin":
+    if _vulkan_icd_initialized or sys.platform != "darwin":
         return
-    _setup_moltenvk_icd()
-    _moltenvk_icd_initialized = True
+    _setup_macos_vulkan_icd()
+    _vulkan_icd_initialized = True
+
+
+_ensure_moltenvk_icd = _ensure_vulkan_icd
 
 
 class GraphicsWindow(QWindow):
@@ -129,7 +109,7 @@ class GraphicsWindow(QWindow):
         import sys
 
         if backend == "vulkan" and sys.platform == "darwin":
-            _ensure_moltenvk_icd()
+            _ensure_vulkan_icd()
         from chimerax.graphics.ral import GraphicsDevice
 
         try:
@@ -290,8 +270,11 @@ class GraphicsWindow(QWindow):
     def _check_opengl(self):
         r = self.view.render
         log = self.session.logger
-        if getattr(r, "backend_name", "opengl") == "wgpu":
+        backend = getattr(r, "backend_name", "opengl")
+        if backend == "wgpu":
             log.info("WGPU graphics area: %s" % r.adapter_summary)
+            return
+        if backend == "vulkan":
             return
         from chimerax.graphics import OpenGLVersionError, OpenGLError
         from chimerax.graphics import (
