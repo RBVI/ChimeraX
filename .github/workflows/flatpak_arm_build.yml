@@ -20,13 +20,16 @@ jobs:
       PATH: /usr/bin:/usr/sbin:/bin:/sbin
       PYOPENGL_PLATFORM: egl
     container:
-      image: fedora:latest
+      image: rockylinux:9
       options: --privileged
     steps:
       - name: Update system packages
         run: |
+          printf 'max_parallel_downloads=10\nfastestmirror=True\n' >> /etc/dnf/dnf.conf
+          dnf install -y epel-release 'dnf-command(config-manager)'
+          /usr/bin/crb enable
           dnf update -y
-          dnf install -y dbus-daemon flatpak flatpak-builder git-lfs python3-aiohttp python3-tenacity python3-gobject xorg-x11-server-Xvfb ccache zstd libappstream-glib jq
+          dnf install -y dbus-daemon flatpak flatpak-builder git git-lfs python3-aiohttp python3-tenacity python3-gobject xorg-x11-server-Xvfb ccache zstd libappstream-glib jq tar bzip2 xz
           dnf clean all
           flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak remote-add --if-not-exists flathub-beta https://flathub.org/beta-repo/flathub-beta.flatpakrepo
