@@ -114,21 +114,23 @@ SphereIntersectionResult sphere_intersection(
     float4 sphere = *prim_data;
     float3 center = sphere.xyz;
     float  radius = sphere.w;
+    if (radius <= 0.0f)
+        return {false, 0.0f};
 
     float3 oc = origin - center;
     float b = dot(oc, direction);
-    float c = dot(oc, oc) - radius * radius;
-    float disc = b * b - c;
+    float3 perp = oc - direction * b;
+    float disc = radius * radius - dot(perp, perp);
 
-    if (disc < 0.0)
-        return {false, 0.0};
+    if (disc < 0.0f)
+        return {false, 0.0f};
 
     float sqrt_disc = sqrt(disc);
     float t = -b - sqrt_disc;
     if (t < min_distance || t > max_distance) {
         t = -b + sqrt_disc;
         if (t < min_distance || t > max_distance)
-            return {false, 0.0};
+            return {false, 0.0f};
     }
 
     return {true, t};
@@ -154,19 +156,20 @@ inline float3 environment_indirect(float3 dir)
 // ---------------------------------------------------------------------------
 constant float MTL_PI = 3.14159265358979;
 
-// PCG-style sequential RNG for delta/ratio tracking.
+// PCG-style sequential RNG strictly in [0, 1) for delta/ratio tracking.
 inline float rand_next(thread uint& state)
 {
     state = state * 747796405u + 2891336453u;
     uint w = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     w = (w >> 22u) ^ w;
-    return float(w) * (1.0 / 4294967296.0);
+    return float(w >> 8u) * (1.0f / 16777216.0f);
 }
 
 // Slab test. Returns float2(t_enter, t_exit); a miss has x > y.
 inline float2 bbox_intersect(float3 ro, float3 rd, float3 bmin, float3 bmax)
 {
-    float3 inv = 1.0 / rd;
+    float3 safe_rd = select(rd, select(float3(-1e-8f), float3(1e-8f), rd >= 0.0f), abs(rd) < 1e-8f);
+    float3 inv = 1.0f / safe_rd;
     float3 t0 = (bmin - ro) * inv;
     float3 t1 = (bmax - ro) * inv;
     float3 tlo = min(t0, t1);
@@ -183,13 +186,15 @@ inline float4 vol_transfer(float3 world, constant PTUniforms& u,
 {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float3 ext = u.full_region_max.xyz - u.full_region_min.xyz;
+    if (any(abs(ext) <= 1e-8f))
+        return float4(0.0f);
     float3 tc = (world - u.full_region_min.xyz) / ext;
-    if (any(tc < 0.0) || any(tc > 1.0))
-        return float4(0.0);
+    if (any(tc < 0.0f) || any(tc > 1.0f))
+        return float4(0.0f);
     float4 texel = dens.sample(s, tc);
-    if (u.vol_bbox_max.w > 0.5) {
+    if (u.vol_bbox_max.w > 0.5f) {
         float c = (texel.r - u.vol_params.z) * u.vol_params.w;
-        return cmap.sample(s, float2(clamp(c, 0.0, 1.0), 0.5));
+        return cmap.sample(s, float2(clamp(c, 0.0f, 1.0f), 0.5f));
     }
     return texel;  // baked RGBA: rgb = albedo, a = opacity
 }
@@ -198,8 +203,8 @@ inline float4 vol_transfer(float3 world, constant PTUniforms& u,
 inline float hg_phase(float g, float cos_t)
 {
     float gg = g * g;
-    float d = 1.0 + gg - 2.0 * g * cos_t;
-    return (1.0 - gg) / (d * sqrt(max(d, 1e-6)));
+    float d = 1.0f + gg - 2.0f * g * cos_t;
+    return (1.0f - gg) / (d * sqrt(max(d, 1e-6f)));
 }
 
 // Importance-sample a new propagation direction from the HG phase about wi.
@@ -208,11 +213,12 @@ inline float3 hg_sample(float g, float3 wi, thread uint& rng)
     float u1 = rand_next(rng);
     float u2 = rand_next(rng);
     float cos_t;
-    if (abs(g) < 1e-3) {
-        cos_t = 1.0 - 2.0 * u1;
+    if (abs(g) < 1e-3f) {
+        cos_t = 1.0f - 2.0f * u1;
     } else {
-        float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
-        cos_t = (1.0 + g * g - s * s) / (2.0 * g);
+        float gc = clamp(g, -0.999f, 0.999f);
+        float s = (1.0f - gc * gc) / max(1.0f - gc + 2.0f * gc * u1, 1e-6f);
+        cos_t = clamp((1.0f + gc * gc - s * s) / (2.0f * gc), -1.0f, 1.0f);
     }
     float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
     float phi = 2.0 * MTL_PI * u2;
@@ -312,13 +318,18 @@ struct CylinderIntersectionResult {
     float distance [[distance]];
 };
 
-// Capped cylinder intersection (Inigo Quilez method).
-// Returns nearest t, or -1 on miss.
-inline float capped_cyl_isect(float3 ro, float3 rd, float3 a, float3 b, float r)
+// Capped cylinder intersection (matches pathtracer.comp precision & guards).
+// Returns nearest t > tmin, or -1 on miss.
+inline float capped_cyl_isect(float3 ro, float3 rd, float3 a, float3 b, float r, float tmin)
 {
+    if (r <= 0.0f) return -1.0f;
     float3 ba = b - a;
-    float3 oc = ro - a;
     float baba = dot(ba, ba);
+    if (baba < 1e-12f) return -1.0f;
+    float t_shift = max(dot(0.5f * (a + b) - ro, rd), 0.0f);
+    float3 ro_s = ro + rd * t_shift;
+    float tmin_s = tmin - t_shift;
+    float3 oc = ro_s - a;
     float bard = dot(ba, rd);
     float baoc = dot(ba, oc);
 
@@ -326,27 +337,49 @@ inline float capped_cyl_isect(float3 ro, float3 rd, float3 a, float3 b, float r)
     float k1 = baba * dot(oc, rd) - baoc * bard;
     float k0 = baba * dot(oc, oc) - baoc * baoc - r * r * baba;
 
-    float h = k1 * k1 - k2 * k0;
-    if (h < 0.0) return -1.0;
-    h = sqrt(h);
+    float best_t = 0.0f;
+    bool found = false;
 
-    float t = (-k1 - h) / k2;
-    float y = baoc + t * bard;
+    if (k2 > 1e-12f) {
+        float h = k1 * k1 - k2 * k0;
+        if (h < 0.0f) return -1.0f;
+        h = sqrt(h);
 
-    // Body hit (near).
-    if (y > 0.0 && y < baba) return t;
+        float t0 = (-k1 - h) / k2;
+        if (t0 > tmin_s) {
+            float y0 = baoc + t0 * bard;
+            if (y0 > 0.0f && y0 < baba) {
+                best_t = t0;
+                found = true;
+            }
+        }
+        if (!found) {
+            float t1 = (-k1 + h) / k2;
+            if (t1 > tmin_s) {
+                float y1 = baoc + t1 * bard;
+                if (y1 > 0.0f && y1 < baba) {
+                    best_t = t1;
+                    found = true;
+                }
+            }
+        }
+    }
 
-    // Caps: test whichever side the ray missed.
-    float cap = (y <= 0.0) ? 0.0 : baba;
-    t = (cap - baoc) / bard;
-    if (abs(k2 * t + k1) < h) return t;
+    if (abs(bard) > 1e-8f * sqrt(baba)) {
+        float r2 = r * r;
+        for (int ci = 0; ci < 2; ++ci) {
+            float cap = (ci == 0) ? 0.0f : baba;
+            float tc = (cap - baoc) / bard;
+            if (tc <= tmin_s || (found && tc >= best_t)) continue;
+            float3 p = ro_s + rd * tc - (ci == 0 ? a : b);
+            if (dot(p, p) <= r2) {
+                best_t = tc;
+                found = true;
+            }
+        }
+    }
 
-    // Body hit (far, for rays starting inside).
-    t = (-k1 + h) / k2;
-    y = baoc + t * bard;
-    if (y > 0.0 && y < baba) return t;
-
-    return -1.0;
+    return found ? (best_t + t_shift) : -1.0f;
 }
 
 [[intersection(bounding_box)]]
@@ -360,9 +393,9 @@ CylinderIntersectionResult cylinder_intersection(
     float3 a = prim_data->p0_r.xyz;
     float3 b = prim_data->p1_d.xyz;
     float radius = prim_data->p0_r.w;
-    float t = capped_cyl_isect(origin, direction, a, b, radius);
-    if (t < min_distance || t > max_distance)
-        return {false, 0.0};
+    float t = capped_cyl_isect(origin, direction, a, b, radius, min_distance);
+    if (t <= min_distance || t >= max_distance)
+        return {false, 0.0f};
 
     int dashes = int(prim_data->p1_d.w);
     if (dashes <= 0) return {true, t};
@@ -373,30 +406,35 @@ CylinderIntersectionResult cylinder_intersection(
     float baba = dot(ba, ba);
     float3 hit = origin + direction * t;
     float frac = dot(hit - a, ba) / baba;
-    float dash_pos = frac * float(dashes) + 0.75;
+    float dash_pos = frac * float(dashes) + 0.75f;
     float dash_frac = fract(dash_pos);
 
-    if (dash_frac <= 0.5) return {true, t};  // In a solid segment
+    if (dash_frac <= 0.5f) return {true, t};  // In a solid segment
 
-    // In a gap - intersect the two nearest dash-edge planes.
+    // In a gap - intersect the two nearest dash-edge planes and pick closest.
     float cap_denom = dot(direction, ba);
-    if (abs(cap_denom) < 0.0001 * baba) return {false, 0.0};
-    float inv_baba = 1.0 / baba;
+    if (abs(cap_denom) < 0.0001f * sqrt(baba)) return {false, 0.0f};
+    float inv_baba = 1.0f / baba;
     float r2 = radius * radius;
-    float edge_offsets[2] = {0.5 - dash_frac, 1.0 - dash_frac};
+    float edge_offsets[2] = {0.5f - dash_frac, 1.0f - dash_frac};
+    float best_cap_t = -1.0f;
 
     for (int ei = 0; ei < 2; ++ei) {
         float edge_dash = dash_pos + edge_offsets[ei];
-        float edge_frac = (edge_dash - 0.75) / float(dashes);
+        float edge_frac = (edge_dash - 0.75f) / float(dashes);
+        if (edge_frac < 0.0f || edge_frac > 1.0f) continue;
         float edge_along = edge_frac * baba;
         float cap_t = (edge_along - dot(origin - a, ba)) / cap_denom;
-        if (cap_t < min_distance || cap_t > max_distance) continue;
+        if (cap_t <= min_distance || cap_t >= max_distance) continue;
+        if (best_cap_t > 0.0f && cap_t >= best_cap_t) continue;
         float3 cap_pt = origin + direction * cap_t;
         float3 radial = cap_pt - a - ba * (edge_along * inv_baba);
         if (dot(radial, radial) <= r2)
-            return {true, cap_t};
+            best_cap_t = cap_t;
     }
-    return {false, 0.0};
+    if (best_cap_t > 0.0f)
+        return {true, best_cap_t};
+    return {false, 0.0f};
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +484,7 @@ inline float3 cylinder_normal(float3 hit_point,
             float frac = t_axis;
             float dash_pos = frac * float(dashes) + 0.75;
             float dash_frac = fract(dash_pos);
-            return normalize((dash_frac < 0.25) ? -ba : ba);
+            return normalize((dash_frac < 0.25f || dash_frac > 0.75f) ? -ba : ba);
         }
     }
 
@@ -488,13 +526,18 @@ void pathtracer_kernel(
     uv.y = 1.0 - uv.y;  // Metal Y=0 is top
     float2 ndc = uv * 2.0 - 1.0;
 
-    float4 view_near = u.inv_projection * float4(ndc, 0.0, 1.0);
-    float4 view_far  = u.inv_projection * float4(ndc, 1.0, 1.0);
-    view_near /= view_near.w;
-    view_far  /= view_far.w;
-
-    float3 ray_origin_world = (u.inv_view * float4(view_near.xyz, 1.0)).xyz;
-    float3 ray_target_world = (u.inv_view * float4(view_far.xyz, 1.0)).xyz;
+    bool ortho = (abs(u.inv_projection[2][3]) < 1e-6f);
+    float3 ray_origin_world;
+    if (ortho) {
+        float4 view_near = u.inv_projection * float4(ndc, 0.0f, 1.0f);
+        view_near /= view_near.w;
+        ray_origin_world = (u.inv_view * float4(view_near.xyz, 1.0f)).xyz;
+    } else {
+        ray_origin_world = (u.inv_view * float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+    }
+    float4 view_far = u.inv_projection * float4(ndc, 1.0f, 1.0f);
+    view_far /= view_far.w;
+    float3 ray_target_world = (u.inv_view * float4(view_far.xyz, 1.0f)).xyz;
     float3 ray_dir_world = normalize(ray_target_world - ray_origin_world);
 
     // Set up intersector.
@@ -713,6 +756,7 @@ void pathtracer_kernel(
         // Russian roulette after first bounce.
         if (bounce > 0) {
             float p = max(max(throughput.r, throughput.g), throughput.b);
+            if (p <= 0.0f) break;
             if (hash_f(pixel_seed * 3571u + uint(bounce) * 997u) > p)
                 break;
             throughput /= p;

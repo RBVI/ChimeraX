@@ -75,7 +75,13 @@ void main() {
     float center_dist = length(center_eye);
     vec3 view_dir = center_dist > 0.0 ? center_eye / center_dist : vec3(0.0, 0.0, -1.0);
     bool ortho = (u.projection_matrix[3][3] != 0.0);
-    float near_guard = max(depth_range.x * 1.001, 0.001);
+    float z_near_eye = abs(u.projection_matrix[2][2]) > 1e-12
+        ? (-u.projection_matrix[3][2] / u.projection_matrix[2][2])
+        : -depth_range.x;
+    float ortho_span = ortho ? (1.0 / max(abs(u.projection_matrix[2][2]), 1e-6)) : 0.0;
+    float near_guard = ortho
+        ? (-z_near_eye + ortho_span * 1e-6)
+        : max(-z_near_eye * 1.001, 0.001);
     float proxy_dist = max(center_dist - radius, near_guard);
     float tangent_denom = sqrt(max(center_dist * center_dist - radius * radius,
                                    radius * radius * 0.01));
@@ -89,11 +95,19 @@ void main() {
     // than the billboard, violating depth(greater).  Clamp proxy Z so the
     // billboard is always in front of or at the sphere's nearest Z, while
     // never pushing it ahead of the near plane where it would be clipped.
-    if (!ortho)
-        proxy_center.z = min(max(proxy_center.z, center_eye.z + radius * 1.01),
-                             -near_guard);
-    else
+    if (!ortho) {
+        float old_z = proxy_center.z;
+        float new_z = min(max(old_z, center_eye.z + radius * 1.01),
+                          -near_guard);
+        if (old_z < -1e-6 && new_z != old_z) {
+            float z_scale = new_z / old_z;
+            proxy_center.xy *= z_scale;
+            extent *= max(z_scale, 1.0);
+        }
+        proxy_center.z = new_z;
+    } else {
         proxy_center.z = min(proxy_center.z, -near_guard);
+    }
     vec4 veye = vec4(proxy_center + vec3(position.xy * extent, 0.0), 1.0);
 
     frag_impostor_center = center_eye;

@@ -94,12 +94,16 @@ void main() {
 
     // Build screen-aligned billboard.
     bool ortho = (u.projection_matrix[3][3] != 0.0);
-    vec3 cyl_view_dir = ortho ? vec3(0.0, 0.0, -1.0) : normalize(cyl_center);
+    float cyl_center_len = length(cyl_center);
+    vec3 cyl_view_dir = ortho
+        ? vec3(0.0, 0.0, -1.0)
+        : (cyl_center_len > 1e-6 ? cyl_center / cyl_center_len : vec3(0.0, 0.0, -1.0));
     vec3 cyl_cross = cross(cyl_dir, cyl_view_dir);
     float cyl_cross_len = length(cyl_cross);
+    vec3 fallback_up = abs(cyl_dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 cyl_right = cyl_cross_len > 0.001
         ? cyl_cross / cyl_cross_len
-        : normalize(cross(cyl_dir, vec3(0, 1, 0)));
+        : normalize(cross(cyl_dir, fallback_up));
     vec3 cyl_up = cross(cyl_view_dir, cyl_right);
 
     vec3 axis_screen = cyl_dir - cyl_view_dir * dot(cyl_dir, cyl_view_dir);
@@ -110,9 +114,15 @@ void main() {
 
     float extent_along = cyl_half_len + cyl_radius;
     float extent_perp  = cyl_radius * 1.1;
-    float cyl_center_dist = ortho ? -cyl_center.z : length(cyl_center);
+    float cyl_center_dist = ortho ? -cyl_center.z : cyl_center_len;
     float front_extent = abs(dot(cyl_dir, cyl_view_dir)) * cyl_half_len + cyl_radius;
-    float near_guard = max(depth_range.x * 1.001, 0.001);
+    float z_near_eye = abs(u.projection_matrix[2][2]) > 1e-12
+        ? (-u.projection_matrix[3][2] / u.projection_matrix[2][2])
+        : -depth_range.x;
+    float ortho_span = ortho ? (1.0 / max(abs(u.projection_matrix[2][2]), 1e-6)) : 0.0;
+    float near_guard = ortho
+        ? (-z_near_eye + ortho_span * 1e-6)
+        : max(-z_near_eye * 1.001, 0.001);
     float proxy_dist = max(cyl_center_dist - front_extent, near_guard);
     float proxy_shift = proxy_dist - cyl_center_dist;
     vec3 cyl_offset = axis_screen_dir  * position.y * extent_along

@@ -154,6 +154,8 @@ bool any_hit(vec3 origin, vec3 dir, float tmax) {
         // hit waiting for analytical confirmation.
         if (rayQueryGetIntersectionTypeEXT(rq, false)
             == gl_RayQueryCandidateIntersectionAABBEXT) {
+            if (rayQueryGetIntersectionGeometryIndexEXT(rq, false) != 0u)
+                continue;
             uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
             float t = ray_sphere(origin, dir, spheres[prim], 0.0, tmax);
             if (t > 0.0) {

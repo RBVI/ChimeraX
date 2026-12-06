@@ -21,6 +21,13 @@ void main() {
     if (revealage >= 0.999)
         discard;
 
+    // Guard against RGBA16F overflow (McGuire & Bavoil 2013): if accum.rgb
+    // hit +/-Inf from many overlapping high-weight layers, replace with accum.a
+    // to prevent Inf / Inf = NaN black pixels.
+    if (any(isinf(accum.rgb))) {
+        accum.rgb = vec3(accum.a);
+    }
+
     // Reconstruct average transparent color.
     vec3 avg_color = accum.rgb / max(accum.a, 1e-5);
 

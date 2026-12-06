@@ -79,8 +79,11 @@ void main() {
     vec3 ray_origin    = (raycast.inverse_view_matrix * vec4(view_ray_origin, 1.0)).xyz;
     vec3 ray_direction = normalize((raycast.inverse_view_matrix * vec4(view_ray_dir, 0.0)).xyz);
 
-    // Slab-test ray/box intersection.
-    vec3 inv_dir = 1.0 / ray_direction;
+    // Slab-test ray/box intersection (guard zero components against 0 * Inf = NaN).
+    vec3 safe_dir = mix(ray_direction,
+                        vec3(1e-8) * mix(vec3(-1.0), vec3(1.0), greaterThanEqual(ray_direction, vec3(0.0))),
+                        lessThan(abs(ray_direction), vec3(1e-8)));
+    vec3 inv_dir = 1.0 / safe_dir;
     vec3 t_bot = inv_dir * (raycast.bbox_min - ray_origin);
     vec3 t_top = inv_dir * (raycast.bbox_max - ray_origin);
     vec3 t_min = min(t_top, t_bot);
@@ -92,8 +95,9 @@ void main() {
     // Convert entry / exit world points to texture space [0, 1].
     vec3 region_size = raycast.full_region_max - raycast.full_region_min;
     vec3 safe_region = max(abs(region_size), vec3(1e-6));
-    vec3 ray_start = (ray_origin + ray_direction * t_0 - raycast.full_region_min) / region_size;
-    vec3 ray_stop  = (ray_origin + ray_direction * t_1 - raycast.full_region_min) / region_size;
+    vec3 signed_region = safe_region * mix(vec3(-1.0), vec3(1.0), greaterThanEqual(region_size, vec3(0.0)));
+    vec3 ray_start = (ray_origin + ray_direction * t_0 - raycast.full_region_min) / signed_region;
+    vec3 ray_stop  = (ray_origin + ray_direction * t_1 - raycast.full_region_min) / signed_region;
 
     vec3 ray = ray_stop - ray_start;
     float ray_length = length(ray);

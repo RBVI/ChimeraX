@@ -38,6 +38,7 @@ void main() {
         s = texture(src_tex, uvw) * pc.modulation_color;
     }
 
+    s = clamp(s, 0.0, 1.0);
     vec4 d = imageLoad(dst_img, pos);
     vec3 out_rgb = clamp(s.rgb + d.rgb, 0.0, 1.0);
     float out_a = clamp(s.a + d.a * (1.0 - s.a), 0.0, 1.0);

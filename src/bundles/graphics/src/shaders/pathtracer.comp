@@ -122,7 +122,8 @@ vec3 cosine_hemisphere(uint pixel_seed, uint ray_index, vec3 N) {
 //  Inline ray-sphere and capped-cylinder intersection. Same Inigo Quilez
 //  capped cylinder formulation as Metal.
 // ---------------------------------------------------------------------------
-float ray_sphere(vec3 ro, vec3 rd, vec4 sph, float tmin, float tmax) {
+float ray_sphere(vec3 ro, vec3 rd, vec4 sph, float tmin, float tmax, bool front_only) {
+    if (sph.w <= 0.0) return -1.0;
     // Discriminant computed via the perpendicular distance from the
     // sphere centre to the ray, not via the classical b² - (|oc|² - r²).
     // When the camera is far from the atom (zoomed-out cellular views,
@@ -139,16 +140,25 @@ float ray_sphere(vec3 ro, vec3 rd, vec4 sph, float tmin, float tmax) {
     float s = sqrt(disc);
     float t = -b - s;
     if (t > tmin && t < tmax) return t;
-    t = -b + s;
-    if (t > tmin && t < tmax) return t;
+    if (!front_only) {
+        t = -b + s;
+        if (t > tmin && t < tmax) return t;
+    }
     return -1.0;
 }
 
 float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, float tmin) {
+    if (r <= 0.0) return -1.0;
     vec3 ba = b - a;
-    vec3 oc = ro - a;
     float baba = dot(ba, ba);
     if (baba < 1e-12) return -1.0;
+    // Shift ray origin to the closest point along the ray to the cylinder
+    // midpoint to prevent FP32 catastrophic cancellation in k1^2 - k2*k0 at
+    // large camera distances.
+    float t_shift = max(dot(0.5 * (a + b) - ro, rd), 0.0);
+    vec3 ro_s = ro + rd * t_shift;
+    float tmin_s = tmin - t_shift;
+    vec3 oc = ro_s - a;
     float bard = dot(ba, rd);
     float baoc = dot(ba, oc);
 
@@ -156,7 +166,8 @@ float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, float tmin) {
     float k1 = baba * dot(oc, rd) - baoc * bard;
     float k0 = baba * dot(oc, oc) - baoc * baoc - r * r * baba;
 
-    float best_t = -1.0;
+    float best_t = 0.0;
+    bool found = false;
 
     // Cylinder body (only when ray is not parallel to the cylinder axis).
     if (k2 > 1e-12) {
@@ -165,17 +176,21 @@ float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, float tmin) {
         h = sqrt(h);
 
         float t0 = (-k1 - h) / k2;
-        if (t0 > tmin) {
+        if (t0 > tmin_s) {
             float y0 = baoc + t0 * bard;
-            if (y0 > 0.0 && y0 < baba)
+            if (y0 > 0.0 && y0 < baba) {
                 best_t = t0;
+                found = true;
+            }
         }
-        if (best_t < 0.0) {
+        if (!found) {
             float t1 = (-k1 + h) / k2;
-            if (t1 > tmin) {
+            if (t1 > tmin_s) {
                 float y1 = baoc + t1 * bard;
-                if (y1 > 0.0 && y1 < baba)
+                if (y1 > 0.0 && y1 < baba) {
                     best_t = t1;
+                    found = true;
+                }
             }
         }
     }
@@ -186,14 +201,16 @@ float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, float tmin) {
         for (int ci = 0; ci < 2; ++ci) {
             float cap = (ci == 0) ? 0.0 : baba;
             float tc = (cap - baoc) / bard;
-            if (tc <= tmin || (best_t > 0.0 && tc >= best_t)) continue;
-            vec3 p = ro + rd * tc - (ci == 0 ? a : b);
-            if (dot(p, p) <= r2)
+            if (tc <= tmin_s || (found && tc >= best_t)) continue;
+            vec3 p = ro_s + rd * tc - (ci == 0 ? a : b);
+            if (dot(p, p) <= r2) {
                 best_t = tc;
+                found = true;
+            }
         }
     }
 
-    return best_t;
+    return found ? (best_t + t_shift) : -1.0;
 }
 
 float ray_cylinder(vec3 ro, vec3 rd, uint primId, float tmin, float tmax) {
@@ -352,7 +369,10 @@ float rand_next(inout uint state) {
 
 // Slab test. Returns vec2(t_enter, t_exit); a miss has x > y.
 vec2 bbox_intersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
-    vec3 inv = 1.0 / rd;
+    vec3 safe_rd = mix(rd,
+                       vec3(1e-8) * mix(vec3(-1.0), vec3(1.0), greaterThanEqual(rd, vec3(0.0))),
+                       lessThan(abs(rd), vec3(1e-8)));
+    vec3 inv = 1.0 / safe_rd;
     vec3 t0 = (bmin - ro) * inv;
     vec3 t1 = (bmax - ro) * inv;
     vec3 tlo = min(t0, t1);
@@ -370,6 +390,8 @@ vec2 bbox_intersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
 //         colormap-on-CPU mode, where there is no separate 1D colormap).
 vec4 vol_transfer(vec3 world) {
     vec3 ext = u.full_region_max.xyz - u.full_region_min.xyz;
+    if (any(lessThanEqual(abs(ext), vec3(1e-8))))
+        return vec4(0.0);
     vec3 tc = (world - u.full_region_min.xyz) / ext;
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0))))
         return vec4(0.0);
@@ -459,7 +481,7 @@ bool closest_hit(vec3 ro, vec3 rd, float tmin, float tmax,
             uint g = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
             uint p = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
             float t;
-            if (g == 0u)      t = ray_sphere(ro, rd, spheres[p], tmin, closest_t);
+            if (g == 0u)      t = ray_sphere(ro, rd, spheres[p], tmin, closest_t, false);
             else if (g == 1u) t = ray_cylinder(ro, rd, p, tmin, closest_t);
             else              t = ray_triangle(ro, rd, p, tmin, closest_t);
             if (t > 0.0 && t < closest_t) {
@@ -492,7 +514,7 @@ bool any_hit(vec3 ro, vec3 rd, float tmax) {
             uint g = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
             uint p = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
             float t;
-            if (g == 0u)      t = ray_sphere(ro, rd, spheres[p], 0.0, tmax);
+            if (g == 0u)      t = ray_sphere(ro, rd, spheres[p], 0.0, tmax, true);
             else if (g == 1u) t = ray_cylinder(ro, rd, p, 0.0, tmax);
             else              t = ray_triangle(ro, rd, p, 0.0, tmax);
             if (t > 0.0) {

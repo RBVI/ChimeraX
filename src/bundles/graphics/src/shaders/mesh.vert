@@ -48,6 +48,7 @@ layout(constant_id = 14) const bool USE_TRANSPARENT_ONLY = false;
 layout(constant_id = 15) const bool USE_OPAQUE_ONLY = false;
 layout(constant_id = 16) const bool USE_TEXTURE_3D_AMBIENT = false;
 layout(constant_id = 17) const bool USE_DEPTH_PREPASS = false;
+layout(constant_id = 21) const bool USE_DEPTH_TEXTURE = false;
 layout(constant_id = 22) const bool USE_STEREO_360 = false;
 
 // ---------------------------------------------------------------------------
@@ -117,7 +118,9 @@ void main() {
             mat4 placement = mat4(inst_col0, inst_col1, inst_col2, inst_col3);
             ni = (placement * vec4(normal, 0.0)).xyz;
         }
-        frag_N = normalize((u.model_view_matrix * vec4(ni, 0.0)).xyz);
+        vec3 n_eye = (u.model_view_matrix * vec4(ni, 0.0)).xyz;
+        float n_len = length(n_eye);
+        frag_N = n_len > 1e-8 ? (n_eye / n_len) : vec3(0.0, 0.0, 1.0);
     }
 
     // Shadow texture coordinate.
@@ -137,7 +140,7 @@ void main() {
     }
 
     // 2-D texture coordinate.
-    if (USE_TEXTURE_2D) {
+    if (USE_TEXTURE_2D || USE_DEPTH_TEXTURE) {
         frag_tex_coord_2d = tex_coord.xy;
     }
 

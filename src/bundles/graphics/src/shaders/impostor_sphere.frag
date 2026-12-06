@@ -120,8 +120,12 @@ void main() {
     float sqrt_disc = sqrt(discriminant);
     float t_near = -b_coeff - sqrt_disc;
     float t_far  = -b_coeff + sqrt_disc;
-    float t_hit  = (t_near >= 0.0) ? t_near : t_far;
-    float near_t = ortho ? 0.0 : (depth_range.x * 1.001 / max(-ray_dir.z, 0.0001));
+    bool back_hit = (t_near < 0.0);
+    float t_hit  = back_hit ? t_far : t_near;
+    float z_near_eye = abs(u.projection_matrix[2][2]) > 1e-12
+        ? (-u.projection_matrix[3][2] / u.projection_matrix[2][2])
+        : -depth_range.x;
+    float near_t = ortho ? 0.0 : (max(-z_near_eye, 0.001) * 1.001 / max(-ray_dir.z, 0.0001));
     if (t_hit < near_t && t_far >= near_t)
         t_hit = near_t;
     if (t_hit < 0.0)
@@ -130,7 +134,7 @@ void main() {
     vec3 hit = ray_origin + t_hit * ray_dir;
     vec3 hit_off = hit - frag_impostor_center;
     float hit_len = length(hit_off);
-    vec3 N1 = hit_len > 1e-6 ? (hit_off / hit_len) : vec3(0.0, 0.0, 1.0);
+    vec3 N1 = hit_len > 1e-6 ? ((back_hit ? -1.0 : 1.0) * (hit_off / hit_len)) : vec3(0.0, 0.0, 1.0);
 
     // Per-fragment clip-plane slicing at the exact ray-sphere hit point.
     if (USE_CLIP_PLANES) {
@@ -162,6 +166,8 @@ void main() {
     // ---- Depth ------------------------------------------------------------
     vec4 clip_pos = u.projection_matrix * vec4(hit, 1.0);
     float ndc_z = clip_pos.z / clip_pos.w;
+    if (ndc_z < -1e-4 || ndc_z > 1.0)
+        discard;
     float frag_depth = ndc_to_depth(ndc_z, depth_range);
 
     // ---- Base color -------------------------------------------------------

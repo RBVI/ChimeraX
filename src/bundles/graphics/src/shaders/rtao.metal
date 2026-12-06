@@ -133,7 +133,9 @@ inline float3 reconstruct_normal(uint2 tid, texture2d<float, access::read> depth
                     ? (pos_up - pos) : (pos - pos_down);
 
     // cross(dx, dy) points toward the camera (+Z in view space).
-    return normalize(cross(dx, dy));
+    float3 n = cross(dx, dy);
+    float nlen = length(n);
+    return nlen > 1e-12f ? (n / nlen) : float3(0.0f, 0.0f, 1.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -155,24 +157,22 @@ SphereIntersectionResult sphere_intersection(
     float4 sphere = *prim_data;
     float3 center = sphere.xyz;
     float  radius = sphere.w;
+    if (radius <= 0.0f)
+        return {false, 0.0f};
 
     float3 oc = origin - center;
     float b = dot(oc, direction);
-    float c = dot(oc, oc) - radius * radius;
-    float disc = b * b - c;
+    float3 perp = oc - direction * b;
+    float disc = radius * radius - dot(perp, perp);
 
-    if (disc < 0.0)
-        return {false, 0.0};
+    if (disc < 0.0f)
+        return {false, 0.0f};
 
     float sqrt_disc = sqrt(disc);
     float t = -b - sqrt_disc;
-    if (t < min_distance || t > max_distance) {
-        t = -b + sqrt_disc;
-        if (t < min_distance || t > max_distance)
-            return {false, 0.0};
-    }
-
-    return {true, t};
+    if (t > min_distance && t < max_distance)
+        return {true, t};
+    return {false, 0.0f};
 }
 
 // ---------------------------------------------------------------------------

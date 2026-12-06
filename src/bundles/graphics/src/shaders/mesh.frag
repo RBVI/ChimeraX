@@ -171,8 +171,9 @@ void main() {
             zt = 1.0;
         float znear = u.depth_texture_projection.x;
         float zs = max(znear, zt * u.depth_texture_params.z);
-        gl_FragDepth = min(0.99999,
-            u.depth_texture_projection.y * (zs - znear) / zs);
+        gl_FragDepth = zs > 1e-6
+            ? min(0.99999, u.depth_texture_projection.y * (zs - znear) / zs)
+            : 0.0;
     }
     if (USE_ALPHA_DEPTH)
         gl_FragDepth = 0.99999 * fcolor.a;
@@ -189,8 +190,10 @@ void main() {
             // smooth vertex normal can point away from the eye on a
             // front-facing triangle; faceforward() would incorrectly flip
             // those fragments and create a lighting seam within the face.
-            N1 = normalize(frag_N) * (gl_FrontFacing ? 1.0 : -1.0);
-            v1 = normalize(frag_v);
+            float n_len = length(frag_N);
+            N1 = (n_len > 1e-8 ? (frag_N / n_len) : vec3(0.0, 0.0, 1.0)) * (gl_FrontFacing ? 1.0 : -1.0);
+            float v_len = length(frag_v);
+            v1 = v_len > 1e-8 ? (frag_v / v_len) : vec3(0.0, 0.0, -1.0);
         }
 
         // Single shadow.
@@ -262,8 +265,10 @@ void main() {
     // ---- Alpha correction for angled surfaces -----------------------------
     float a = fcolor.a;
     if (USE_LIGHTING && USE_LIGHTING_NORMALS) {
-        vec3 v1 = normalize(frag_v);
-        vec3 N1 = normalize(frag_N) * (gl_FrontFacing ? 1.0 : -1.0);
+        float v_len = length(frag_v);
+        vec3 v1 = v_len > 1e-8 ? (frag_v / v_len) : vec3(0.0, 0.0, -1.0);
+        float n_len = length(frag_N);
+        vec3 N1 = (n_len > 1e-8 ? (frag_N / n_len) : vec3(0.0, 0.0, 1.0)) * (gl_FrontFacing ? 1.0 : -1.0);
         a = correct_alpha(a, v1, N1);
     }
 

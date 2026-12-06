@@ -212,13 +212,18 @@ void main() {
 
     // ---- Depth ------------------------------------------------------------
     if (!ortho) {
-        float near_t = depth_range.x * 1.001 / max(-ray_dir.z, 0.0001);
+        float z_near_eye = abs(u.projection_matrix[2][2]) > 1e-12
+            ? (-u.projection_matrix[3][2] / u.projection_matrix[2][2])
+            : -depth_range.x;
+        float near_t = max(-z_near_eye, 0.001) * 1.001 / max(-ray_dir.z, 0.0001);
         float hit_t = length(impostor_hit);
         if (hit_t < near_t)
             impostor_hit = ray_dir * near_t;
     }
     vec4 clip_pos = u.projection_matrix * vec4(impostor_hit, 1.0);
     float ndc_z = clip_pos.z / clip_pos.w;
+    if (ndc_z < -1e-4 || ndc_z > 1.0)
+        discard;
     float frag_depth = ndc_to_depth(ndc_z, depth_range);
 
     // ---- Half-bond colour -------------------------------------------------
