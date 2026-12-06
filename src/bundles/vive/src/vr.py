@@ -756,6 +756,7 @@ class SteamVRCamera(Camera, StateManager):
             
         td = self._texture_drawing
         if td is not None:
+            td.texture = None
             td.delete()
             self._texture_drawing = None
 
@@ -764,7 +765,9 @@ class SteamVRCamera(Camera, StateManager):
         self._vr_system = None
         self._compositor = None
         if hasattr(self.render, '_vulkan'):
-            self.render.opengl_context.window._vulkan_runtime = None
+            win = getattr(getattr(self.render, 'opengl_context', None), 'window', None)
+            if win is not None:
+                win._vulkan_runtime = None
         self._delete_framebuffers()
 
         # Notify other tools that VR has stopped
@@ -1100,6 +1103,7 @@ class SteamVRCamera(Camera, StateManager):
             mt = VulkanTexture(dimension=2, linear_interpolation=True,
                                clamp_to_edge=True, render=render)
             mt.initialize_rgba(size)
+            mt._top_down = True
             self._mirror_texture = mt
         copy_fn(context=render._ctx, framebuffer=right_fb._handle,
                 texture=mt._handle)

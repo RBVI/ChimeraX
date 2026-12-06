@@ -863,6 +863,7 @@ class OpenXRCamera(Camera, StateManager):
             
         td = self._texture_drawing
         if td is not None:
+            td.texture = None
             td.delete()
             self._texture_drawing = None
 
@@ -877,8 +878,9 @@ class OpenXRCamera(Camera, StateManager):
         self._session.main_view.redraw_needed = True
     
     def _app_quit(self, tname, tdata):
-        self._xr.shutdown()
-        self._xr = None
+        if self._xr is not None:
+            self._xr.shutdown()
+            self._xr = None
 
     name = 'vr'
     '''Name of camera.'''
@@ -1121,6 +1123,8 @@ class OpenXRCamera(Camera, StateManager):
         elif view_num == 2: # independent camera desktop view
             # Submit right eye texture (view 1) before rendering desktop (view 2)
             xr.release_opengl_render_target(render, 'right')
+            if hasattr(render, '_vulkan') and getattr(render, '_in_frame', False):
+                render.end_frame()
             self._room_camera.start_rendering(render)
 
     def combine_rendered_camera_views(self, render):
@@ -1130,6 +1134,8 @@ class OpenXRCamera(Camera, StateManager):
         '''
         if self.number_of_views() == 2:
             self._xr.release_opengl_render_target(render, 'right')
+            if hasattr(render, '_vulkan') and getattr(render, '_in_frame', False):
+                render.end_frame()
         else:
             if hasattr(render, '_vulkan'):
                 render.end_frame()
@@ -1320,6 +1326,7 @@ class RoomCamera:
         self._delete_framebuffer(render)
         cm = self._camera_model
         if cm:
+            cm.texture = None
             if not cm.deleted:
                 cm.delete()
             self._camera_model = None

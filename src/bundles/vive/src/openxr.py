@@ -63,13 +63,14 @@ class XR:
             self._action_set = self._create_action_set()	# Manage hand controller input
         except Exception:
             try:
-                self.close_session()
+                self.shutdown()
             except Exception:
                 pass
-            if render is not None:
-                win = getattr(getattr(render, 'opengl_context', None), 'window', None)
-                if win is not None and getattr(win, '_vulkan_runtime', None) is self._vulkan_runtime:
-                    win._vulkan_runtime = None
+            for r_cand in (self._vulkan_render, render):
+                if r_cand is not None:
+                    win = getattr(getattr(r_cand, 'opengl_context', None), 'window', None)
+                    if win is not None and getattr(win, '_vulkan_runtime', None) is self._vulkan_runtime:
+                        win._vulkan_runtime = None
             self._vulkan_runtime = None
             raise
 
@@ -792,8 +793,8 @@ class XR:
     def shutdown(self):
         import xr
         if self._vulkan_render is not None:
-            window = self._vulkan_render.opengl_context.window
-            if getattr(window, '_vulkan_runtime', None) is self._vulkan_runtime:
+            window = getattr(getattr(self._vulkan_render, 'opengl_context', None), 'window', None)
+            if window is not None and getattr(window, '_vulkan_runtime', None) is self._vulkan_runtime:
                 window._vulkan_runtime = None
             self._vulkan_render.end_frame()
         self.abort_frame()
