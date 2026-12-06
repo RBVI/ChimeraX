@@ -105,6 +105,11 @@ PyObject* vulkan_create_texture(PyObject* self, PyObject* args, PyObject* kwds) 
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     if (cube_map) {
+        if (width != height) {
+            PyErr_SetString(PyExc_ValueError,
+                            "Cubemap textures must have equal width and height");
+            return NULL;
+        }
         dimension = 2;
         depth = 1;
     } else if (dimension == 1) {
@@ -185,7 +190,17 @@ PyObject* vulkan_create_texture(PyObject* self, PyObject* args, PyObject* kwds) 
     // RGBA8 2D/3D textures (non-cubemap) also support STORAGE_IMAGE as a core
     // Vulkan requirement; enabling it lets GPU volume blending write directly
     // into BlendedImage target textures without extra copies.
-    if ((storage || (!cube_map && format == 0 && (dimension == 2 || dimension == 3))) && !is_depth) {
+    if (storage && !is_depth) {
+        VkFormatProperties fmt_props{};
+        vkGetPhysicalDeviceFormatProperties(ctx->physical_device, vk_format, &fmt_props);
+        if ((fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) {
+            PyErr_Format(PyExc_ValueError,
+                         "Vulkan format %d does not support STORAGE_IMAGE usage",
+                         static_cast<int>(vk_format));
+            return NULL;
+        }
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    } else if (!cube_map && format == 0 && (dimension == 2 || dimension == 3) && !is_depth) {
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
 
@@ -320,14 +335,10 @@ PyObject* vulkan_create_texture(PyObject* self, PyObject* args, PyObject* kwds) 
         ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
         : aspect;
 
-    // Transition image layout to shader-read-only. When a frame is already
-    // recording but its render pass has not begun, append the transition to
-    // that command buffer. Orthoplane slice creation follows this path and
-    // must not drain the shared graphics queue for every new slice.
-    const bool record_in_frame = ctx->in_frame && !ctx->in_render_pass;
-    VkCommandBuffer cmd = record_in_frame
-        ? ctx->frames[ctx->current_frame].command_buffer
-        : begin_one_shot(ctx);
+    // Always transition the new texture immediately via a one-shot submit so
+    // tex->current_layout matches GPU state even if a subsequent mid-pass
+    // update_texture / blend_texture executes via one-shot or the frame aborts.
+    VkCommandBuffer cmd = begin_one_shot(ctx);
     if (cmd == VK_NULL_HANDLE) {
         vkDestroySampler(ctx->device, sampler, nullptr);
         vkDestroyImageView(ctx->device, image_view, nullptr);
@@ -341,15 +352,13 @@ PyObject* vulkan_create_texture(PyObject* self, PyObject* args, PyObject* kwds) 
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             barrier_aspect,
                             layer_count);
-    if (!record_in_frame) {
-        VK_TRACE("  end_one_shot");
-        if (!end_one_shot(ctx, cmd)) {
-            vkDestroySampler(ctx->device, sampler, nullptr);
-            vkDestroyImageView(ctx->device, image_view, nullptr);
-            vmaDestroyImage(ctx->allocator, image, allocation);
-            PyErr_SetString(PyExc_RuntimeError, "Failed to transition Vulkan texture layout");
-            return NULL;
-        }
+    VK_TRACE("  end_one_shot");
+    if (!end_one_shot(ctx, cmd)) {
+        vkDestroySampler(ctx->device, sampler, nullptr);
+        vkDestroyImageView(ctx->device, image_view, nullptr);
+        vmaDestroyImage(ctx->allocator, image, allocation);
+        PyErr_SetString(PyExc_RuntimeError, "Failed to transition Vulkan texture layout");
+        return NULL;
     }
     VK_TRACE("  create_texture done");
 
@@ -423,7 +432,9 @@ PyObject* vulkan_update_texture(PyObject* self, PyObject* args, PyObject* kwds) 
 
     Py_ssize_t texel_size;
     switch (tex->format) {
-        case VK_FORMAT_R8G8B8A8_UNORM: texel_size = 4; break;
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB:  texel_size = 4; break;
         case VK_FORMAT_R8_UNORM:
         case VK_FORMAT_R8_SNORM:       texel_size = 1; break;
         case VK_FORMAT_R16_UNORM:
@@ -496,11 +507,10 @@ PyObject* vulkan_update_texture(PyObject* self, PyObject* args, PyObject* kwds) 
         return NULL;
     }
 
-    // When updating a single cubemap face preserve other layers via current_layout;
-    // for full-image overwrites UNDEFINED is always valid.
-    VkImageLayout old_layout = (layer >= 0 && tex->current_layout != VK_IMAGE_LAYOUT_UNDEFINED)
-        ? tex->current_layout
-        : VK_IMAGE_LAYOUT_UNDEFINED;
+    // Always transition from tex->current_layout when defined so any prior
+    // shader reads of this image finish before vkCmdCopyBufferToImage writes
+    // into it (prevents WAR hazards, and preserves untouched cubemap faces).
+    VkImageLayout old_layout = tex->current_layout;
     transition_image_layout(cmd, tex->image, old_layout,
                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -525,9 +535,9 @@ PyObject* vulkan_update_texture(PyObject* self, PyObject* args, PyObject* kwds) 
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             VK_IMAGE_ASPECT_COLOR_BIT,
                             total_layers);
-    tex->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     if (record_in_frame) {
+        tex->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         // Keep staging alive until this frame's fence signals. It is not a
         // public/live buffer, so ownership transfers directly to the frame's
         // deferred-delete queue.
@@ -548,6 +558,7 @@ PyObject* vulkan_update_texture(PyObject* self, PyObject* args, PyObject* kwds) 
             PyErr_SetString(PyExc_RuntimeError, "Failed to submit texture upload");
             return NULL;
         }
+        tex->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
     Py_RETURN_NONE;
@@ -583,7 +594,9 @@ PyObject* vulkan_read_texture(PyObject* self, PyObject* args, PyObject* kwds) {
     Py_ssize_t texel_size;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     switch (tex->format) {
-        case VK_FORMAT_R8G8B8A8_UNORM: texel_size = 4; break;
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB:  texel_size = 4; break;
         case VK_FORMAT_R8_UNORM:
         case VK_FORMAT_R8_SNORM: texel_size = 1; break;
         case VK_FORMAT_R16_UNORM:
@@ -597,8 +610,9 @@ PyObject* vulkan_read_texture(PyObject* self, PyObject* args, PyObject* kwds) {
             break;
         default: texel_size = 0; break;
     }
+    const uint32_t total_layers = tex->layer_count > 0 ? tex->layer_count : 1u;
     const Py_ssize_t needed =
-        (Py_ssize_t)tex->width * tex->height * tex->depth * texel_size;
+        (Py_ssize_t)tex->width * tex->height * tex->depth * total_layers * texel_size;
     if (texel_size == 0 || py_buf.len < needed) {
         PyBuffer_Release(&py_buf);
         PyErr_SetString(PyExc_ValueError,
@@ -639,17 +653,18 @@ PyObject* vulkan_read_texture(PyObject* self, PyObject* args, PyObject* kwds) {
         return NULL;
     }
     transition_image_layout(command, tex->image, old_layout,
-                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect);
+                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect,
+                            total_layers);
     VkBufferImageCopy copy{};
     copy.imageSubresource.aspectMask = aspect;
-    copy.imageSubresource.layerCount = 1;
+    copy.imageSubresource.layerCount = total_layers;
     copy.imageExtent = {tex->width, tex->height, tex->depth};
     vkCmdCopyImageToBuffer(command, tex->image,
                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            staging, 1, &copy);
     transition_image_layout(command, tex->image,
                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            restore_layout, aspect);
+                            restore_layout, aspect, total_layers);
     if (!end_one_shot(ctx, command)) {
         vmaDestroyBuffer(ctx->allocator, staging, staging_alloc);
         PyBuffer_Release(&py_buf);
@@ -912,10 +927,16 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
     }
     TextureWithDevice* dst = static_cast<TextureWithDevice*>(raw_dst);
     if (dst->format != VK_FORMAT_R8G8B8A8_UNORM ||
-        (dst->dimension != 2 && dst->dimension != 3)) {
+        (dst->dimension != 2 && dst->dimension != 3) ||
+        dst->layer_count != 1) {
         PyErr_SetString(PyExc_ValueError,
-                        "GPU volume blending requires a 2D or 3D RGBA8 target texture");
+                        "GPU volume blending requires a non-cubemap 2D or 3D RGBA8 target texture");
         return NULL;
+    }
+
+    if (ctx->in_frame && !ctx->in_render_pass) {
+        if (!flush_frame_commands_internal(ctx))
+            return NULL;
     }
 
     if (clear_dst) {
@@ -924,7 +945,7 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
             PyErr_SetString(PyExc_RuntimeError, "Failed to allocate blend clear command buffer");
             return NULL;
         }
-        transition_image_layout(cmd, dst->image, VK_IMAGE_LAYOUT_UNDEFINED,
+        transition_image_layout(cmd, dst->image, dst->current_layout,
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                 VK_IMAGE_ASPECT_COLOR_BIT);
         VkClearColorValue zero{};
@@ -938,11 +959,11 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 VK_IMAGE_ASPECT_COLOR_BIT);
-        dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (!end_one_shot(ctx, cmd)) {
             PyErr_SetString(PyExc_RuntimeError, "Failed to clear blend destination texture");
             return NULL;
         }
+        dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         Py_RETURN_NONE;
     }
 
@@ -952,10 +973,26 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
         return NULL;
     }
     TextureWithDevice* src = static_cast<TextureWithDevice*>(raw_src);
-    if (src->dimension != dst->dimension) {
+    if (src == dst) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Source and destination blend textures must be distinct");
+        return NULL;
+    }
+    if (src->dimension != dst->dimension || src->layer_count != 1) {
         PyErr_SetString(PyExc_ValueError,
                         "Source and destination blend texture dimensions must match");
         return NULL;
+    }
+
+    TextureWithDevice* cmap = nullptr;
+    if (use_colormap && cmap_ptr && is_owned_texture(reinterpret_cast<void*>(cmap_ptr))) {
+        TextureWithDevice* cand = reinterpret_cast<TextureWithDevice*>(cmap_ptr);
+        if (cand->dimension != 1) {
+            PyErr_SetString(PyExc_ValueError,
+                            "Blend colormap texture must be 1D");
+            return NULL;
+        }
+        cmap = cand;
     }
 
     VkBlendPipelineState& st = (dst->dimension == 3)
@@ -984,8 +1021,7 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
     src_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     VkDescriptorImageInfo cmap_info{};
-    if (use_colormap && cmap_ptr && is_owned_texture(reinterpret_cast<void*>(cmap_ptr))) {
-        TextureWithDevice* cmap = reinterpret_cast<TextureWithDevice*>(cmap_ptr);
+    if (cmap != nullptr) {
         cmap_info.sampler = cmap->sampler;
         cmap_info.imageView = cmap->image_view;
         cmap_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1031,7 +1067,11 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
         transition_image_layout(cmd, src->image, src->current_layout,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 VK_IMAGE_ASPECT_COLOR_BIT);
-        src->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    if (cmap != nullptr && cmap->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        transition_image_layout(cmd, cmap->image, cmap->current_layout,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_IMAGE_ASPECT_COLOR_BIT);
     }
     transition_image_layout(cmd, dst->image, dst->current_layout,
                             VK_IMAGE_LAYOUT_GENERAL,
@@ -1044,7 +1084,7 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
     pc.modulation_color[3] = ma;
     pc.colormap_range[0] = cmap_offset;
     pc.colormap_range[1] = cmap_scale;
-    pc.use_colormap = use_colormap ? 1u : 0u;
+    pc.use_colormap = (use_colormap && cmap != nullptr) ? 1u : 0u;
     pc.clear_dst = 0u;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipeline);
@@ -1063,12 +1103,15 @@ PyObject* vulkan_blend_texture(PyObject* self, PyObject* args, PyObject* kwds) {
     transition_image_layout(cmd, dst->image, VK_IMAGE_LAYOUT_GENERAL,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             VK_IMAGE_ASPECT_COLOR_BIT);
-    dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     if (!end_one_shot(ctx, cmd)) {
         PyErr_SetString(PyExc_RuntimeError, "Failed to submit blend compute dispatch");
         return NULL;
     }
+    src->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (cmap != nullptr)
+        cmap->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     Py_RETURN_NONE;
 }
@@ -1103,9 +1146,10 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
     }
     TextureWithDevice* dst = static_cast<TextureWithDevice*>(raw_dst);
     if (dst->format != VK_FORMAT_R8G8B8A8_UNORM ||
-        (dst->dimension != 2 && dst->dimension != 3)) {
+        (dst->dimension != 2 && dst->dimension != 3) ||
+        dst->layer_count != 1) {
         PyErr_SetString(PyExc_ValueError,
-                        "GPU volume blending requires a 2D or 3D RGBA8 target texture");
+                        "GPU volume blending requires a non-cubemap 2D or 3D RGBA8 target texture");
         return NULL;
     }
 
@@ -1138,15 +1182,29 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
             return NULL;
         }
         TextureWithDevice* src = static_cast<TextureWithDevice*>(raw_src);
-        if (src->dimension != dst->dimension) {
+        if (src == dst) {
+            Py_DECREF(fast);
+            PyErr_SetString(PyExc_ValueError,
+                            "Source and destination blend textures must be distinct");
+            return NULL;
+        }
+        if (src->dimension != dst->dimension || src->layer_count != 1) {
             Py_DECREF(fast);
             PyErr_SetString(PyExc_ValueError,
                             "Source and destination blend texture dimensions must match");
             return NULL;
         }
         TextureWithDevice* cmap = nullptr;
-        if (use_cmap && cmap_ptr && is_owned_texture(reinterpret_cast<void*>(cmap_ptr)))
-            cmap = reinterpret_cast<TextureWithDevice*>(cmap_ptr);
+        if (use_cmap && cmap_ptr && is_owned_texture(reinterpret_cast<void*>(cmap_ptr))) {
+            TextureWithDevice* cand = reinterpret_cast<TextureWithDevice*>(cmap_ptr);
+            if (cand->dimension != 1) {
+                Py_DECREF(fast);
+                PyErr_SetString(PyExc_ValueError,
+                                "Blend colormap texture must be 1D");
+                return NULL;
+            }
+            cmap = cand;
+        }
         ParsedOp op{};
         op.src = src;
         op.cmap = cmap;
@@ -1162,6 +1220,15 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
     }
     Py_DECREF(fast);
 
+    bool need_clear = (clear_dst != 0);
+    if (!need_clear && ops.empty())
+        Py_RETURN_NONE;
+
+    if (ctx->in_frame && !ctx->in_render_pass) {
+        if (!flush_frame_commands_internal(ctx))
+            return NULL;
+    }
+
     VkBlendPipelineState& st = (dst->dimension == 3)
         ? ctx->blend_3d_pipeline
         : ctx->blend_2d_pipeline;
@@ -1175,7 +1242,6 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
     // Submit in chunks of up to 64 descriptor sets (typically 1 single submit).
     constexpr size_t kChunk = 64;
     size_t idx = 0;
-    bool need_clear = (clear_dst != 0);
     do {
         const size_t end = std::min(ops.size(), idx + kChunk);
         const size_t count = end - idx;
@@ -1186,8 +1252,11 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
             return NULL;
         }
 
+        VkImageLayout tracked_dst_layout = dst->current_layout;
+        std::unordered_set<TextureWithDevice*> transitioned_srcs;
+
         if (need_clear) {
-            transition_image_layout(cmd, dst->image, VK_IMAGE_LAYOUT_UNDEFINED,
+            transition_image_layout(cmd, dst->image, tracked_dst_layout,
                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                     VK_IMAGE_ASPECT_COLOR_BIT);
             VkClearColorValue zero{};
@@ -1197,15 +1266,16 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
             range.layerCount = 1;
             vkCmdClearColorImage(cmd, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                  &zero, 1, &range);
-            dst->current_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            tracked_dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             need_clear = false;
         }
 
         if (count > 0) {
             vkResetDescriptorPool(ctx->device, st.descriptor_pool, 0);
-            transition_image_layout(cmd, dst->image, dst->current_layout,
+            transition_image_layout(cmd, dst->image, tracked_dst_layout,
                                     VK_IMAGE_LAYOUT_GENERAL,
                                     VK_IMAGE_ASPECT_COLOR_BIT);
+            tracked_dst_layout = VK_IMAGE_LAYOUT_GENERAL;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipeline);
 
             const uint32_t gx = (dst->dimension == 3) ? (dst->width + 7u) / 8u : (dst->width + 15u) / 16u;
@@ -1214,11 +1284,18 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
 
             for (size_t j = 0; j < count; ++j) {
                 ParsedOp& op = ops[idx + j];
-                if (op.src->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                if (op.src->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                    transitioned_srcs.insert(op.src).second) {
                     transition_image_layout(cmd, op.src->image, op.src->current_layout,
                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                             VK_IMAGE_ASPECT_COLOR_BIT);
-                    op.src->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+                if (op.cmap != nullptr &&
+                    op.cmap->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                    transitioned_srcs.insert(op.cmap).second) {
+                    transition_image_layout(cmd, op.cmap->image, op.cmap->current_layout,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                            VK_IMAGE_ASPECT_COLOR_BIT);
                 }
 
                 VkDescriptorSetAllocateInfo ds_ai{};
@@ -1293,18 +1370,19 @@ PyObject* vulkan_blend_texture_batch(PyObject* self, PyObject* args, PyObject* k
                                    0, sizeof(op.pc), &op.pc);
                 vkCmdDispatch(cmd, gx, gy, gz);
             }
-            dst->current_layout = VK_IMAGE_LAYOUT_GENERAL;
         }
 
-        transition_image_layout(cmd, dst->image, dst->current_layout,
+        transition_image_layout(cmd, dst->image, tracked_dst_layout,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 VK_IMAGE_ASPECT_COLOR_BIT);
-        dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         if (!end_one_shot(ctx, cmd)) {
             PyErr_SetString(PyExc_RuntimeError, "Failed to submit blend batch dispatch");
             return NULL;
         }
+        dst->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        for (TextureWithDevice* t : transitioned_srcs)
+            t->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         idx = end;
     } while (idx < ops.size());
 

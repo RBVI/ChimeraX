@@ -15,6 +15,7 @@
 #include <VkBootstrap.h>
 
 #include <cstring>
+#include <cmath>
 #include <algorithm>
 #include <utility>
 
@@ -94,7 +95,8 @@ void transition_image_layout(VkCommandBuffer cmd, VkImage image,
     } else if (old_layout == VK_IMAGE_LAYOUT_GENERAL) {
         barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
                                 VK_ACCESS_SHADER_WRITE_BIT;
-        src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     }
 
     if (new_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
@@ -159,9 +161,11 @@ void create_depth_resources(VulkanContext* ctx)
     img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     // TRANSFER_SRC: the silhouette pass copies the depth into a separate
     // sampleable texture (the live depth can't be sampled while attached).
+    // TRANSFER_DST: OIT may clear a fresh UNDEFINED depth image before load.
     img_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                      VK_IMAGE_USAGE_SAMPLED_BIT |
-                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     VmaAllocationCreateInfo alloc_info{};
@@ -303,9 +307,11 @@ void create_main_render_pass(VulkanContext* ctx)
         dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
         dependency.dstSubpass = 0;
         dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         dependency.srcAccessMask = 0;
         dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -441,6 +447,7 @@ bool create_swapchain(VulkanContext* ctx, uint32_t width, uint32_t height,
             ctx->swapchain_images.size(), VK_NULL_HANDLE);
         ctx->screen_readback_allocations.assign(
             ctx->swapchain_images.size(), VK_NULL_HANDLE);
+        ctx->screen_readback_valid.assign(ctx->swapchain_images.size(), 0);
         for (size_t i = 0; i < ctx->swapchain_images.size(); ++i) {
             VkBufferCreateInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -493,6 +500,7 @@ void cleanup_swapchain(VulkanContext* ctx)
     }
     ctx->screen_readback_buffers.clear();
     ctx->screen_readback_allocations.clear();
+    ctx->screen_readback_valid.clear();
     ctx->last_presented_image_index = UINT32_MAX;
 
     for (auto fb : ctx->swapchain_framebuffers) {
@@ -565,6 +573,7 @@ static void take_window_swapchain(VulkanContext* ctx,
     state.swapchain_image_used.swap(ctx->swapchain_image_used);
     state.screen_readback_buffers.swap(ctx->screen_readback_buffers);
     state.screen_readback_allocations.swap(ctx->screen_readback_allocations);
+    state.screen_readback_valid.swap(ctx->screen_readback_valid);
     state.last_presented_image_index = ctx->last_presented_image_index;
     state.depth_image = ctx->depth_image;
     state.main_render_pass = ctx->main_render_pass;
@@ -609,6 +618,7 @@ static void restore_window_swapchain(VulkanContext* ctx,
     ctx->swapchain_image_used.swap(state.swapchain_image_used);
     ctx->screen_readback_buffers.swap(state.screen_readback_buffers);
     ctx->screen_readback_allocations.swap(state.screen_readback_allocations);
+    ctx->screen_readback_valid.swap(state.screen_readback_valid);
     ctx->last_presented_image_index = state.last_presented_image_index;
     ctx->depth_image = state.depth_image;
     ctx->main_render_pass = state.main_render_pass;
@@ -1020,6 +1030,15 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
             return NULL;
     }
 
+    auto destroy_owned_instance = [&]() {
+        if (!owns_instance || vkb_inst.instance == VK_NULL_HANDLE)
+            return;
+        if (instance_handle != 0)
+            vkDestroyInstance(vkb_inst.instance, nullptr);
+        else
+            vkb::destroy_instance(vkb_inst);
+    };
+
     // ---- Surface ----
     VkSurfaceKHR surface = VK_NULL_HANDLE;
 
@@ -1035,8 +1054,7 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
         surf_info.hinstance = GetModuleHandle(nullptr);
         surf_info.hwnd = reinterpret_cast<HWND>(window_handle);
         if (vkCreateWin32SurfaceKHR(vkb_inst.instance, &surf_info, nullptr, &surface) != VK_SUCCESS) {
-            if (owns_instance)
-                vkb::destroy_instance(vkb_inst);
+            destroy_owned_instance();
             PyErr_SetString(PyExc_RuntimeError, "vkCreateWin32SurfaceKHR failed");
             return NULL;
         }
@@ -1048,23 +1066,20 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
         surf_info.connection = reinterpret_cast<xcb_connection_t*>(xcb_connection);
         surf_info.window = static_cast<xcb_window_t>(window_handle);
         if (vkCreateXcbSurfaceKHR(vkb_inst.instance, &surf_info, nullptr, &surface) != VK_SUCCESS) {
-            if (owns_instance)
-                vkb::destroy_instance(vkb_inst);
+            destroy_owned_instance();
             PyErr_SetString(PyExc_RuntimeError, "vkCreateXcbSurfaceKHR failed");
             return NULL;
         }
     }
     else {
-        if (owns_instance)
-            vkb::destroy_instance(vkb_inst);
+        destroy_owned_instance();
         PyErr_SetString(PyExc_RuntimeError,
                         "No pre-created surface and no xcb connection");
         return NULL;
     }
 #else
     else {
-        if (owns_instance)
-            vkb::destroy_instance(vkb_inst);
+        destroy_owned_instance();
         PyErr_SetString(PyExc_RuntimeError,
                         "No pre-created surface and no platform surface creator");
         return NULL;
@@ -1074,8 +1089,7 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
     auto destroy_owned_surface_and_instance = [&]() {
         if (owns_surface && surface != VK_NULL_HANDLE)
             vkDestroySurfaceKHR(vkb_inst.instance, surface, nullptr);
-        if (owns_instance)
-            vkb::destroy_instance(vkb_inst);
+        destroy_owned_instance();
     };
 
     // ---- Physical device ----
@@ -1336,6 +1350,8 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
     ctx->max_point_size = props.limits.pointSizeRange[1];
     ctx->min_ubo_offset_alignment = std::max<VkDeviceSize>(
         props.limits.minUniformBufferOffsetAlignment, 16);
+    ctx->min_ssbo_offset_alignment = std::max<VkDeviceSize>(
+        props.limits.minStorageBufferOffsetAlignment, 1);
 
     // ---- Ray-tracing function pointers ----
     // KHR extensions aren't statically exported on most loaders; resolve
@@ -1477,6 +1493,10 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
                 vkDestroyRenderPass(ctx->device, ctx->main_render_pass, nullptr);
             if (ctx->depth_only_render_pass != VK_NULL_HANDLE)
                 vkDestroyRenderPass(ctx->device, ctx->depth_only_render_pass, nullptr);
+#ifdef __APPLE__
+            if (ctx->metal_export_buffer_pool != VK_NULL_HANDLE)
+                vmaDestroyPool(ctx->allocator, ctx->metal_export_buffer_pool);
+#endif
             vmaDestroyAllocator(ctx->allocator);
             delete ctx;
             vkb::destroy_device(vkb_dev);
@@ -1488,6 +1508,10 @@ PyObject* vulkan_create_context(PyObject* self, PyObject* args, PyObject* kwds)
         std::string swapchain_error;
         if (!create_swapchain(ctx, swapchain_width, swapchain_height,
                               &swapchain_error)) {
+#ifdef __APPLE__
+            if (ctx->metal_export_buffer_pool != VK_NULL_HANDLE)
+                vmaDestroyPool(ctx->allocator, ctx->metal_export_buffer_pool);
+#endif
             vmaDestroyAllocator(ctx->allocator);
             delete ctx;
             vkb::destroy_device(vkb_dev);
@@ -1602,6 +1626,17 @@ PyObject* vulkan_destroy_context(PyObject* self, PyObject* args, PyObject* kwds)
     if (!ctx) return NULL;
 
     vkDeviceWaitIdle(ctx->device);
+
+    // Destroy any owned per-pass objects left on render_pass_stack if teardown
+    // ran after an aborted mid-pass frame.
+    for (const auto& rp : ctx->render_pass_stack) {
+        if (rp.owns_framebuffer && rp.framebuffer != VK_NULL_HANDLE)
+            vkDestroyFramebuffer(ctx->device, rp.framebuffer, nullptr);
+        if (rp.owns_render_pass && rp.render_pass != VK_NULL_HANDLE)
+            vkDestroyRenderPass(ctx->device, rp.render_pass, nullptr);
+    }
+    ctx->render_pass_stack.clear();
+    ctx->in_render_pass = false;
 
     // Flush any queued resources from in-flight frames now that the GPU
     // is fully idle.
@@ -1922,6 +1957,41 @@ PyObject* vulkan_set_surface_for_window(PyObject* self, PyObject* args,
         }
     }
 
+    if (ctx->screen_readback_enabled && !ctx->headless &&
+        ctx->swapchain != VK_NULL_HANDLE &&
+        ctx->screen_readback_buffers.size() != ctx->swapchain_images.size() &&
+        ctx->swapchain_extent.width > 0 && ctx->swapchain_extent.height > 0) {
+        const VkDeviceSize bytes =
+            (VkDeviceSize)ctx->swapchain_extent.width *
+            (VkDeviceSize)ctx->swapchain_extent.height * 4;
+        ctx->screen_readback_buffers.assign(ctx->swapchain_images.size(), VK_NULL_HANDLE);
+        ctx->screen_readback_allocations.assign(ctx->swapchain_images.size(), VK_NULL_HANDLE);
+        ctx->screen_readback_valid.assign(ctx->swapchain_images.size(), 0);
+        for (size_t i = 0; i < ctx->swapchain_images.size(); ++i) {
+            VkBufferCreateInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bi.size = bytes;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            VmaAllocationCreateInfo ai{};
+            ai.usage = VMA_MEMORY_USAGE_AUTO;
+            ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            if (vmaCreateBuffer(ctx->allocator, &bi, &ai,
+                                &ctx->screen_readback_buffers[i],
+                                &ctx->screen_readback_allocations[i], nullptr) != VK_SUCCESS) {
+                for (size_t j = 0; j < i; ++j) {
+                    if (ctx->screen_readback_buffers[j] != VK_NULL_HANDLE)
+                        vmaDestroyBuffer(ctx->allocator, ctx->screen_readback_buffers[j],
+                                         ctx->screen_readback_allocations[j]);
+                }
+                ctx->screen_readback_buffers.clear();
+                ctx->screen_readback_allocations.clear();
+                ctx->screen_readback_valid.clear();
+                break;
+            }
+        }
+    }
+
     return PyBool_FromLong(previous_format != ctx->swapchain_format);
 }
 
@@ -1943,6 +2013,11 @@ PyObject* vulkan_release_window(PyObject* self, PyObject* args,
         return NULL;
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    if (ctx->in_frame) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "Cannot release Vulkan window while a frame is active");
+        return NULL;
+    }
     const std::uintptr_t window = static_cast<std::uintptr_t>(window_handle);
     if (window == ctx->current_window_handle) {
         PyErr_SetString(PyExc_RuntimeError,
@@ -2165,6 +2240,7 @@ static void abandon_frame(VulkanContext* ctx, bool fence_was_reset)
     if (ctx->frame_uses_swapchain)
         ctx->swapchain_abandoned = true;
     ctx->image_acquired_unconsumed = false;
+    ctx->rt_sync_pending = false;
     ctx->in_frame = false;
 }
 
@@ -2191,6 +2267,86 @@ static bool recover_abandoned_swapchain(VulkanContext* ctx)
     }
     ctx->last_presented_image_index = UINT32_MAX;
     ctx->swapchain_abandoned = false;
+    return true;
+}
+
+bool flush_frame_commands_internal(VulkanContext* ctx)
+{
+    if (!ctx || !ctx->in_frame || ctx->in_render_pass)
+        return true;
+
+    FrameData& frame = ctx->frames[ctx->current_frame];
+    VkResult end_result = vkEndCommandBuffer(frame.command_buffer);
+    if (end_result != VK_SUCCESS) {
+        abandon_frame(ctx, false);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed to end Vulkan frame command buffer before sync op (VkResult %d)",
+                     static_cast<int>(end_result));
+        return false;
+    }
+
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &frame.command_buffer;
+
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if (ctx->image_acquired_unconsumed) {
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &frame.image_available;
+        submit.pWaitDstStageMask = &wait_stage;
+        ctx->image_acquired_unconsumed = false;
+    }
+
+    VkResult submit_result =
+        vkQueueSubmit(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
+    if (submit_result != VK_SUCCESS) {
+        abandon_frame(ctx, false);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed to submit Vulkan frame commands before sync op (VkResult %d)",
+                     static_cast<int>(submit_result));
+        return false;
+    }
+
+    VkResult wait_result;
+    Py_BEGIN_ALLOW_THREADS
+    wait_result = vkQueueWaitIdle(ctx->graphics_queue);
+    Py_END_ALLOW_THREADS
+    if (wait_result != VK_SUCCESS) {
+        abandon_frame(ctx, false);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed waiting for Vulkan frame commands (VkResult %d)",
+                     static_cast<int>(wait_result));
+        return false;
+    }
+    frame.interim_submit_pending = false;
+
+    VkResult reset_result = vkResetCommandBuffer(frame.command_buffer, 0);
+    if (reset_result != VK_SUCCESS) {
+        abandon_frame(ctx, false);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed to reset Vulkan command buffer (VkResult %d)",
+                     static_cast<int>(reset_result));
+        return false;
+    }
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VkResult begin_result = vkBeginCommandBuffer(frame.command_buffer, &begin_info);
+    if (begin_result != VK_SUCCESS) {
+        abandon_frame(ctx, false);
+        PyErr_Format(PyExc_RuntimeError,
+                     "Failed to begin Vulkan command buffer (VkResult %d)",
+                     static_cast<int>(begin_result));
+        return false;
+    }
+
+    if (ctx->has_viewport) {
+        vkCmdSetViewport(frame.command_buffer, 0, 1, &ctx->pending_viewport);
+        vkCmdSetScissor(frame.command_buffer, 0, 1, &ctx->pending_scissor);
+    }
+    vkCmdSetBlendConstants(frame.command_buffer, ctx->blend_constants);
+    vkCmdSetLineWidth(frame.command_buffer, ctx->line_width);
     return true;
 }
 
@@ -2258,8 +2414,7 @@ PyObject* vulkan_flush_gpu(PyObject* self, PyObject* args, PyObject* kwds)
     VkTimelineSemaphoreSubmitInfo timeline_submit{};
     uint64_t signal_value = 0;
     if (ctx->rt_timeline_semaphore != VK_NULL_HANDLE) {
-        ctx->rt_sync_value += 1;
-        signal_value = ctx->rt_sync_value;
+        signal_value = ctx->rt_sync_value + 1;
 
         timeline_submit.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
         timeline_submit.signalSemaphoreValueCount = 1;
@@ -2280,6 +2435,24 @@ PyObject* vulkan_flush_gpu(PyObject* self, PyObject* args, PyObject* kwds)
                      "Failed to flush Vulkan command buffer (VkResult %d)",
                      static_cast<int>(submit_result));
         return NULL;
+    }
+    if (ctx->rt_timeline_semaphore != VK_NULL_HANDLE) {
+        ctx->rt_sync_value = signal_value;
+    } else {
+        // Without a timeline semaphore, drain the queue so subsequent Metal RT
+        // or host consumers do not race the submitted Vulkan commands.
+        VkResult wait_result;
+        Py_BEGIN_ALLOW_THREADS
+        wait_result = vkQueueWaitIdle(ctx->graphics_queue);
+        Py_END_ALLOW_THREADS
+        if (wait_result != VK_SUCCESS) {
+            abandon_frame(ctx, false);
+            PyErr_Format(PyExc_RuntimeError,
+                         "Failed waiting for Vulkan flush completion (VkResult %d)",
+                         static_cast<int>(wait_result));
+            return NULL;
+        }
+        frame.interim_submit_pending = false;
     }
     ctx->rt_sync_pending = false;
 
@@ -2518,6 +2691,31 @@ PyObject* vulkan_end_frame(PyObject* self, PyObject* args, PyObject* kwds)
     // End any active render pass (queues owned pass objects for deletion).
     end_active_render_pass(ctx);
 
+    // If a swapchain frame ended before any swapchain render pass ran on a
+    // fresh image, transition UNDEFINED -> PRESENT_SRC_KHR so vkQueuePresentKHR
+    // never presents an image in VK_IMAGE_LAYOUT_UNDEFINED.
+    if (ctx->frame_uses_swapchain &&
+        ctx->current_image_index < ctx->swapchain_image_used.size() &&
+        !ctx->swapchain_image_used[ctx->current_image_index]) {
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = ctx->swapchain_images[ctx->current_image_index];
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.levelCount = 1;
+        barrier.subresourceRange.layerCount = 1;
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = 0;
+        vkCmdPipelineBarrier(
+            frame.command_buffer,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &barrier);
+    }
+
     // Snapshot the acquired image before giving it to the presentation
     // engine when screen readback is enabled (MotionBlur / CrossFade /
     // frame_buffer_image). Skipping this when disabled avoids copying full
@@ -2545,6 +2743,11 @@ PyObject* vulkan_end_frame(PyObject* self, PyObject* args, PyObject* kwds)
                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                                 VK_IMAGE_ASPECT_COLOR_BIT);
+        if (ctx->current_image_index < ctx->screen_readback_valid.size())
+            ctx->screen_readback_valid[ctx->current_image_index] = 1;
+    } else if (ctx->frame_uses_swapchain &&
+               ctx->current_image_index < ctx->screen_readback_valid.size()) {
+        ctx->screen_readback_valid[ctx->current_image_index] = 0;
     }
 
     VkResult end_result = vkEndCommandBuffer(frame.command_buffer);
@@ -2615,7 +2818,9 @@ PyObject* vulkan_end_frame(PyObject* self, PyObject* args, PyObject* kwds)
             wait_count = 1;
         }
         wait_sems[wait_count] = ctx->rt_timeline_semaphore;
-        wait_stages[wait_count] = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        // Post-RT Vulkan work may issue transfer copies (e.g. scene depth copy)
+        // and layout transitions as well as fragment shader reads.
+        wait_stages[wait_count] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         wait_values[wait_count] = ctx->rt_sync_value;
         wait_count++;
 
@@ -2778,7 +2983,10 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         // UNDEFINED layout with garbage contents; demote loads to clears.
         if (off->color_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             load_color = 0;
+        }
+        if (off->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             load_depth = 0;
+            clear_depth = 1;
         }
         bool depth_load = (load_depth || !clear_depth);
 
@@ -2804,7 +3012,7 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         attachments[1].initialLayout = depth_load
-            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            ? off->depth_layout
             : VK_IMAGE_LAYOUT_UNDEFINED;
         attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
@@ -2821,26 +3029,44 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         subpass.pColorAttachments = &color_ref;
         subpass.pDepthStencilAttachment = &depth_ref;
 
-        VkSubpassDependency dependency{};
-        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependency.dstSubpass = 0;
-        dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                                  VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                                   VK_ACCESS_TRANSFER_READ_BIT |
-                                   VK_ACCESS_SHADER_READ_BIT;
-        dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        VkSubpassDependency dependencies[2] = {};
+        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[0].dstSubpass = 0;
+        dependencies[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependencies[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_TRANSFER_READ_BIT |
+                                        VK_ACCESS_SHADER_READ_BIT;
+        dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        // Make color/depth writes visible to subsequent transfers, readbacks,
+        // and shader sampling (e.g. camera target compositing or RTAO).
+        dependencies[1].srcSubpass = 0;
+        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT |
+                                        VK_ACCESS_SHADER_READ_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
         VkRenderPassCreateInfo rp_info{};
         rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -2848,8 +3074,8 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         rp_info.pAttachments = attachments;
         rp_info.subpassCount = 1;
         rp_info.pSubpasses = &subpass;
-        rp_info.dependencyCount = 1;
-        rp_info.pDependencies = &dependency;
+        rp_info.dependencyCount = 2;
+        rp_info.pDependencies = dependencies;
 
         VkRenderPass render_pass;
         if (vkCreateRenderPass(ctx->device, &rp_info, nullptr, &render_pass) != VK_SUCCESS) {
@@ -2875,6 +3101,7 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         vkCmdBeginRenderPass(frame.command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
         ctx->in_render_pass = true;
         off->color_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;  // finalLayout
+        off->depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         off->color_texture.current_layout = off->color_layout;
 
         RenderPassState state;
@@ -2883,6 +3110,16 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
         state.owns_render_pass = true;
         state.owns_framebuffer = false;
         ctx->render_pass_stack.push_back(state);
+        if (ctx->has_viewport) {
+            vkCmdSetViewport(frame.command_buffer, 0, 1, &ctx->pending_viewport);
+            vkCmdSetScissor(frame.command_buffer, 0, 1, &ctx->pending_scissor);
+        } else {
+            VkViewport vp{0.0f, 0.0f, (float)off->width, (float)off->height,
+                          ctx->viewport_min_depth, ctx->viewport_max_depth};
+            VkRect2D sc{{0, 0}, {off->width, off->height}};
+            vkCmdSetViewport(frame.command_buffer, 0, 1, &vp);
+            vkCmdSetScissor(frame.command_buffer, 0, 1, &sc);
+        }
         Py_RETURN_NONE;
     }
 
@@ -2907,13 +3144,17 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
          !ctx->swapchain_image_used[ctx->current_image_index]))
         load_color = 0;
 
-    const bool depth_load = (load_depth || !clear_depth);
+    bool depth_load = (load_depth || !clear_depth);
     VkImageLayout depth_initial = VK_IMAGE_LAYOUT_UNDEFINED;
     if (depth_load) {
         VkImageLayout actual = ctx->depth_image.current_layout;
-        depth_initial = (actual != VK_IMAGE_LAYOUT_UNDEFINED)
-            ? actual
-            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        if (actual == VK_IMAGE_LAYOUT_UNDEFINED) {
+            // A fresh depth image cannot be loaded from UNDEFINED; clear it.
+            depth_load = false;
+            depth_initial = VK_IMAGE_LAYOUT_UNDEFINED;
+        } else {
+            depth_initial = actual;
+        }
     }
 
     // Cache the 4 standard (load_color, depth_load) swapchain render passes
@@ -3043,6 +3284,18 @@ PyObject* vulkan_begin_render_pass(PyObject* self, PyObject* args, PyObject* kwd
     state.owns_framebuffer = false;
     ctx->render_pass_stack.push_back(state);
 
+    if (ctx->has_viewport) {
+        vkCmdSetViewport(frame.command_buffer, 0, 1, &ctx->pending_viewport);
+        vkCmdSetScissor(frame.command_buffer, 0, 1, &ctx->pending_scissor);
+    } else {
+        VkViewport vp{0.0f, 0.0f, (float)ctx->swapchain_extent.width,
+                      (float)ctx->swapchain_extent.height,
+                      ctx->viewport_min_depth, ctx->viewport_max_depth};
+        VkRect2D sc{{0, 0}, ctx->swapchain_extent};
+        vkCmdSetViewport(frame.command_buffer, 0, 1, &vp);
+        vkCmdSetScissor(frame.command_buffer, 0, 1, &sc);
+    }
+
     Py_RETURN_NONE;
 }
 
@@ -3069,6 +3322,10 @@ PyObject* vulkan_begin_depth_pass(PyObject* self, PyObject* args, PyObject* kwds
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanTexture* tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
+    if (!is_valid_texture_handle(ctx, tex)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Vulkan depth texture handle");
+        return NULL;
+    }
     if (!ctx->in_frame) Py_RETURN_NONE;
     VK_TRACE("begin_depth_pass tex=%p %dx%d", (void*)tex, width, height);
     if (!ensure_depth_only_render_pass(ctx)) {
@@ -3219,6 +3476,10 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanTexture* tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
+    if (!is_valid_texture_handle(ctx, tex)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Vulkan color texture handle");
+        return NULL;
+    }
     if (!ctx->in_frame) Py_RETURN_NONE;
     VK_TRACE("begin_color_pass tex=%p %dx%d clear=%d", (void*)tex, width, height, do_clear);
     reset_descriptor_bindings(ctx);
@@ -3240,7 +3501,9 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
                                 VK_IMAGE_ASPECT_COLOR_BIT);
     }
 
-    // Create a color-only render pass.
+    // Create a color-only render pass. End in SHADER_READ_ONLY_OPTIMAL with
+    // an outgoing dependency so subsequent composite/blit passes (rtao_blur,
+    // pt_denoise) can sample the target legally without an extra barrier.
     VkAttachmentDescription color_att{};
     color_att.format = tex->format;
     color_att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -3251,7 +3514,7 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
     color_att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     color_att.initialLayout = do_clear ? VK_IMAGE_LAYOUT_UNDEFINED
                                        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color_att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color_att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     VkAttachmentReference color_ref{};
     color_ref.attachment = 0;
@@ -3262,16 +3525,23 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &color_ref;
 
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass = 0;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkSubpassDependency dependencies[2] = {};
+    dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependencies[0].dstSubpass = 0;
+    dependencies[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependencies[1].srcSubpass = 0;
+    dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
     VkRenderPassCreateInfo rp_info{};
     rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -3279,8 +3549,8 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
     rp_info.pAttachments = &color_att;
     rp_info.subpassCount = 1;
     rp_info.pSubpasses = &subpass;
-    rp_info.dependencyCount = 1;
-    rp_info.pDependencies = &dependency;
+    rp_info.dependencyCount = 2;
+    rp_info.pDependencies = dependencies;
 
     VkRenderPass render_pass;
     VkResult vr = vkCreateRenderPass(ctx->device, &rp_info, nullptr, &render_pass);
@@ -3322,7 +3592,7 @@ PyObject* vulkan_begin_color_pass(PyObject* self, PyObject* args, PyObject* kwds
     vkCmdBeginRenderPass(frame.command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 
     ctx->in_render_pass = true;
-    tex->current_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    tex->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     RenderPassState state;
     state.render_pass = render_pass;
@@ -3374,6 +3644,10 @@ PyObject* vulkan_begin_mask_pass(PyObject* self, PyObject* args, PyObject* kwds)
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanTexture* tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
+    if (!is_valid_texture_handle(ctx, tex)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Vulkan mask texture handle");
+        return NULL;
+    }
     VK_TRACE("begin_mask_pass tex=%p %dx%d", (void*)tex, width, height);
     if (!ctx->in_frame) Py_RETURN_NONE;
 
@@ -3412,20 +3686,21 @@ PyObject* vulkan_begin_mask_pass(PyObject* self, PyObject* args, PyObject* kwds)
     // Scene depth: loaded read-only in effect (callers draw with depth
     // writes disabled), so hidden parts of highlighted geometry are
     // excluded from the mask without copying the depth buffer.
+    // If the depth image is still UNDEFINED, clear instead of loading garbage.
+    const VkImageLayout actual_depth_layout = off
+        ? off->depth_layout
+        : ctx->depth_image.current_layout;
+    const bool depth_undefined = (actual_depth_layout == VK_IMAGE_LAYOUT_UNDEFINED);
     attachments[1].format = VK_FORMAT_D32_SFLOAT;
     attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-    attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].loadOp = depth_undefined ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                            : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    {
-        VkImageLayout actual = off
-            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-            : ctx->depth_image.current_layout;
-        attachments[1].initialLayout = (actual != VK_IMAGE_LAYOUT_UNDEFINED)
-            ? actual
-            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    }
+    attachments[1].initialLayout = depth_undefined
+        ? VK_IMAGE_LAYOUT_UNDEFINED
+        : actual_depth_layout;
     attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     VkAttachmentReference color_ref{};
@@ -3514,7 +3789,9 @@ PyObject* vulkan_begin_mask_pass(PyObject* self, PyObject* args, PyObject* kwds)
     vkCmdBeginRenderPass(frame.command_buffer, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
     ctx->in_render_pass = true;
     tex->current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;  // finalLayout
-    if (!off)
+    if (off)
+        off->depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    else
         ctx->depth_image.current_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     RenderPassState state;
@@ -3648,7 +3925,8 @@ PyObject* vulkan_set_line_width(PyObject* self, PyObject* args, PyObject* kwds)
         return NULL;
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
-    const float clamped = std::clamp(static_cast<float>(width), 1.0f,
+    const float w_raw = std::isfinite(width) ? static_cast<float>(width) : 1.0f;
+    const float clamped = std::clamp(w_raw, 1.0f,
                                      std::max(1.0f, ctx->max_line_width));
     ctx->line_width = clamped;
     if (ctx->in_frame) {
@@ -3674,6 +3952,10 @@ PyObject* vulkan_set_screen_readback(PyObject* self, PyObject* args, PyObject* k
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     const bool want = (enabled != 0);
     ctx->screen_readback_enabled = want;
+    if (!want) {
+        std::fill(ctx->screen_readback_valid.begin(),
+                  ctx->screen_readback_valid.end(), 0);
+    }
     if (want && !ctx->headless && ctx->swapchain != VK_NULL_HANDLE &&
         ctx->screen_readback_buffers.size() != ctx->swapchain_images.size() &&
         ctx->swapchain_extent.width > 0 && ctx->swapchain_extent.height > 0) {
@@ -3682,6 +3964,7 @@ PyObject* vulkan_set_screen_readback(PyObject* self, PyObject* args, PyObject* k
             (VkDeviceSize)ctx->swapchain_extent.height * 4;
         ctx->screen_readback_buffers.assign(ctx->swapchain_images.size(), VK_NULL_HANDLE);
         ctx->screen_readback_allocations.assign(ctx->swapchain_images.size(), VK_NULL_HANDLE);
+        ctx->screen_readback_valid.assign(ctx->swapchain_images.size(), 0);
         for (size_t i = 0; i < ctx->swapchain_images.size(); ++i) {
             VkBufferCreateInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -3701,6 +3984,7 @@ PyObject* vulkan_set_screen_readback(PyObject* self, PyObject* args, PyObject* k
                 }
                 ctx->screen_readback_buffers.clear();
                 ctx->screen_readback_allocations.clear();
+                ctx->screen_readback_valid.clear();
                 ctx->screen_readback_enabled = false;
                 PyErr_SetString(PyExc_RuntimeError,
                                 "Failed to allocate lazy Vulkan screen readback buffers");
@@ -3775,6 +4059,10 @@ PyObject* vulkan_copy_depth_texture(PyObject* self, PyObject* args, PyObject* kw
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanTexture* tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
+    if (!is_valid_texture_handle(ctx, tex)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Vulkan depth copy texture handle");
+        return NULL;
+    }
     if (!ctx->in_frame) Py_RETURN_NONE;
 
     OffscreenFramebuffer* off = ctx->active_offscreen;
@@ -3783,7 +4071,7 @@ PyObject* vulkan_copy_depth_texture(PyObject* self, PyObject* args, PyObject* kw
     uint32_t source_width = off ? off->width : ctx->depth_image.width;
     uint32_t source_height = off ? off->height : ctx->depth_image.height;
     VkImageLayout source_layout = off
-        ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        ? off->depth_layout
         : ctx->depth_image.current_layout;
 
     if (tex->width != source_width ||
@@ -3819,7 +4107,9 @@ PyObject* vulkan_copy_depth_texture(PyObject* self, PyObject* args, PyObject* kw
                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                             VK_IMAGE_ASPECT_DEPTH_BIT);
-    if (!off)
+    if (off)
+        off->depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    else
         ctx->depth_image.current_layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     transition_image_layout(cmd, tex->image,
@@ -3899,8 +4189,9 @@ PyObject* vulkan_get_depth_texture(PyObject* self, PyObject* args, PyObject* kwd
     tex->height = off ? off->height : ctx->depth_image.height;
     tex->depth = 1;
     tex->dimension = 2;
+    tex->layer_count = 1;
     tex->current_layout = off
-        ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        ? off->depth_layout
         : ctx->depth_image.current_layout;
 
     // Create a sampler with nearest filtering for raw depth reads.

@@ -44,6 +44,8 @@ static void resize_metal_layer(NSView* view, CAMetalLayer* layer,
     CGFloat scale = view.window.backingScaleFactor;
     if (scale <= 0)
         scale = NSScreen.mainScreen.backingScaleFactor;
+    if (scale <= 0)
+        scale = 1.0;
     NSRect bounds = view.bounds;
     layer.contentsScale = scale;
     // Qt owns the layer's frame.  Only set the drawable size MoltenVK uses
@@ -71,6 +73,10 @@ PyObject* metal_rt_create_surface(PyObject* self, PyObject* args, PyObject* kwds
             &instance_handle, &window_handle, &pixel_width, &pixel_height))
         return NULL;
 
+    if (!instance_handle || !window_handle) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Vulkan instance or window handle");
+        return NULL;
+    }
     VkInstance instance = reinterpret_cast<VkInstance>(instance_handle);
     NSView* view = reinterpret_cast<NSView*>(window_handle);
 
@@ -116,6 +122,10 @@ PyObject* metal_rt_resize_surface(PyObject* self, PyObject* args, PyObject* kwds
             &window_handle, &pixel_width, &pixel_height))
         return NULL;
 
+    if (!window_handle) {
+        PyErr_SetString(PyExc_ValueError, "Invalid window handle");
+        return NULL;
+    }
     NSView* view = reinterpret_cast<NSView*>(window_handle);
     CAMetalLayer* layer = metal_layer_for_view(view);
     if (!layer) {
@@ -142,6 +152,10 @@ PyObject* metal_rt_init(PyObject* self, PyObject* args, PyObject* kwds) {
             const_cast<char*>("n"), (char**)kwlist, &ctx_ptr))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* vk_ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
 
     if (!vk_ctx->metal_objects_supported) {
@@ -248,6 +262,10 @@ PyObject* metal_rt_export_texture(PyObject* self, PyObject* args, PyObject* kwds
             &ctx_ptr, &tex_ptr))
         return NULL;
 
+    if (!ctx_ptr || !tex_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Invalid MetalRT context or texture handle");
+        return NULL;
+    }
     MetalRTContext* ctx = reinterpret_cast<MetalRTContext*>(ctx_ptr);
     VulkanTexture* vk_tex = reinterpret_cast<VulkanTexture*>(tex_ptr);
 

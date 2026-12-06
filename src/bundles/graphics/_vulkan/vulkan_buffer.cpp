@@ -156,6 +156,7 @@ PyObject* vulkan_create_mapped_buffer(PyObject* self, PyObject* args, PyObject* 
     buffer_info.size = size_bytes;
     buffer_info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
                       | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                      | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
                       | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -402,6 +403,11 @@ PyObject* vulkan_set_vertex_buffer(PyObject* self, PyObject* args, PyObject* kwd
     BufferWithAllocator* bwa = resolve_buffer_handle(buf_ptr);
     if (!bwa)
         return NULL;
+    if (bwa->ctx != ctx) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Vertex buffer belongs to a different Vulkan context");
+        return NULL;
+    }
     VulkanBuffer* buf = &bwa->base;
 
     if (index < 0 || index >= 16) {
@@ -430,10 +436,11 @@ PyObject* vulkan_set_vertex_buffer(PyObject* self, PyObject* args, PyObject* kwd
 extern "C"
 PyObject* vulkan_set_descriptor_buffer(PyObject* self, PyObject* args, PyObject* kwds) {
     Py_ssize_t ctx_ptr, buf_ptr;
-    int index, offset;
+    int index;
+    Py_ssize_t offset;
     static const char* kwlist[] = {"context", "buffer", "index", "offset", NULL};
     if (!PyArg_ParseTupleAndKeywords(args, kwds,
-            const_cast<char*>("nnii"), (char**)kwlist,
+            const_cast<char*>("nnin"), (char**)kwlist,
             &ctx_ptr, &buf_ptr, &index, &offset))
         return NULL;
 
@@ -445,6 +452,11 @@ PyObject* vulkan_set_descriptor_buffer(PyObject* self, PyObject* args, PyObject*
     BufferWithAllocator* bwa = resolve_buffer_handle(buf_ptr);
     if (!bwa)
         return NULL;
+    if (bwa->ctx != ctx) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Descriptor buffer belongs to a different Vulkan context");
+        return NULL;
+    }
     VulkanBuffer* buf = &bwa->base;
 
     if (index < 0 || index >= static_cast<int>(MAX_UBO_BINDINGS)) {
@@ -454,8 +466,18 @@ PyObject* vulkan_set_descriptor_buffer(PyObject* self, PyObject* args, PyObject*
     }
     if (offset < 0 || static_cast<VkDeviceSize>(offset) >= buf->size) {
         PyErr_Format(PyExc_ValueError,
-                     "UBO offset %d out of range for buffer size %zu",
+                     "UBO offset %zd out of range for buffer size %zu",
                      offset, static_cast<size_t>(buf->size));
+        return NULL;
+    }
+    const VkDeviceSize req_align =
+        (set0_descriptor_type(static_cast<uint32_t>(index)) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            ? std::max<VkDeviceSize>(ctx->min_ssbo_offset_alignment, 1)
+            : std::max<VkDeviceSize>(ctx->min_ubo_offset_alignment, 1);
+    if ((static_cast<VkDeviceSize>(offset) % req_align) != 0) {
+        PyErr_Format(PyExc_ValueError,
+                     "Descriptor buffer offset %zd is not aligned to %zu bytes",
+                     offset, static_cast<size_t>(req_align));
         return NULL;
     }
 
@@ -482,7 +504,7 @@ void reset_uniform_ring(VulkanContext* ctx, uint32_t frame_index) {
         return;
     UniformRing& ring = ctx->uniform_rings[frame_index];
     for (auto& chunk : ring.chunks)
-        chunk.offset = 0;
+        chunk->offset = 0;
     ring.active_chunk = 0;
 }
 
@@ -490,8 +512,8 @@ void destroy_uniform_rings(VulkanContext* ctx) {
     for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
         UniformRing& ring = ctx->uniform_rings[f];
         for (auto& chunk : ring.chunks) {
-            if (chunk.buf.buffer != VK_NULL_HANDLE) {
-                vmaDestroyBuffer(ctx->allocator, chunk.buf.buffer, chunk.buf.allocation);
+            if (chunk && chunk->buf.buffer != VK_NULL_HANDLE) {
+                vmaDestroyBuffer(ctx->allocator, chunk->buf.buffer, chunk->buf.allocation);
             }
         }
         ring.chunks.clear();
@@ -516,19 +538,20 @@ static UniformRingChunk* alloc_uniform_ring_chunk(VulkanContext* ctx,
     ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                      | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
-    UniformRingChunk chunk{};
+    auto chunk = std::make_unique<UniformRingChunk>();
     VmaAllocationInfo vma_info{};
     if (vmaCreateBuffer(ctx->allocator, &bi, &ai,
-                        &chunk.buf.buffer, &chunk.buf.allocation,
+                        &chunk->buf.buffer, &chunk->buf.allocation,
                         &vma_info) != VK_SUCCESS) {
         return nullptr;
     }
-    chunk.buf.size = cap;
-    chunk.mapped = vma_info.pMappedData;
-    chunk.capacity = cap;
-    chunk.offset = 0;
-    ring.chunks.push_back(chunk);
-    return &ring.chunks.back();
+    chunk->buf.size = cap;
+    chunk->mapped = vma_info.pMappedData;
+    chunk->capacity = cap;
+    chunk->offset = 0;
+    UniformRingChunk* raw = chunk.get();
+    ring.chunks.push_back(std::move(chunk));
+    return raw;
 }
 
 extern "C"
@@ -577,9 +600,9 @@ PyObject* vulkan_upload_uniform(PyObject* self, PyObject* args, PyObject* kwds) 
     UniformRing& ring = ctx->uniform_rings[ctx->current_frame];
     UniformRingChunk* target = nullptr;
     while (ring.active_chunk < ring.chunks.size()) {
-        UniformRingChunk& c = ring.chunks[ring.active_chunk];
-        if (c.offset + aligned_size <= c.capacity) {
-            target = &c;
+        UniformRingChunk* c = ring.chunks[ring.active_chunk].get();
+        if (c->offset + aligned_size <= c->capacity) {
+            target = c;
             break;
         }
         ring.active_chunk++;
@@ -626,6 +649,10 @@ PyObject* vulkan_set_fragment_texture(PyObject* self, PyObject* args, PyObject* 
     if (index < 0 || index >= static_cast<int>(MAX_TEXTURE_BINDINGS)) {
         PyErr_Format(PyExc_ValueError,
                      "Texture index %d out of range [0, %u)", index, MAX_TEXTURE_BINDINGS);
+        return NULL;
+    }
+    if (tex != nullptr && !is_valid_texture_handle(ctx, tex)) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan texture handle is no longer valid");
         return NULL;
     }
 
@@ -743,7 +770,7 @@ static bool flush_descriptors(VulkanContext* ctx) {
 
     for (uint32_t i = 0; i < MAX_TEXTURE_BINDINGS; i++) {
         VulkanTexture* tex = ctx->bound_textures[i];
-        if (tex) {
+        if (tex && tex->image_view != VK_NULL_HANDLE && tex->sampler != VK_NULL_HANDLE) {
             image_infos[i].sampler = tex->sampler;
             image_infos[i].imageView = tex->image_view;
             image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -815,7 +842,21 @@ PyObject* vulkan_draw_indexed(PyObject* self, PyObject* args, PyObject* kwds) {
     BufferWithAllocator* index_bwa = resolve_buffer_handle(index_buf_ptr);
     if (!index_bwa)
         return NULL;
+    if (index_bwa->ctx != ctx) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Index buffer belongs to a different Vulkan context");
+        return NULL;
+    }
     VulkanBuffer* idx_buf = &index_bwa->base;
+    if (static_cast<uint64_t>(index_offset) + static_cast<uint64_t>(index_count) >
+            idx_buf->size / sizeof(uint32_t)) {
+        PyErr_Format(PyExc_ValueError,
+                     "Draw range [%d..%lld) exceeds index buffer capacity (%zu indices)",
+                     index_offset,
+                     static_cast<long long>(index_offset) + index_count,
+                     static_cast<size_t>(idx_buf->size / sizeof(uint32_t)));
+        return NULL;
+    }
     VK_TRACE("draw_indexed prim=%d count=%d offset=%d inst=%d in_pass=%d",
              primitive_type, index_count, index_offset, instance_count, ctx->in_render_pass ? 1 : 0);
 

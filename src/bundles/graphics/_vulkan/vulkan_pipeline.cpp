@@ -333,6 +333,13 @@ PyObject* vulkan_create_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     uint32_t blend_count = 0;
 
     if (!depth_only && oit_mode) {
+        if (!ctx->independent_blend_supported) {
+            vkDestroyShaderModule(ctx->device, vert_module, nullptr);
+            vkDestroyShaderModule(ctx->device, frag_module, nullptr);
+            PyErr_SetString(PyExc_RuntimeError,
+                            "OIT pipelines require Vulkan independentBlend feature");
+            return NULL;
+        }
         // OIT accumulation: 2 color attachments (requires independentBlend).
         // Attachment 0 (accum, RGBA16F): additive blending.
         blend_attachments[0].blendEnable = VK_TRUE;
@@ -497,6 +504,10 @@ PyObject* vulkan_set_pipeline(PyObject* self, PyObject* args, PyObject* kwds)
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VulkanPipeline* pipeline = reinterpret_cast<VulkanPipeline*>(pipeline_ptr);
+    if (!ctx->live_pipelines.count(pipeline)) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan pipeline handle is no longer valid");
+        return NULL;
+    }
     VK_TRACE("set_pipeline %p", (void*)pipeline);
 
     // Recording is only valid while a frame is being recorded.

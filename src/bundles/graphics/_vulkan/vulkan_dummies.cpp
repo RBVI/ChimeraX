@@ -92,12 +92,50 @@ void transition_dummy_to_read_only(VulkanContext* ctx, VkImage image,
         return;
     }
 
-    // transition_image_layout in vulkan_texture.cpp is single-layer only;
-    // the cubemap path needs all 6 layers transitioned, so emit the
-    // barrier directly here for full coverage.
+    // Transition UNDEFINED -> TRANSFER_DST, clear to known values so any
+    // accidental sample reads deterministic data rather than garbage VRAM,
+    // then transition TRANSFER_DST -> SHADER_READ_ONLY across all layers.
+    VkImageMemoryBarrier to_clear{};
+    to_clear.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    to_clear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    to_clear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to_clear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_clear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_clear.image = image;
+    to_clear.subresourceRange.aspectMask = aspect;
+    to_clear.subresourceRange.baseMipLevel = 0;
+    to_clear.subresourceRange.levelCount = 1;
+    to_clear.subresourceRange.baseArrayLayer = 0;
+    to_clear.subresourceRange.layerCount = layers;
+    to_clear.srcAccessMask = 0;
+    to_clear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &to_clear);
+
+    VkImageSubresourceRange range{};
+    range.aspectMask = aspect;
+    range.baseMipLevel = 0;
+    range.levelCount = 1;
+    range.baseArrayLayer = 0;
+    range.layerCount = layers;
+    if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+        VkClearDepthStencilValue ds{1.0f, 0};
+        vkCmdClearDepthStencilImage(cmd, image,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    &ds, 1, &range);
+    } else {
+        VkClearColorValue zero{{0.0f, 0.0f, 0.0f, 0.0f}};
+        vkCmdClearColorImage(cmd, image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &zero, 1, &range);
+    }
+
     VkImageMemoryBarrier b{};
     b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -107,12 +145,13 @@ void transition_dummy_to_read_only(VulkanContext* ctx, VkImage image,
     b.subresourceRange.levelCount = 1;
     b.subresourceRange.baseArrayLayer = 0;
     b.subresourceRange.layerCount = layers;
-    b.srcAccessMask = 0;
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
     vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &b);
 
     if (vkEndCommandBuffer(cmd) == VK_SUCCESS) {

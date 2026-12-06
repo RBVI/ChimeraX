@@ -26,6 +26,7 @@
 #pragma GCC diagnostic pop
 
 #include <vector>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -139,8 +140,8 @@ struct UniformRingChunk {
 };
 
 struct UniformRing {
-    std::vector<UniformRingChunk> chunks;
-    size_t                        active_chunk;
+    std::vector<std::unique_ptr<UniformRingChunk>> chunks;
+    size_t                                         active_chunk;
 };
 
 // Allocator-aware buffer wrapper used by vulkan_buffer.cpp. Lives here so
@@ -200,6 +201,7 @@ struct WindowSwapchainState {
     std::vector<uint8_t>      swapchain_image_used;
     std::vector<VkBuffer>     screen_readback_buffers;
     std::vector<VmaAllocation> screen_readback_allocations;
+    std::vector<uint8_t>      screen_readback_valid;
     uint32_t                  last_presented_image_index;
     VulkanTexture             depth_image;
     VkRenderPass              main_render_pass;
@@ -263,23 +265,26 @@ struct VulkanPipeline {
 // owned by a context, not by process-global statics.  Keeping the complete
 // state here also makes simultaneous/recreated contexts independent.
 struct VkRtaoPipelineState {
-    VkDescriptorSetLayout set_layout;
-    VkPipelineLayout      pipeline_layout;
-    VkPipeline            pipeline;
-    VkDescriptorPool      descriptor_pools[MAX_FRAMES_IN_FLIGHT];
-    VkSampler             sampler;
-    bool                  compiled;
+    VkDescriptorSetLayout         set_layout;
+    VkPipelineLayout              pipeline_layout;
+    VkPipeline                    pipeline;
+    std::vector<VkDescriptorPool> descriptor_pools[MAX_FRAMES_IN_FLIGHT];
+    uint32_t                      descriptor_pool_indices[MAX_FRAMES_IN_FLIGHT];
+    VkSampler                     sampler;
+    bool                          compiled;
 };
 
 struct VkPathTracerPipelineState {
-    VkDescriptorSetLayout set_layout;
-    VkPipelineLayout      pipeline_layout;
-    VkPipeline            pipeline;
-    VkDescriptorPool      descriptor_pools[MAX_FRAMES_IN_FLIGHT];
-    VkSampler             sampler;
-    VkBuffer              dummy_buffer;
-    VmaAllocation         dummy_buffer_alloc;
-    bool                  compiled;
+    VkDescriptorSetLayout         set_layout;
+    VkPipelineLayout              pipeline_layout;
+    VkPipeline                    pipeline;
+    std::vector<VkDescriptorPool> descriptor_pools[MAX_FRAMES_IN_FLIGHT];
+    uint32_t                      descriptor_pool_indices[MAX_FRAMES_IN_FLIGHT];
+    VkSampler                     sampler;
+    VkSampler                     nearest_sampler;
+    VkBuffer                      dummy_buffer;
+    VmaAllocation                 dummy_buffer_alloc;
+    bool                          compiled;
 };
 
 struct VkBlendPipelineState {
@@ -322,6 +327,7 @@ struct OffscreenFramebuffer {
     VkFormat      color_format;
     bool          alpha;          // false -> opaque output (alpha forced to 1)
     VkImageLayout color_layout;   // tracked across begin/end + readback
+    VkImageLayout depth_layout;   // tracked across begin/end + RTAO + OIT
     VulkanTexture color_texture;  // non-owning sampleable color wrapper
 };
 
@@ -389,6 +395,7 @@ struct VulkanContext {
     // read these per-image buffers instead.
     std::vector<VkBuffer> screen_readback_buffers;
     std::vector<VmaAllocation> screen_readback_allocations;
+    std::vector<uint8_t> screen_readback_valid;
     uint32_t last_presented_image_index;
 
     // Depth buffer (for the main render pass)
@@ -568,6 +575,7 @@ struct VulkanContext {
     float        max_line_width;
     float        max_point_size;
     VkDeviceSize min_ubo_offset_alignment;
+    VkDeviceSize min_ssbo_offset_alignment;
 
     // Lazy screen readback toggle: avoids copying full swapchain frames to
     // host memory every frame unless a caller (MotionBlur/CrossFade/read_screen)
@@ -696,6 +704,28 @@ inline uint32_t deferred_delete_slot(VulkanContext* ctx) {
     return (ctx->current_frame + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
+inline bool is_valid_texture_handle(VulkanContext* ctx, const void* ptr) {
+    if (!ptr)
+        return false;
+    if (is_owned_texture(ptr)) {
+        if (!ctx)
+            return true;
+        return ctx->live_textures.count(const_cast<TextureWithDevice*>(
+                   reinterpret_cast<const TextureWithDevice*>(ptr))) != 0;
+    }
+    if (!ctx)
+        return false;
+    if (ptr == ctx->depth_texture_wrapper ||
+        ptr == &ctx->oit_accum_texture ||
+        ptr == &ctx->oit_reveal_texture)
+        return true;
+    for (OffscreenFramebuffer* fb : ctx->live_offscreens) {
+        if (ptr == &fb->color_texture)
+            return true;
+    }
+    return false;
+}
+
 // Drain a per-frame pending-deletes queue. Caller must guarantee the
 // corresponding frame's command buffer has finished executing on the GPU
 // (e.g. via fence wait at begin_frame, or vkDeviceWaitIdle at teardown).
@@ -773,6 +803,7 @@ void cleanup_swapchain(VulkanContext* ctx);
 // destruction. All implicit pass terminations must go through this —
 // ending a pass without queueing its owned objects leaks them.
 void end_active_render_pass(VulkanContext* ctx);
+bool flush_frame_commands_internal(VulkanContext* ctx);
 void create_depth_resources(VulkanContext* ctx);
 void create_main_render_pass(VulkanContext* ctx);
 bool ensure_depth_only_render_pass(VulkanContext* ctx);

@@ -66,14 +66,21 @@ static void destroy_rtao_pipeline_state(VulkanContext* ctx)
     if (state.pipeline) vkDestroyPipeline(ctx->device, state.pipeline, nullptr);
     if (state.sampler) vkDestroySampler(ctx->device, state.sampler, nullptr);
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        if (state.descriptor_pools[i])
-            vkDestroyDescriptorPool(ctx->device, state.descriptor_pools[i], nullptr);
+        for (VkDescriptorPool pool : state.descriptor_pools[i]) {
+            if (pool) vkDestroyDescriptorPool(ctx->device, pool, nullptr);
+        }
+        state.descriptor_pools[i].clear();
+        state.descriptor_pool_indices[i] = 0;
     }
     if (state.pipeline_layout)
         vkDestroyPipelineLayout(ctx->device, state.pipeline_layout, nullptr);
     if (state.set_layout)
         vkDestroyDescriptorSetLayout(ctx->device, state.set_layout, nullptr);
-    state = {};
+    state.set_layout = VK_NULL_HANDLE;
+    state.pipeline_layout = VK_NULL_HANDLE;
+    state.pipeline = VK_NULL_HANDLE;
+    state.sampler = VK_NULL_HANDLE;
+    state.compiled = false;
 }
 
 static void destroy_pt_pipeline_state(VulkanContext* ctx)
@@ -81,9 +88,13 @@ static void destroy_pt_pipeline_state(VulkanContext* ctx)
     VkPathTracerPipelineState& state = ctx->pathtracer_pipeline;
     if (state.pipeline) vkDestroyPipeline(ctx->device, state.pipeline, nullptr);
     if (state.sampler) vkDestroySampler(ctx->device, state.sampler, nullptr);
+    if (state.nearest_sampler) vkDestroySampler(ctx->device, state.nearest_sampler, nullptr);
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        if (state.descriptor_pools[i])
-            vkDestroyDescriptorPool(ctx->device, state.descriptor_pools[i], nullptr);
+        for (VkDescriptorPool pool : state.descriptor_pools[i]) {
+            if (pool) vkDestroyDescriptorPool(ctx->device, pool, nullptr);
+        }
+        state.descriptor_pools[i].clear();
+        state.descriptor_pool_indices[i] = 0;
     }
     if (state.pipeline_layout)
         vkDestroyPipelineLayout(ctx->device, state.pipeline_layout, nullptr);
@@ -92,17 +103,30 @@ static void destroy_pt_pipeline_state(VulkanContext* ctx)
     if (state.dummy_buffer)
         vmaDestroyBuffer(ctx->allocator, state.dummy_buffer,
                          state.dummy_buffer_alloc);
-    state = {};
+    state.set_layout = VK_NULL_HANDLE;
+    state.pipeline_layout = VK_NULL_HANDLE;
+    state.pipeline = VK_NULL_HANDLE;
+    state.sampler = VK_NULL_HANDLE;
+    state.nearest_sampler = VK_NULL_HANDLE;
+    state.dummy_buffer = VK_NULL_HANDLE;
+    state.dummy_buffer_alloc = VK_NULL_HANDLE;
+    state.compiled = false;
 }
 
 void reset_rt_descriptor_pools(VulkanContext* ctx, uint32_t frame_index)
 {
     if (frame_index >= MAX_FRAMES_IN_FLIGHT)
         return;
-    if (s_rtao.descriptor_pools[frame_index] != VK_NULL_HANDLE)
-        vkResetDescriptorPool(ctx->device, s_rtao.descriptor_pools[frame_index], 0);
-    if (s_pt.descriptor_pools[frame_index] != VK_NULL_HANDLE)
-        vkResetDescriptorPool(ctx->device, s_pt.descriptor_pools[frame_index], 0);
+    for (VkDescriptorPool pool : s_rtao.descriptor_pools[frame_index]) {
+        if (pool != VK_NULL_HANDLE)
+            vkResetDescriptorPool(ctx->device, pool, 0);
+    }
+    s_rtao.descriptor_pool_indices[frame_index] = 0;
+    for (VkDescriptorPool pool : s_pt.descriptor_pools[frame_index]) {
+        if (pool != VK_NULL_HANDLE)
+            vkResetDescriptorPool(ctx->device, pool, 0);
+    }
+    s_pt.descriptor_pool_indices[frame_index] = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -265,7 +289,8 @@ static constexpr float AABB_PAD_FRAC = 1e-3f;
 static void fill_sphere_aabbs(const float* sph, uint32_t count,
                               VkAabbPositionsKHR* out) {
     for (uint32_t i = 0; i < count; i++) {
-        float x = sph[i*4+0], y = sph[i*4+1], z = sph[i*4+2], r = sph[i*4+3];
+        float x = sph[i*4+0], y = sph[i*4+1], z = sph[i*4+2];
+        float r = fmaxf(sph[i*4+3], 0.0f);
         float pad = r * AABB_PAD_FRAC + 1e-4f;
         out[i].minX = x - r - pad; out[i].minY = y - r - pad; out[i].minZ = z - r - pad;
         out[i].maxX = x + r + pad; out[i].maxY = y + r + pad; out[i].maxZ = z + r + pad;
@@ -297,7 +322,8 @@ static void fill_triangle_aabbs(const float* tri, uint32_t count,
 static void fill_cylinder_aabbs(const float* cyl, uint32_t count,
                                 VkAabbPositionsKHR* out) {
     for (uint32_t i = 0; i < count; i++) {
-        float x0 = cyl[i*8+0], y0 = cyl[i*8+1], z0 = cyl[i*8+2], r = cyl[i*8+3];
+        float x0 = cyl[i*8+0], y0 = cyl[i*8+1], z0 = cyl[i*8+2];
+        float r = fmaxf(cyl[i*8+3], 0.0f);
         float x1 = cyl[i*8+4], y1 = cyl[i*8+5], z1 = cyl[i*8+6];
         float pad = r * AABB_PAD_FRAC + 1e-4f;
         float minx = (x0 < x1 ? x0 : x1) - r - pad;
@@ -382,6 +408,15 @@ static bool build_blas(VulkanContext* ctx,
     bool built = false;
     if (cmd != VK_NULL_HANDLE) {
         ctx->pfn_cmd_build_as(cmd, 1, &build_info, range_ptrs);
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
         built = rt_end_one_shot(ctx, cmd);
     }
 
@@ -499,6 +534,14 @@ static bool build_tlas(VulkanContext* ctx, VkRtAccelStructure* out)
     bool built = false;
     if (cmd != VK_NULL_HANDLE) {
         ctx->pfn_cmd_build_as(cmd, 1, &build_info, &range_ptr);
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
         built = rt_end_one_shot(ctx, cmd);
     }
 
@@ -663,7 +706,7 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
         PyErr_SetString(PyExc_RuntimeError, "Vulkan device does not support ray tracing");
         return NULL;
     }
-    if (sphere_count <= 0 || cyl_count < 0 ||
+    if (sphere_count < 0 || cyl_count < 0 || (sphere_count == 0 && cyl_count == 0) ||
         sphere_buf.len < static_cast<Py_ssize_t>(sphere_count) * static_cast<Py_ssize_t>(sizeof(float) * 4) ||
         cyl_buf.len < static_cast<Py_ssize_t>(cyl_count) * static_cast<Py_ssize_t>(sizeof(float) * 8)) {
         PyBuffer_Release(&sphere_buf);
@@ -674,14 +717,16 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
 
     VkBuffer sphere_data_buf = VK_NULL_HANDLE;
     VmaAllocation sphere_data_alloc = VK_NULL_HANDLE;
-    if (!create_host_buffer(ctx, sphere_buf.buf,
-            sphere_count * sizeof(float) * 4,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            &sphere_data_buf, &sphere_data_alloc)) {
-        PyBuffer_Release(&sphere_buf);
-        PyBuffer_Release(&cyl_buf);
-        PyErr_SetString(PyExc_RuntimeError, "Sphere data buffer allocation failed");
-        return NULL;
+    if (sphere_count > 0) {
+        if (!create_host_buffer(ctx, sphere_buf.buf,
+                sphere_count * sizeof(float) * 4,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                &sphere_data_buf, &sphere_data_alloc)) {
+            PyBuffer_Release(&sphere_buf);
+            PyBuffer_Release(&cyl_buf);
+            PyErr_SetString(PyExc_RuntimeError, "Sphere data buffer allocation failed");
+            return NULL;
+        }
     }
 
     VkBuffer cyl_data_buf = VK_NULL_HANDLE;
@@ -691,7 +736,8 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
                 cyl_count * sizeof(float) * 8,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 &cyl_data_buf, &cyl_data_alloc)) {
-            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+            if (sphere_data_buf)
+                vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
             PyBuffer_Release(&sphere_buf);
             PyBuffer_Release(&cyl_buf);
             PyErr_SetString(PyExc_RuntimeError, "Cylinder data buffer allocation failed");
@@ -700,8 +746,9 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
     }
 
     std::vector<VkAabbPositionsKHR> sph_aabbs(sphere_count);
-    fill_sphere_aabbs(reinterpret_cast<const float*>(sphere_buf.buf),
-                      sphere_count, sph_aabbs.data());
+    if (sphere_count > 0)
+        fill_sphere_aabbs(reinterpret_cast<const float*>(sphere_buf.buf),
+                          sphere_count, sph_aabbs.data());
     PyBuffer_Release(&sphere_buf);
 
     std::vector<VkAabbPositionsKHR> cyl_aabbs(cyl_count);
@@ -712,16 +759,23 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
 
     VkBuffer sph_aabb_buf = VK_NULL_HANDLE;
     VmaAllocation sph_aabb_alloc = VK_NULL_HANDLE;
-    if (!create_host_buffer(ctx, sph_aabbs.data(),
-            sph_aabbs.size() * sizeof(VkAabbPositionsKHR),
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-            | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-            &sph_aabb_buf, &sph_aabb_alloc, 8)) {
-        vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
-        if (cyl_data_buf)
-            vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
-        PyErr_SetString(PyExc_RuntimeError, "Sphere AABB buffer allocation failed");
-        return NULL;
+    {
+        VkAabbPositionsKHR empty{};
+        const void* src = sphere_count > 0 ? static_cast<const void*>(sph_aabbs.data())
+                                           : static_cast<const void*>(&empty);
+        VkDeviceSize sz = sphere_count > 0 ? sph_aabbs.size() * sizeof(VkAabbPositionsKHR)
+                                           : sizeof(empty);
+        if (!create_host_buffer(ctx, src, sz,
+                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+                | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                &sph_aabb_buf, &sph_aabb_alloc, 8)) {
+            if (sphere_data_buf)
+                vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+            if (cyl_data_buf)
+                vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
+            PyErr_SetString(PyExc_RuntimeError, "Sphere AABB buffer allocation failed");
+            return NULL;
+        }
     }
 
     VkBuffer cyl_aabb_buf = VK_NULL_HANDLE;
@@ -733,14 +787,15 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
                 | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                 &cyl_aabb_buf, &cyl_aabb_alloc, 8)) {
             vmaDestroyBuffer(ctx->allocator, sph_aabb_buf, sph_aabb_alloc);
-            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+            if (sphere_data_buf)
+                vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
             vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
             PyErr_SetString(PyExc_RuntimeError, "Cylinder AABB buffer allocation failed");
             return NULL;
         }
     }
 
-    VkRtAccelStructure* rt = new VkRtAccelStructure();
+    VkRtAccelStructure* rt = new VkRtAccelStructure{};
     rt->ctx = ctx;
     rt->sphere_buffer = sphere_data_buf;
     rt->sphere_buffer_alloc = sphere_data_alloc;
@@ -763,7 +818,8 @@ PyObject* vulkan_build_mixed_accel(PyObject* self, PyObject* args, PyObject* kwd
         vmaDestroyBuffer(ctx->allocator, cyl_aabb_buf, cyl_aabb_alloc);
 
     if (!ok) {
-        vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+        if (sphere_data_buf)
+            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
         if (cyl_data_buf)
             vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
         delete rt;
@@ -817,7 +873,8 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
                         "Vulkan device does not support ray tracing");
         return NULL;
     }
-    if (sphere_count <= 0 || cyl_count < 0 || tri_count < 0 ||
+    if (sphere_count < 0 || cyl_count < 0 || tri_count < 0 ||
+        (sphere_count == 0 && cyl_count == 0 && tri_count == 0) ||
         sphere_buf.len < static_cast<Py_ssize_t>(sphere_count) * static_cast<Py_ssize_t>(sizeof(float) * 4) ||
         cyl_buf.len < static_cast<Py_ssize_t>(cyl_count) * static_cast<Py_ssize_t>(sizeof(float) * 8) ||
         tri_buf.len < static_cast<Py_ssize_t>(tri_count) * static_cast<Py_ssize_t>(sizeof(float) * 12)) {
@@ -831,15 +888,17 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
     // -- Data buffers (kept alive for the shader to read) --
     VkBuffer sphere_data_buf = VK_NULL_HANDLE;
     VmaAllocation sphere_data_alloc = VK_NULL_HANDLE;
-    if (!create_host_buffer(ctx, sphere_buf.buf,
-            sphere_count * sizeof(float) * 4,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            &sphere_data_buf, &sphere_data_alloc)) {
-        PyBuffer_Release(&sphere_buf);
-        PyBuffer_Release(&cyl_buf);
-        PyBuffer_Release(&tri_buf);
-        PyErr_SetString(PyExc_RuntimeError, "Sphere data buffer alloc failed");
-        return NULL;
+    if (sphere_count > 0) {
+        if (!create_host_buffer(ctx, sphere_buf.buf,
+                sphere_count * sizeof(float) * 4,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                &sphere_data_buf, &sphere_data_alloc)) {
+            PyBuffer_Release(&sphere_buf);
+            PyBuffer_Release(&cyl_buf);
+            PyBuffer_Release(&tri_buf);
+            PyErr_SetString(PyExc_RuntimeError, "Sphere data buffer alloc failed");
+            return NULL;
+        }
     }
 
     VkBuffer cyl_data_buf = VK_NULL_HANDLE;
@@ -849,7 +908,8 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
                 cyl_count * sizeof(float) * 8,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 &cyl_data_buf, &cyl_data_alloc)) {
-            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+            if (sphere_data_buf)
+                vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
             PyBuffer_Release(&sphere_buf);
             PyBuffer_Release(&cyl_buf);
             PyBuffer_Release(&tri_buf);
@@ -865,7 +925,8 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
                 tri_count * sizeof(float) * 12,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 &tri_data_buf, &tri_data_alloc)) {
-            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+            if (sphere_data_buf)
+                vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
             if (cyl_data_buf)
                 vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
             PyBuffer_Release(&sphere_buf);
@@ -879,8 +940,9 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
 
     // -- AABBs for each geometry --
     std::vector<VkAabbPositionsKHR> sph_aabbs(sphere_count);
-    fill_sphere_aabbs(reinterpret_cast<const float*>(sphere_buf.buf),
-                      sphere_count, sph_aabbs.data());
+    if (sphere_count > 0)
+        fill_sphere_aabbs(reinterpret_cast<const float*>(sphere_buf.buf),
+                          sphere_count, sph_aabbs.data());
     PyBuffer_Release(&sphere_buf);
 
     std::vector<VkAabbPositionsKHR> cyl_aabbs(cyl_count);
@@ -918,14 +980,14 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
         if (sph_aabb_buf) vmaDestroyBuffer(ctx->allocator, sph_aabb_buf, sph_aabb_alloc);
         if (cyl_aabb_buf) vmaDestroyBuffer(ctx->allocator, cyl_aabb_buf, cyl_aabb_alloc);
         if (tri_aabb_buf) vmaDestroyBuffer(ctx->allocator, tri_aabb_buf, tri_aabb_alloc);
-        vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+        if (sphere_data_buf) vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
         if (cyl_data_buf) vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
         if (tri_data_buf) vmaDestroyBuffer(ctx->allocator, tri_data_buf, tri_data_alloc);
         PyErr_SetString(PyExc_RuntimeError, "AABB buffer allocation failed");
         return NULL;
     }
 
-    VkRtAccelStructure* rt = new VkRtAccelStructure();
+    VkRtAccelStructure* rt = new VkRtAccelStructure{};
     rt->ctx = ctx;
     rt->sphere_buffer = sphere_data_buf;
     rt->sphere_buffer_alloc = sphere_data_alloc;
@@ -941,25 +1003,27 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
     if (cyl_count > 0) geom_count = 2;
     if (tri_count > 0) geom_count = 3;
 
-    // If there are triangles but no cylinders, geometry slot 1 is still
-    // declared (with 0 primitives) so geometry IDs stay stable. Its AABB
-    // data address must nonetheless be valid — vkGetBufferDeviceAddress on
-    // VK_NULL_HANDLE is a valid-usage violation — so back the empty slot
-    // with a single degenerate AABB.
-    if (tri_count > 0 && cyl_count == 0) {
+    // Empty slots before the highest active geometry index stay declared
+    // (with 0 primitives) so geometry IDs stay stable (0=sph, 1=cyl, 2=tri).
+    // Back any empty slot with a degenerate AABB so its device address is valid.
+    auto make_empty_aabb = [&](VkBuffer* buf, VmaAllocation* alloc) -> bool {
         VkAabbPositionsKHR empty{};
-        if (!create_host_buffer(ctx, &empty, sizeof(empty),
-                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-                | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                &cyl_aabb_buf, &cyl_aabb_alloc, 8)) {
-            if (sph_aabb_buf) vmaDestroyBuffer(ctx->allocator, sph_aabb_buf, sph_aabb_alloc);
-            if (tri_aabb_buf) vmaDestroyBuffer(ctx->allocator, tri_aabb_buf, tri_aabb_alloc);
-            vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
-            if (tri_data_buf) vmaDestroyBuffer(ctx->allocator, tri_data_buf, tri_data_alloc);
-            delete rt;
-            PyErr_SetString(PyExc_RuntimeError, "AABB buffer allocation failed");
-            return NULL;
-        }
+        return create_host_buffer(ctx, &empty, sizeof(empty),
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+            | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            buf, alloc, 8);
+    };
+    if ((sphere_count == 0 && !make_empty_aabb(&sph_aabb_buf, &sph_aabb_alloc)) ||
+        (tri_count > 0 && cyl_count == 0 && !make_empty_aabb(&cyl_aabb_buf, &cyl_aabb_alloc))) {
+        if (sph_aabb_buf) vmaDestroyBuffer(ctx->allocator, sph_aabb_buf, sph_aabb_alloc);
+        if (cyl_aabb_buf) vmaDestroyBuffer(ctx->allocator, cyl_aabb_buf, cyl_aabb_alloc);
+        if (tri_aabb_buf) vmaDestroyBuffer(ctx->allocator, tri_aabb_buf, tri_aabb_alloc);
+        if (sphere_data_buf) vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+        if (cyl_data_buf) vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
+        if (tri_data_buf) vmaDestroyBuffer(ctx->allocator, tri_data_buf, tri_data_alloc);
+        delete rt;
+        PyErr_SetString(PyExc_RuntimeError, "AABB buffer allocation failed");
+        return NULL;
     }
 
     VkBuffer aabb_bufs[3] = { sph_aabb_buf, cyl_aabb_buf, tri_aabb_buf };
@@ -973,7 +1037,7 @@ PyObject* vulkan_build_scene_accel(PyObject* self, PyObject* args, PyObject* kwd
     if (tri_aabb_buf) vmaDestroyBuffer(ctx->allocator, tri_aabb_buf, tri_aabb_alloc);
 
     if (!ok) {
-        vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
+        if (sphere_data_buf) vmaDestroyBuffer(ctx->allocator, sphere_data_buf, sphere_data_alloc);
         if (cyl_data_buf) vmaDestroyBuffer(ctx->allocator, cyl_data_buf, cyl_data_alloc);
         if (tri_data_buf) vmaDestroyBuffer(ctx->allocator, tri_data_buf, tri_data_alloc);
         delete rt;
@@ -1088,27 +1152,37 @@ static bool create_rtao_descriptor_layout(VulkanContext* ctx)
                                        &s_rtao.set_layout) == VK_SUCCESS;
 }
 
-static bool create_rtao_descriptor_pool(VulkanContext* ctx)
+static VkDescriptorPool create_single_rtao_descriptor_pool(VulkanContext* ctx)
 {
-    // One resettable pool per frame-in-flight slot so multiple dispatches in
-    // the same frame allocate fresh sets instead of mutating bound sets.
-    constexpr uint32_t SETS_PER_FRAME = 32;
+    constexpr uint32_t SETS_PER_POOL = 32;
     VkDescriptorPoolSize sizes[] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,           SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,           SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2*SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          2*SETS_PER_FRAME },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,   2*SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,            2*SETS_PER_POOL },
     };
     VkDescriptorPoolCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    ci.maxSets = SETS_PER_FRAME;
+    ci.maxSets = SETS_PER_POOL;
     ci.poolSizeCount = sizeof(sizes) / sizeof(sizes[0]);
     ci.pPoolSizes = sizes;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(ctx->device, &ci, nullptr, &pool) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return pool;
+}
+
+static bool create_rtao_descriptor_pool(VulkanContext* ctx)
+{
+    // Growable per-frame pool chain so multi-view cameras (>32 views, e.g.
+    // Looking Glass quilts) never exhaust descriptor sets in a single frame.
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        if (vkCreateDescriptorPool(ctx->device, &ci, nullptr,
-                                   &s_rtao.descriptor_pools[i]) != VK_SUCCESS)
+        VkDescriptorPool pool = create_single_rtao_descriptor_pool(ctx);
+        if (pool == VK_NULL_HANDLE)
             return false;
+        s_rtao.descriptor_pools[i].push_back(pool);
+        s_rtao.descriptor_pool_indices[i] = 0;
     }
     return true;
 }
@@ -1124,6 +1198,10 @@ PyObject* vulkan_compile_rtao(PyObject* self, PyObject* args, PyObject* kwds)
             &ctx_ptr, &shader_source))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VK_TRACE("RT compile_rtao");
     if (!ctx->raytracing_supported) {
@@ -1327,9 +1405,9 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
         PyBuffer_Release(&uniforms_buf);
         Py_RETURN_NONE;
     }
-    if (uniforms_buf.len <= 0) {
+    if (uniforms_buf.len < 160) {
         PyBuffer_Release(&uniforms_buf);
-        PyErr_SetString(PyExc_ValueError, "RTAO uniforms buffer is empty");
+        PyErr_SetString(PyExc_ValueError, "RTAO uniforms buffer too small (need >= 160 bytes)");
         return NULL;
     }
     (void)sb_ptr;  // sphere_buffer is reached via the AS struct.
@@ -1340,12 +1418,19 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
         PyErr_SetString(PyExc_ValueError, "Invalid RTAO acceleration structure handle");
         return NULL;
     }
+    if (rt->sphere_buffer == VK_NULL_HANDLE) {
+        PyBuffer_Release(&uniforms_buf);
+        PyErr_SetString(PyExc_ValueError, "RTAO acceleration structure has no sphere buffer");
+        return NULL;
+    }
     VulkanTexture* ao_tex = reinterpret_cast<VulkanTexture*>(ao_tex_ptr);
     VulkanTexture* prev_tex = reinterpret_cast<VulkanTexture*>(prev_tex_ptr);
     VulkanTexture* accum_tex = reinterpret_cast<VulkanTexture*>(accum_tex_ptr);
-    if (!ao_tex || !prev_tex || !accum_tex) {
+    if (!is_valid_texture_handle(ctx, ao_tex) ||
+        !is_valid_texture_handle(ctx, prev_tex) ||
+        !is_valid_texture_handle(ctx, accum_tex)) {
         PyBuffer_Release(&uniforms_buf);
-        PyErr_SetString(PyExc_ValueError, "RTAO texture handle is 0");
+        PyErr_SetString(PyExc_ValueError, "Invalid RTAO texture handle");
         return NULL;
     }
     OffscreenFramebuffer* off = ctx->active_offscreen;
@@ -1366,7 +1451,7 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
     // ---- Per-frame uniform buffer ----
     // Created host-visible and freed at end of frame via the deferred
     // delete queue, since the GPU may still read it.
-    BufferWithAllocator* ubo = new BufferWithAllocator();
+    BufferWithAllocator* ubo = new BufferWithAllocator{};
     ubo->ctx = ctx;
     ubo->allocator = ctx->allocator;
     if (!create_host_buffer(ctx, uniforms_buf.buf, uniforms_buf.len,
@@ -1382,15 +1467,32 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
 
     VkDescriptorSet set = VK_NULL_HANDLE;
     {
+        auto& pools = s_rtao.descriptor_pools[ctx->current_frame];
+        uint32_t& pool_idx = s_rtao.descriptor_pool_indices[ctx->current_frame];
         VkDescriptorSetAllocateInfo dsai{};
         dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = s_rtao.descriptor_pools[ctx->current_frame];
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &s_rtao.set_layout;
-        if (vkAllocateDescriptorSets(ctx->device, &dsai, &set) != VK_SUCCESS) {
-            ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
-            PyErr_SetString(PyExc_RuntimeError, "RTAO descriptor set alloc failed");
-            return NULL;
+        for (;;) {
+            if (pool_idx >= pools.size()) {
+                VkDescriptorPool p = create_single_rtao_descriptor_pool(ctx);
+                if (p == VK_NULL_HANDLE) {
+                    ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
+                    PyErr_SetString(PyExc_RuntimeError, "RTAO descriptor pool alloc failed");
+                    return NULL;
+                }
+                pools.push_back(p);
+            }
+            dsai.descriptorPool = pools[pool_idx];
+            VkResult r = vkAllocateDescriptorSets(ctx->device, &dsai, &set);
+            if (r == VK_SUCCESS)
+                break;
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) {
+                ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
+                PyErr_SetString(PyExc_RuntimeError, "RTAO descriptor set alloc failed");
+                return NULL;
+            }
+            ++pool_idx;
         }
     }
 
@@ -1418,9 +1520,7 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
     depth_tex_view.image_view = depth_view;
     depth_tex_view.format = VK_FORMAT_D32_SFLOAT;
     depth_tex_view.current_layout = off
-        ? (off->color_layout == VK_IMAGE_LAYOUT_UNDEFINED
-            ? VK_IMAGE_LAYOUT_UNDEFINED
-            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        ? off->depth_layout
         : ctx->depth_image.current_layout;
 
     VkDescriptorImageInfo depth_info{};
@@ -1488,12 +1588,15 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
         b.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 0, nullptr, 0, nullptr, 1, &b);
         depth_tex_view.current_layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        if (!off)
+        if (off)
+            off->depth_layout = depth_tex_view.current_layout;
+        else
             ctx->depth_image.current_layout = depth_tex_view.current_layout;
     }
 
@@ -1535,7 +1638,9 @@ PyObject* vulkan_dispatch_rtao(PyObject* self, PyObject* args, PyObject* kwds)
             0, 0, nullptr, 0, nullptr, 1, &b);
         depth_tex_view.current_layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        if (!off)
+        if (off)
+            off->depth_layout = depth_tex_view.current_layout;
+        else
             ctx->depth_image.current_layout = depth_tex_view.current_layout;
     }
 
@@ -1596,25 +1701,35 @@ static bool create_pt_descriptor_layout(VulkanContext* ctx)
                                        &s_pt.set_layout) == VK_SUCCESS;
 }
 
-static bool create_pt_descriptor_pool(VulkanContext* ctx)
+static VkDescriptorPool create_single_pt_descriptor_pool(VulkanContext* ctx)
 {
-    constexpr uint32_t SETS_PER_FRAME = 32;
+    constexpr uint32_t SETS_PER_POOL = 32;
     VkDescriptorPoolSize sizes[] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SETS_PER_FRAME },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,           6*SETS_PER_FRAME },  // sph+cyl+sphcol+cylcol+tri+tricol
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,   3*SETS_PER_FRAME },  // prev_tex + vol_density + vol_colormap
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,            2*SETS_PER_FRAME },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,           6*SETS_PER_POOL },  // sph+cyl+sphcol+cylcol+tri+tricol
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,   3*SETS_PER_POOL },  // prev_tex + vol_density + vol_colormap
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,            2*SETS_PER_POOL },
     };
     VkDescriptorPoolCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    ci.maxSets = SETS_PER_FRAME;
+    ci.maxSets = SETS_PER_POOL;
     ci.poolSizeCount = sizeof(sizes) / sizeof(sizes[0]);
     ci.pPoolSizes = sizes;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(ctx->device, &ci, nullptr, &pool) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return pool;
+}
+
+static bool create_pt_descriptor_pool(VulkanContext* ctx)
+{
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        if (vkCreateDescriptorPool(ctx->device, &ci, nullptr,
-                                   &s_pt.descriptor_pools[i]) != VK_SUCCESS)
+        VkDescriptorPool pool = create_single_pt_descriptor_pool(ctx);
+        if (pool == VK_NULL_HANDLE)
             return false;
+        s_pt.descriptor_pools[i].push_back(pool);
+        s_pt.descriptor_pool_indices[i] = 0;
     }
     return true;
 }
@@ -1630,6 +1745,10 @@ PyObject* vulkan_compile_pathtracer(PyObject* self, PyObject* args, PyObject* kw
             &ctx_ptr, &shader_source))
         return NULL;
 
+    if (!ctx_ptr) {
+        PyErr_SetString(PyExc_ValueError, "Vulkan context handle is 0");
+        return NULL;
+    }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
     VK_TRACE("RT compile_pathtracer");
     if (!ctx->raytracing_supported) {
@@ -1724,6 +1843,13 @@ PyObject* vulkan_compile_pathtracer(PyObject* self, PyObject* args, PyObject* kw
         PyErr_SetString(PyExc_RuntimeError, "PT sampler creation failed");
         return NULL;
     }
+    si.magFilter = VK_FILTER_NEAREST;
+    si.minFilter = VK_FILTER_NEAREST;
+    if (vkCreateSampler(ctx->device, &si, nullptr, &s_pt.nearest_sampler) != VK_SUCCESS) {
+        destroy_pt_pipeline_state(ctx);
+        PyErr_SetString(PyExc_RuntimeError, "PT nearest sampler creation failed");
+        return NULL;
+    }
 
     // Dummy zeroed storage buffer used as a fallback for cylinder / triangle
     // bindings when absent. 64 bytes covers one 48-byte Triangle (3x vec4).
@@ -1786,9 +1912,9 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
         PyBuffer_Release(&uniforms_buf);
         Py_RETURN_NONE;
     }
-    if (uniforms_buf.len <= 0) {
+    if (uniforms_buf.len < 304) {
         PyBuffer_Release(&uniforms_buf);
-        PyErr_SetString(PyExc_ValueError, "Path tracer uniforms buffer is empty");
+        PyErr_SetString(PyExc_ValueError, "Path tracer uniforms buffer too small (need >= 304 bytes)");
         return NULL;
     }
     (void)sb_ptr;
@@ -1804,19 +1930,42 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
     VulkanTexture* color_tex = reinterpret_cast<VulkanTexture*>(color_tex_ptr);
     VulkanTexture* prev_tex  = reinterpret_cast<VulkanTexture*>(prev_tex_ptr);
     VulkanTexture* accum_tex = reinterpret_cast<VulkanTexture*>(accum_tex_ptr);
-    // Volume density (sampler3D) + transfer-function colormap (sampler1D).
+    // Volume density (sampler3D) + transfer-function colormap (sampler2D Nx1).
     // The host always passes valid handles (1-texel dummies when no volume
     // is shown), so the descriptor set is always complete.
     VulkanTexture* vol_density_tex  = reinterpret_cast<VulkanTexture*>(vol_density_tex_ptr);
     VulkanTexture* vol_colormap_tex = reinterpret_cast<VulkanTexture*>(vol_colormap_tex_ptr);
-    if (!color_tex || !prev_tex || !accum_tex || !vol_density_tex || !vol_colormap_tex) {
+    if (!is_valid_texture_handle(ctx, color_tex) ||
+        !is_valid_texture_handle(ctx, prev_tex) ||
+        !is_valid_texture_handle(ctx, accum_tex) ||
+        !is_valid_texture_handle(ctx, vol_density_tex) ||
+        !is_valid_texture_handle(ctx, vol_colormap_tex)) {
         PyBuffer_Release(&uniforms_buf);
-        PyErr_SetString(PyExc_ValueError, "Path tracer texture handle is 0");
+        PyErr_SetString(PyExc_ValueError, "Invalid path tracer texture handle");
         return NULL;
     }
-    BufferWithAllocator* color_buf = resolve_buffer_handle(color_buf_ptr);
-    if (!color_buf) {
+    BufferWithAllocator* color_buf = color_buf_ptr
+        ? resolve_buffer_handle(color_buf_ptr) : nullptr;
+    if (color_buf_ptr && (!color_buf || color_buf->ctx != ctx)) {
         PyBuffer_Release(&uniforms_buf);
+        if (color_buf)
+            PyErr_SetString(PyExc_ValueError, "Color buffer belongs to a different Vulkan context");
+        return NULL;
+    }
+    BufferWithAllocator* cyl_color_buf = cyl_color_buf_ptr
+        ? resolve_buffer_handle(cyl_color_buf_ptr) : nullptr;
+    if (cyl_color_buf_ptr && (!cyl_color_buf || cyl_color_buf->ctx != ctx)) {
+        PyBuffer_Release(&uniforms_buf);
+        if (cyl_color_buf)
+            PyErr_SetString(PyExc_ValueError, "Cylinder color buffer belongs to a different Vulkan context");
+        return NULL;
+    }
+    BufferWithAllocator* tri_color_buf = tri_color_buf_ptr
+        ? resolve_buffer_handle(tri_color_buf_ptr) : nullptr;
+    if (tri_color_buf_ptr && (!tri_color_buf || tri_color_buf->ctx != ctx)) {
+        PyBuffer_Release(&uniforms_buf);
+        if (tri_color_buf)
+            PyErr_SetString(PyExc_ValueError, "Triangle color buffer belongs to a different Vulkan context");
         return NULL;
     }
     end_active_render_pass(ctx);
@@ -1825,21 +1974,8 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
              (void*)rt, (void*)color_tex, color_tex->width, color_tex->height,
              (int)color_tex->current_layout, ctx->in_render_pass ? 1 : 0);
 
-    BufferWithAllocator* cyl_color_buf = cyl_color_buf_ptr
-        ? resolve_buffer_handle(cyl_color_buf_ptr) : nullptr;
-    if (cyl_color_buf_ptr && !cyl_color_buf) {
-        PyBuffer_Release(&uniforms_buf);
-        return NULL;
-    }
-    BufferWithAllocator* tri_color_buf = tri_color_buf_ptr
-        ? resolve_buffer_handle(tri_color_buf_ptr) : nullptr;
-    if (tri_color_buf_ptr && !tri_color_buf) {
-        PyBuffer_Release(&uniforms_buf);
-        return NULL;
-    }
-
     // Per-frame uniform buffer (defer-freed at end of frame).
-    BufferWithAllocator* ubo = new BufferWithAllocator();
+    BufferWithAllocator* ubo = new BufferWithAllocator{};
     ubo->ctx = ctx;
     ubo->allocator = ctx->allocator;
     if (!create_host_buffer(ctx, uniforms_buf.buf, uniforms_buf.len,
@@ -1855,19 +1991,42 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
 
     VkDescriptorSet set = VK_NULL_HANDLE;
     {
+        auto& pools = s_pt.descriptor_pools[ctx->current_frame];
+        uint32_t& pool_idx = s_pt.descriptor_pool_indices[ctx->current_frame];
         VkDescriptorSetAllocateInfo dsai{};
         dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = s_pt.descriptor_pools[ctx->current_frame];
         dsai.descriptorSetCount = 1;
         dsai.pSetLayouts = &s_pt.set_layout;
-        if (vkAllocateDescriptorSets(ctx->device, &dsai, &set) != VK_SUCCESS) {
-            ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
-            PyErr_SetString(PyExc_RuntimeError, "PT descriptor set alloc failed");
-            return NULL;
+        for (;;) {
+            if (pool_idx >= pools.size()) {
+                VkDescriptorPool p = create_single_pt_descriptor_pool(ctx);
+                if (p == VK_NULL_HANDLE) {
+                    ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
+                    PyErr_SetString(PyExc_RuntimeError, "PT descriptor pool alloc failed");
+                    return NULL;
+                }
+                pools.push_back(p);
+            }
+            dsai.descriptorPool = pools[pool_idx];
+            VkResult r = vkAllocateDescriptorSets(ctx->device, &dsai, &set);
+            if (r == VK_SUCCESS)
+                break;
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) {
+                ctx->pending_deletes[deferred_delete_slot(ctx)].buffers.push_back(ubo);
+                PyErr_SetString(PyExc_RuntimeError, "PT descriptor set alloc failed");
+                return NULL;
+            }
+            ++pool_idx;
         }
     }
 
     // Use the AS-owned geometry buffers directly rather than raw Python casts.
+    VkBuffer sph_geo_buf = (rt->sphere_buffer != VK_NULL_HANDLE)
+        ? rt->sphere_buffer
+        : s_pt.dummy_buffer;
+    VkBuffer sph_col_buf = color_buf
+        ? color_buf->base.buffer
+        : s_pt.dummy_buffer;
     VkBuffer cyl_geo_buf = (rt->cylinder_buffer != VK_NULL_HANDLE)
         ? rt->cylinder_buffer
         : s_pt.dummy_buffer;
@@ -1891,13 +2050,13 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
     as_write.pAccelerationStructures = &rt->tlas;
 
     VkDescriptorBufferInfo sphere_info{};
-    sphere_info.buffer = rt->sphere_buffer;
+    sphere_info.buffer = sph_geo_buf;
     sphere_info.range  = VK_WHOLE_SIZE;
     VkDescriptorBufferInfo cyl_info{};
     cyl_info.buffer = cyl_geo_buf;
     cyl_info.range  = VK_WHOLE_SIZE;
     VkDescriptorBufferInfo sph_col_info{};
-    sph_col_info.buffer = color_buf->base.buffer;
+    sph_col_info.buffer = sph_col_buf;
     sph_col_info.range  = VK_WHOLE_SIZE;
     VkDescriptorBufferInfo cyl_col_info{};
     cyl_col_info.buffer = cyl_col_buf;
@@ -1920,15 +2079,15 @@ PyObject* vulkan_dispatch_pathtracer(PyObject* self, PyObject* args, PyObject* k
     accum_info.imageView = accum_tex->image_view;
     accum_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo vol_density_info{};
-    // Use the volume texture's own sampler, which respects linear_interpolation
-    // and format_supports_linear_filter (avoids VUID-vkCmdDispatch-magFilter-04553).
+    // Use the volume texture's own sampler, falling back to NEAREST so formats
+    // lacking linear filter support never violate VUID-vkCmdDispatch-magFilter-04553.
     vol_density_info.sampler = vol_density_tex->sampler != VK_NULL_HANDLE
-        ? vol_density_tex->sampler : s_pt.sampler;
+        ? vol_density_tex->sampler : s_pt.nearest_sampler;
     vol_density_info.imageView = vol_density_tex->image_view;
     vol_density_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkDescriptorImageInfo vol_colormap_info{};
     vol_colormap_info.sampler = vol_colormap_tex->sampler != VK_NULL_HANDLE
-        ? vol_colormap_tex->sampler : s_pt.sampler;
+        ? vol_colormap_tex->sampler : s_pt.nearest_sampler;
     vol_colormap_info.imageView = vol_colormap_tex->image_view;
     vol_colormap_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 

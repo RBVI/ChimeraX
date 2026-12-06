@@ -131,8 +131,10 @@ VkRenderPass create_oit_render_pass(VkDevice device) {
     deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_SHADER_READ_BIT;
-    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     // Make accum/reveal writes visible to the composite pass's fragment
     // shader reads. The implicit outgoing dependency only performs the
     // layout transition; it has no SHADER_READ visibility, so without
@@ -215,6 +217,14 @@ void destroy_oit(VulkanContext* ctx) {
     if (ctx->oit_reveal_texture.sampler)
         vkDestroySampler(ctx->device, ctx->oit_reveal_texture.sampler, nullptr);
 
+    for (uint32_t i = 0; i < MAX_TEXTURE_BINDINGS; ++i) {
+        if (ctx->bound_textures[i] == &ctx->oit_accum_texture ||
+            ctx->bound_textures[i] == &ctx->oit_reveal_texture) {
+            ctx->bound_textures[i] = nullptr;
+            ctx->descriptor_dirty = true;
+        }
+    }
+
     ctx->oit_framebuffer = VK_NULL_HANDLE;
     ctx->oit_render_pass = VK_NULL_HANDLE;
     ctx->oit_accum_image = VK_NULL_HANDLE;
@@ -258,6 +268,11 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
         return NULL;
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    if (!ctx->independent_blend_supported) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "OIT requires Vulkan independentBlend feature");
+        return NULL;
+    }
 
     // Tear down old resources if size changed. Never call
     // flush_all_pending_deletes() mid-frame: that would destroy objects
@@ -317,7 +332,8 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
     ctx->oit_accum_texture.height = static_cast<uint32_t>(height);
     ctx->oit_accum_texture.depth = 1;
     ctx->oit_accum_texture.dimension = 2;
-    ctx->oit_accum_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ctx->oit_accum_texture.layer_count = 1;
+    ctx->oit_accum_texture.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_accum_texture.sampler) != VK_SUCCESS) {
         destroy_oit(ctx);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT accum sampler");
@@ -331,7 +347,8 @@ PyObject* vulkan_create_oit_resources(PyObject* self, PyObject* args, PyObject* 
     ctx->oit_reveal_texture.height = static_cast<uint32_t>(height);
     ctx->oit_reveal_texture.depth = 1;
     ctx->oit_reveal_texture.dimension = 2;
-    ctx->oit_reveal_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ctx->oit_reveal_texture.layer_count = 1;
+    ctx->oit_reveal_texture.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateSampler(ctx->device, &si, nullptr, &ctx->oit_reveal_texture.sampler) != VK_SUCCESS) {
         destroy_oit(ctx);
         PyErr_SetString(PyExc_RuntimeError, "Failed to create OIT reveal sampler");
@@ -384,13 +401,9 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
 
     FrameData& frame = ctx->frames[ctx->current_frame];
 
-    // End the current main render pass so the depth buffer is available
-    // (queues its owned render pass/framebuffer for deferred deletion).
-    end_active_render_pass(ctx);
-    reset_descriptor_bindings(ctx);
-
     // Attach the depth buffer of the *current* render target: the
     // swapchain depth normally, the offscreen depth during image capture.
+    // Validate dimensions BEFORE terminating the caller's active render pass.
     OffscreenFramebuffer* off = ctx->active_offscreen;
     VkImage depth_img = off ? off->depth_image : ctx->depth_image.image;
     VkImageView depth_view = off ? off->depth_view : ctx->depth_image.image_view;
@@ -403,19 +416,41 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
         return NULL;
     }
 
+    // End the current main render pass so the depth buffer is available
+    // (queues its owned render pass/framebuffer for deferred deletion).
+    end_active_render_pass(ctx);
+    reset_descriptor_bindings(ctx);
+
     // Ensure the shared depth attachment is in DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-    // before OIT loads it (handles all-transparent scenes or fresh targets).
-    if (!off && ctx->depth_image.current_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
-        transition_image_layout(frame.command_buffer, depth_img,
-                                ctx->depth_image.current_layout,
-                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                                VK_IMAGE_ASPECT_DEPTH_BIT);
-        ctx->depth_image.current_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    } else if (off && off->color_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+    // before OIT loads it. If it has never been rendered to (UNDEFINED), clear
+    // it to 1.0 first so LOAD_OP_LOAD does not depth-test against garbage.
+    VkImageLayout& depth_layout = off
+        ? off->depth_layout
+        : ctx->depth_image.current_layout;
+    if (depth_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
         transition_image_layout(frame.command_buffer, depth_img,
                                 VK_IMAGE_LAYOUT_UNDEFINED,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                VK_IMAGE_ASPECT_DEPTH_BIT);
+        VkClearDepthStencilValue ds{1.0f, 0};
+        VkImageSubresourceRange range{};
+        range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        range.levelCount = 1;
+        range.layerCount = 1;
+        vkCmdClearDepthStencilImage(frame.command_buffer, depth_img,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    &ds, 1, &range);
+        transition_image_layout(frame.command_buffer, depth_img,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                                 VK_IMAGE_ASPECT_DEPTH_BIT);
+        depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    } else if (depth_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        transition_image_layout(frame.command_buffer, depth_img,
+                                depth_layout,
+                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                VK_IMAGE_ASPECT_DEPTH_BIT);
+        depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
 
     VkImageView views[3] = { ctx->oit_accum_view, ctx->oit_reveal_view, depth_view };
@@ -451,6 +486,8 @@ PyObject* vulkan_begin_oit_pass(PyObject* self, PyObject* args, PyObject* kwds) 
 
     vkCmdBeginRenderPass(frame.command_buffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
     ctx->in_render_pass = true;
+    ctx->oit_accum_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ctx->oit_reveal_texture.current_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     RenderPassState state;
     state.render_pass = ctx->oit_render_pass;
@@ -501,6 +538,9 @@ PyObject* vulkan_get_oit_textures(PyObject* self, PyObject* args, PyObject* kwds
         return NULL;
     }
     VulkanContext* ctx = reinterpret_cast<VulkanContext*>(ctx_ptr);
+    if (ctx->oit_render_pass == VK_NULL_HANDLE)
+        return Py_BuildValue("nn", static_cast<Py_ssize_t>(0),
+                                   static_cast<Py_ssize_t>(0));
     return Py_BuildValue("nn",
         reinterpret_cast<Py_ssize_t>(&ctx->oit_accum_texture),
         reinterpret_cast<Py_ssize_t>(&ctx->oit_reveal_texture));
