@@ -40,12 +40,21 @@ class SegmentationCursorOverlay(Drawing):
         self._thickness = thickness
 
     def draw(self, renderer, draw_pass):
-        from chimerax.graphics.opengl import GL
-
-        if not self.max_point_size:
-            self.max_point_size = GL.glGetIntegerv(GL.GL_POINT_SIZE_RANGE)[1]
-        GL.glPointSize(min(self.max_point_size, self.thickness))
         r = renderer
+        if not self.max_point_size:
+            max_ps = getattr(r, "max_point_size", None)
+            if callable(max_ps):
+                self.max_point_size = max_ps()
+            else:
+                from chimerax.graphics.opengl import GL
+                self.max_point_size = GL.glGetIntegerv(GL.GL_POINT_SIZE_RANGE)[1]
+        set_ps = getattr(r, "set_point_size", None)
+        size = min(self.max_point_size, self.thickness)
+        if callable(set_ps):
+            set_ps(size)
+        else:
+            from chimerax.graphics.opengl import GL
+            GL.glPointSize(size)
         ww, wh = r.render_size()
         projection = ortho(0, ww, 0, wh, -1, 1)
         r.set_projection_matrix(projection)
@@ -53,7 +62,11 @@ class SegmentationCursorOverlay(Drawing):
         r.set_projection_matrix(
             ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
         )
-        GL.glPointSize(1)
+        if callable(set_ps):
+            set_ps(1)
+        else:
+            from chimerax.graphics.opengl import GL
+            GL.glPointSize(1)
 
     @property
     def thickness(self):
