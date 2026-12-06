@@ -36,6 +36,7 @@ layout(constant_id = 2)  const bool USE_SHADOW = false;
 layout(constant_id = 3)  const bool USE_MULTISHADOW = false;
 layout(constant_id = 4)  const bool USE_DEPTH_CUE = false;
 layout(constant_id = 5)  const bool USE_CLIP_PLANES = false;
+layout(constant_id = 13) const bool USE_ALL_WHITE = false;
 layout(constant_id = 14) const bool USE_TRANSPARENT_ONLY = false;
 layout(constant_id = 15) const bool USE_OPAQUE_ONLY = false;
 layout(constant_id = 17) const bool USE_DEPTH_PREPASS = false;
@@ -51,7 +52,7 @@ layout(location = 2) in vec3  frag_impostor_center;
 layout(location = 3) in float frag_impostor_radius;
 layout(location = 4) in vec2  frag_quad_uv;
 layout(location = 5) flat in uint frag_instance_id;
-layout(location = 6) in float frag_clip_distances[8];
+layout(location = 6) flat in mat4 frag_inv_view;
 
 // ---------------------------------------------------------------------------
 //  Fragment outputs -- conservative depth for early-z optimization.
@@ -103,14 +104,6 @@ const vec2 poisson[16] = vec2[16](
 );
 
 void main() {
-    // Clip-plane discard.
-    if (USE_CLIP_PLANES) {
-        for (int i = 0; i < u.num_clip_planes; ++i) {
-            if (frag_clip_distances[i] < 0.0)
-                discard;
-        }
-    }
-
     // ---- Ray-sphere intersection ------------------------------------------
     bool ortho = (u.projection_matrix[3][3] != 0.0);
     vec3 ray_origin = ortho
@@ -135,7 +128,36 @@ void main() {
         discard;
 
     vec3 hit = ray_origin + t_hit * ray_dir;
-    vec3 N1 = normalize(hit - frag_impostor_center);
+    vec3 hit_off = hit - frag_impostor_center;
+    float hit_len = length(hit_off);
+    vec3 N1 = hit_len > 1e-6 ? (hit_off / hit_len) : vec3(0.0, 0.0, 1.0);
+
+    // Per-fragment clip-plane slicing at the exact ray-sphere hit point.
+    if (USE_CLIP_PLANES) {
+        vec4 hit_scene = frag_inv_view * vec4(hit, 1.0);
+        bool clipped = false;
+        for (int i = 0; i < u.num_clip_planes; ++i) {
+            if (dot(hit_scene, u.clip_planes[i]) < 0.0) {
+                clipped = true;
+                break;
+            }
+        }
+        if (clipped) {
+            if (t_hit != t_far && t_far >= near_t) {
+                hit = ray_origin + t_far * ray_dir;
+                hit_scene = frag_inv_view * vec4(hit, 1.0);
+                for (int i = 0; i < u.num_clip_planes; ++i) {
+                    if (dot(hit_scene, u.clip_planes[i]) < 0.0)
+                        discard;
+                }
+                hit_off = hit - frag_impostor_center;
+                hit_len = length(hit_off);
+                N1 = hit_len > 1e-6 ? -(hit_off / hit_len) : vec3(0.0, 0.0, 1.0);
+            } else {
+                discard;
+            }
+        }
+    }
 
     // ---- Depth ------------------------------------------------------------
     vec4 clip_pos = u.projection_matrix * vec4(hit, 1.0);
@@ -143,7 +165,8 @@ void main() {
     float frag_depth = ndc_to_depth(ndc_z, depth_range);
 
     // ---- Base color -------------------------------------------------------
-    vec4 fcolor = USE_VERTEX_COLORS ? frag_color : u.color;
+    vec4 fcolor = USE_ALL_WHITE ? vec4(1.0)
+                                : (USE_VERTEX_COLORS ? frag_color : u.color);
 
     if (USE_TRANSPARENT_ONLY && fcolor.a >= 0.99)
         discard;
@@ -153,7 +176,7 @@ void main() {
     // ---- Lighting ---------------------------------------------------------
     vec3 Ifrag;
     if (USE_LIGHTING) {
-        vec3 v1 = normalize(hit);
+        vec3 v1 = ray_dir;
 
         // Single shadow -- recompute shadow coord from hit point.
         float shadow = 1.0;
@@ -231,20 +254,19 @@ void main() {
     // ---- Depth cue --------------------------------------------------------
     if (USE_DEPTH_CUE) {
         float d = -hit.z;
-        float dim = (depth_cue_range.y - d)
-                  / (depth_cue_range.y - depth_cue_range.x);
+        float span = depth_cue_range.y - depth_cue_range.x;
+        float dim = abs(span) > 1e-6 ? (depth_cue_range.y - d) / span : 1.0;
         Ifrag = mix(depth_cue_color, Ifrag, clamp(dim, 0.0, 1.0));
     }
 
     // ---- Alpha correction -------------------------------------------------
     float a = fcolor.a;
     if (USE_LIGHTING) {
-        vec3 v1 = normalize(hit);
-        a = correct_alpha(a, v1, N1);
+        a = correct_alpha(a, ray_dir, N1);
     }
 
     if (USE_OIT) {
-        float z = gl_FragCoord.z;
+        float z = abs(hit.z);
         float w = a * max(1e-2, min(3e3,
             10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 4.0))));
         out_color = vec4(Ifrag * a * w, a * w);

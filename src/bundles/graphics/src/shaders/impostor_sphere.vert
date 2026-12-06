@@ -58,7 +58,7 @@ layout(location = 2) out vec3  frag_impostor_center;
 layout(location = 3) out float frag_impostor_radius;
 layout(location = 4) out vec2  frag_quad_uv;
 layout(location = 5) flat out uint frag_instance_id;
-layout(location = 6) out float frag_clip_distances[8];
+layout(location = 6) flat out mat4 frag_inv_view;
 
 void main() {
     frag_instance_id = uint(gl_InstanceIndex);
@@ -87,9 +87,13 @@ void main() {
     // For off-axis spheres the view-direction proxy shift does not bring Z
     // close enough -- the sphere front (center.z + radius) can be closer
     // than the billboard, violating depth(greater).  Clamp proxy Z so the
-    // billboard is always in front of or at the sphere's nearest Z.
+    // billboard is always in front of or at the sphere's nearest Z, while
+    // never pushing it ahead of the near plane where it would be clipped.
     if (!ortho)
-        proxy_center.z = max(proxy_center.z, center_eye.z + radius * 1.01);
+        proxy_center.z = min(max(proxy_center.z, center_eye.z + radius * 1.01),
+                             -near_guard);
+    else
+        proxy_center.z = min(proxy_center.z, -near_guard);
     vec4 veye = vec4(proxy_center + vec3(position.xy * extent, 0.0), 1.0);
 
     frag_impostor_center = center_eye;
@@ -97,12 +101,10 @@ void main() {
     frag_v = veye.xyz;
     frag_quad_uv = position.xy;
 
-    // Clip planes.
+    // Pass inverse view matrix so fragment shader evaluates clip planes at
+    // the exact ray-sphere hit point rather than the sphere center.
     if (USE_CLIP_PLANES) {
-        vec4 vscene = u.model_matrix * vec4(shift_and_scale.xyz, 1.0);
-        for (int i = 0; i < 8; ++i) {
-            frag_clip_distances[i] = dot(vscene, u.clip_planes[i]);
-        }
+        frag_inv_view = inverse(u.view_matrix);
     }
 
     if (USE_VERTEX_COLORS) {

@@ -57,8 +57,8 @@ layout(std140, set = 0, binding = 0) uniform UniformBlock {
     int  impostor_dashes;           // 0 = solid, >0 = number of dashes
     float shadow_depth;
     int  shadow_count;
-    vec4 depth_texture_params;      // xy = coordinate scale, z = depth scale
-    vec4 depth_texture_projection;  // x = near, y = far/(far-near)
+    vec4 depth_texture_params;      // xy = coordinate scale, z = depth scale, w = point_size
+    vec4 depth_texture_projection;  // x = near, y = far/(far-near), z = frame_number, w = pad
     vec4 stereo_360_origin_shift;   // xyz = camera origin, w = eye shift
     vec4 stereo_360_vertical;       // xyz = camera vertical axis
 } u;
@@ -89,8 +89,9 @@ vec3 compute_lighting(vec3 N1, vec3 view_dir, vec3 fcolor,
     float key_factor = max(-dot(N1, lighting.key_light_direction.xyz), 0.0);
     float fill_factor = max(-dot(N1, lighting.fill_light_direction.xyz), 0.0);
     vec3 R = normalize(reflect(lighting.key_light_direction.xyz, N1));
-    float specular_factor = pow(max(-dot(R, view_dir), 0.0),
-                                lighting.specular_exponent_pad.x);
+    float spec_dot = max(-dot(R, view_dir), 0.0);
+    float specular_factor = spec_dot > 0.0
+        ? pow(spec_dot, lighting.specular_exponent_pad.x) : 0.0;
 
     vec3 Idiff = fcolor * (lighting.key_light_diffuse_color.xyz * key_factor * shadow
                          + lighting.fill_light_diffuse_color.xyz * fill_factor);

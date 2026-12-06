@@ -49,8 +49,8 @@ void main() {
             float spatial_w = exp(-dist2 * 2.0);
 
             float dd = abs(center_depth - sd);
-            float depth_w = exp(-dd * dd /
-                                (u.depth_threshold * u.depth_threshold));
+            float dt = max(u.depth_threshold, 1e-6);
+            float depth_w = exp(-dd * dd / (dt * dt));
 
             float w = spatial_w * depth_w;
             sum  += sc * w;

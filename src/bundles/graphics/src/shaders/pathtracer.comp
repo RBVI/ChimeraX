@@ -144,10 +144,11 @@ float ray_sphere(vec3 ro, vec3 rd, vec4 sph, float tmin, float tmax) {
     return -1.0;
 }
 
-float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r) {
+float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, float tmin) {
     vec3 ba = b - a;
     vec3 oc = ro - a;
     float baba = dot(ba, ba);
+    if (baba < 1e-12) return -1.0;
     float bard = dot(ba, rd);
     float baoc = dot(ba, oc);
 
@@ -155,22 +156,44 @@ float capped_cyl_isect(vec3 ro, vec3 rd, vec3 a, vec3 b, float r) {
     float k1 = baba * dot(oc, rd) - baoc * bard;
     float k0 = baba * dot(oc, oc) - baoc * baoc - r * r * baba;
 
-    float h = k1 * k1 - k2 * k0;
-    if (h < 0.0) return -1.0;
-    h = sqrt(h);
+    float best_t = -1.0;
 
-    float t = (-k1 - h) / k2;
-    float y = baoc + t * bard;
-    if (y > 0.0 && y < baba) return t;
+    // Cylinder body (only when ray is not parallel to the cylinder axis).
+    if (k2 > 1e-12) {
+        float h = k1 * k1 - k2 * k0;
+        if (h < 0.0) return -1.0;
+        h = sqrt(h);
 
-    float cap = (y <= 0.0) ? 0.0 : baba;
-    t = (cap - baoc) / bard;
-    if (abs(k2 * t + k1) < h) return t;
+        float t0 = (-k1 - h) / k2;
+        if (t0 > tmin) {
+            float y0 = baoc + t0 * bard;
+            if (y0 > 0.0 && y0 < baba)
+                best_t = t0;
+        }
+        if (best_t < 0.0) {
+            float t1 = (-k1 + h) / k2;
+            if (t1 > tmin) {
+                float y1 = baoc + t1 * bard;
+                if (y1 > 0.0 && y1 < baba)
+                    best_t = t1;
+            }
+        }
+    }
 
-    t = (-k1 + h) / k2;
-    y = baoc + t * bard;
-    if (y > 0.0 && y < baba) return t;
-    return -1.0;
+    // Endcaps (handles both axial rays where k2 == 0 and oblique rays).
+    if (abs(bard) > 1e-8 * sqrt(baba)) {
+        float r2 = r * r;
+        for (int ci = 0; ci < 2; ++ci) {
+            float cap = (ci == 0) ? 0.0 : baba;
+            float tc = (cap - baoc) / bard;
+            if (tc <= tmin || (best_t > 0.0 && tc >= best_t)) continue;
+            vec3 p = ro + rd * tc - (ci == 0 ? a : b);
+            if (dot(p, p) <= r2)
+                best_t = tc;
+        }
+    }
+
+    return best_t;
 }
 
 float ray_cylinder(vec3 ro, vec3 rd, uint primId, float tmin, float tmax) {
@@ -178,7 +201,7 @@ float ray_cylinder(vec3 ro, vec3 rd, uint primId, float tmin, float tmax) {
     vec3 a = c.p0_r.xyz;
     vec3 b = c.p1_d.xyz;
     float radius = c.p0_r.w;
-    float t = capped_cyl_isect(ro, rd, a, b, radius);
+    float t = capped_cyl_isect(ro, rd, a, b, radius, tmin);
     if (t <= tmin || t >= tmax) return -1.0;
 
     int dashes = int(c.p1_d.w);
@@ -195,26 +218,29 @@ float ray_cylinder(vec3 ro, vec3 rd, uint primId, float tmin, float tmax) {
 
     if (dash_frac <= 0.5) return t;  // In a solid segment
 
-    // In a gap - intersect the two nearest dash-edge planes.
+    // In a gap - intersect the two nearest dash-edge planes and pick closest.
     float edge_offsets[2] = float[2](0.5 - dash_frac, 1.0 - dash_frac);
     float cap_denom = dot(rd, ba);
-    if (abs(cap_denom) < 0.0001 * baba) return -1.0;
+    if (abs(cap_denom) < 0.0001 * sqrt(baba)) return -1.0;
     float inv_baba = 1.0 / baba;
     float r2 = radius * radius;
+    float best_cap_t = -1.0;
 
     for (int ei = 0; ei < 2; ++ei) {
         float edge_dash = dash_pos + edge_offsets[ei];
         float edge_frac = (edge_dash - 0.75) / float(dashes);
+        if (edge_frac < 0.0 || edge_frac > 1.0) continue;
         float edge_along = edge_frac * baba;  // distance along ba from a
         // Plane: dot(p - a, ba) = edge_along
         float cap_t = (edge_along - dot(ro - a, ba)) / cap_denom;
         if (cap_t <= tmin || cap_t >= tmax) continue;
+        if (best_cap_t > 0.0 && cap_t >= best_cap_t) continue;
         vec3 cap_pt = ro + rd * cap_t;
         vec3 radial = cap_pt - a - ba * (edge_along * inv_baba);
         if (dot(radial, radial) <= r2)
-            return cap_t;
+            best_cap_t = cap_t;
     }
-    return -1.0;
+    return best_cap_t;
 }
 
 // ---------------------------------------------------------------------------
@@ -249,10 +275,9 @@ vec3 cylinder_normal(vec3 hit, uint primId) {
             float frac = t_axis;
             float dash_pos = frac * float(dashes) + 0.75;
             float dash_frac = fract(dash_pos);
-            // dash_frac near 0.5 = edge between solid and gap.
-            // < 0.25 means we came from the gap side (normal toward a).
-            // > 0.25 means toward b.
-            return normalize((dash_frac < 0.25) ? -ba : ba);
+            // dash_frac near 0.0/1.0 = start of solid (normal toward -ba);
+            // dash_frac near 0.5 = end of solid (normal toward +ba).
+            return normalize((dash_frac < 0.25 || dash_frac > 0.75) ? -ba : ba);
         }
     }
 
@@ -317,12 +342,12 @@ const float PI = 3.14159265358979;
 const int   MAX_VOL_STEPS    = 256;  // delta-tracking iteration cap
 const int   MAX_SHADOW_STEPS = 128;  // ratio-tracking iteration cap
 
-// PCG-style sequential RNG for the per-event sampling in delta/ratio tracking.
+// PCG-style sequential RNG returning a value strictly in [0, 1).
 float rand_next(inout uint state) {
     state = state * 747796405u + 2891336453u;
     uint w = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     w = (w >> 22u) ^ w;
-    return float(w) * (1.0 / 4294967296.0);
+    return float(w >> 8u) * (1.0 / 16777216.0);
 }
 
 // Slab test. Returns vec2(t_enter, t_exit); a miss has x > y.
@@ -375,8 +400,9 @@ vec3 hg_sample(float g, vec3 wi, inout uint rng) {
     if (abs(g) < 1e-3) {
         cos_t = 1.0 - 2.0 * u1;
     } else {
-        float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
-        cos_t = (1.0 + g * g - s * s) / (2.0 * g);
+        float gc = clamp(g, -0.999, 0.999);
+        float s = (1.0 - gc * gc) / max(1.0 - gc + 2.0 * gc * u1, 1e-6);
+        cos_t = clamp((1.0 + gc * gc - s * s) / (2.0 * gc), -1.0, 1.0);
     }
     float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
     float phi = 2.0 * PI * u2;
@@ -505,7 +531,15 @@ void main() {
     vec2 uv = (vec2(tid) + jitter) / vec2(u.size);
     vec2 ndc = uv * 2.0 - 1.0;
 
-    vec3 ro_world = (u.inv_view * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    bool ortho = (abs(u.inv_projection[2][3]) < 1e-6);
+    vec3 ro_world;
+    if (ortho) {
+        vec4 vn = u.inv_projection * vec4(ndc, 0.0, 1.0);
+        vn /= vn.w;
+        ro_world = (u.inv_view * vec4(vn.xyz, 1.0)).xyz;
+    } else {
+        ro_world = (u.inv_view * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    }
     vec4 vf = u.inv_projection * vec4(ndc, 1.0, 1.0);
     vf /= vf.w;
     vec3 rt_world = (u.inv_view * vec4(vf.xyz, 1.0)).xyz;

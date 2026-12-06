@@ -36,6 +36,7 @@ layout(constant_id = 2)  const bool USE_SHADOW = false;
 layout(constant_id = 3)  const bool USE_MULTISHADOW = false;
 layout(constant_id = 4)  const bool USE_DEPTH_CUE = false;
 layout(constant_id = 5)  const bool USE_CLIP_PLANES = false;
+layout(constant_id = 13) const bool USE_ALL_WHITE = false;
 layout(constant_id = 14) const bool USE_TRANSPARENT_ONLY = false;
 layout(constant_id = 15) const bool USE_OPAQUE_ONLY = false;
 layout(constant_id = 17) const bool USE_DEPTH_PREPASS = false;
@@ -52,14 +53,15 @@ layout(location = 4)  in float frag_impostor_cyl_radius;
 layout(location = 5)  in float frag_impostor_cyl_half_length;
 layout(location = 6)  in vec4  frag_impostor_cyl_color2;
 layout(location = 7)  in vec2  frag_quad_uv;
-layout(location = 8)  in float frag_clip_distances[8];
+layout(location = 8)  flat in mat4 frag_inv_view;
 
 // ---------------------------------------------------------------------------
 //  Fragment outputs -- conservative depth for early-z optimization.
 // ---------------------------------------------------------------------------
+// Tilted proxy quads for off-axis perspective cylinders can sit slightly
+// behind the nearest ray-hit depth, so do not declare depth_greater here.
 layout(location = 0) out vec4 out_color;
 layout(location = 1) out vec4 out_oit_revealage;
-layout(depth_greater) out float gl_FragDepth;
 
 // ---------------------------------------------------------------------------
 //  Shadow matrix block (SSBO).
@@ -87,14 +89,6 @@ const vec2 poisson[16] = vec2[16](
 );
 
 void main() {
-    // Clip-plane discard.
-    if (USE_CLIP_PLANES) {
-        for (int i = 0; i < u.num_clip_planes; ++i) {
-            if (frag_clip_distances[i] < 0.0)
-                discard;
-        }
-    }
-
     // ---- Ray-cylinder intersection ----------------------------------------
     bool ortho = (u.projection_matrix[3][3] != 0.0);
     vec3 ray_origin = ortho
@@ -120,22 +114,24 @@ void main() {
     vec3 impostor_normal;
     bool hit_found = false;
 
-    if (disc >= 0.0) {
+    if (qa > 1e-12 && disc >= 0.0) {
         float t = (-qb - sqrt(disc)) / qa;
-        vec3 hit_pt = ray_origin + t * ray_dir;
-        float along = dot(hit_pt - frag_impostor_cyl_center,
-                          frag_impostor_cyl_axis);
+        if (t >= 0.0) {
+            vec3 hit_pt = ray_origin + t * ray_dir;
+            float along = dot(hit_pt - frag_impostor_cyl_center,
+                              frag_impostor_cyl_axis);
 
-        if (abs(along) <= frag_impostor_cyl_half_length) {
-            impostor_hit = hit_pt;
-            impostor_normal = normalize(
-                hit_pt - frag_impostor_cyl_center
-                - along * frag_impostor_cyl_axis);
-            hit_found = true;
+            if (abs(along) <= frag_impostor_cyl_half_length) {
+                impostor_hit = hit_pt;
+                impostor_normal = normalize(
+                    hit_pt - frag_impostor_cyl_center
+                    - along * frag_impostor_cyl_axis);
+                hit_found = true;
+            }
         }
     }
 
-    if (!hit_found) {
+    if (!hit_found && abs(d_dot_a) > 1e-6) {
         // End-cap intersection (flat discs).
         float cap_t0 = ( frag_impostor_cyl_half_length - delta_dot_a) / d_dot_a;
         float cap_t1 = (-frag_impostor_cyl_half_length - delta_dot_a) / d_dot_a;
@@ -149,7 +145,8 @@ void main() {
             if (dot(cap_radial, cap_radial)
                 <= frag_impostor_cyl_radius * frag_impostor_cyl_radius) {
                 impostor_hit = cap_hit;
-                impostor_normal = sign(cap_along) * frag_impostor_cyl_axis;
+                impostor_normal = (cap_along >= 0.0 ? 1.0 : -1.0)
+                                * frag_impostor_cyl_axis;
                 hit_found = true;
             }
         }
@@ -161,38 +158,54 @@ void main() {
     if (u.impostor_dashes > 0) {
         float pos_along = dot(impostor_hit - frag_impostor_cyl_center,
                               frag_impostor_cyl_axis);
-        float frac = (pos_along / frag_impostor_cyl_half_length) * 0.5 + 0.5;
+        float frac = (pos_along / max(frag_impostor_cyl_half_length, 1e-6)) * 0.5 + 0.5;
         float dash_pos = frac * float(u.impostor_dashes) + 0.75;
         float dash_frac = fract(dash_pos);
 
         if (dash_frac > 0.5) {
-            // In a gap -- try dash-edge caps.
+            // In a gap -- try dash-edge caps and pick the closest positive hit.
             bool dash_cap_hit = false;
+            float best_cap_t = 1e30;
             float edge_offsets[2] = float[2]( 0.5 - dash_frac, 1.0 - dash_frac );
-            for (int ei = 0; ei < 2; ++ei) {
-                float edge_dash  = dash_pos + edge_offsets[ei];
-                float edge_frac  = (edge_dash - 0.75) / float(u.impostor_dashes);
-                float edge_along = (edge_frac * 2.0 - 1.0)
-                                 * frag_impostor_cyl_half_length;
-                float cap_denom = dot(ray_dir, frag_impostor_cyl_axis);
-                if (abs(cap_denom) < 0.0001) continue;
-                float cap_t = (edge_along
-                    - dot(ray_origin - frag_impostor_cyl_center,
-                          frag_impostor_cyl_axis)) / cap_denom;
-                if (cap_t < 0.0) continue;
-                vec3 cap_pt = ray_origin + cap_t * ray_dir;
-                vec3 cap_radial = cap_pt - frag_impostor_cyl_center
-                                - edge_along * frag_impostor_cyl_axis;
-                if (dot(cap_radial, cap_radial)
-                    <= frag_impostor_cyl_radius * frag_impostor_cyl_radius) {
-                    impostor_hit = cap_pt;
-                    impostor_normal = sign(edge_offsets[ei])
-                                   * frag_impostor_cyl_axis;
-                    dash_cap_hit = true;
-                    break;
+            float cap_denom = dot(ray_dir, frag_impostor_cyl_axis);
+            if (abs(cap_denom) >= 0.0001) {
+                float orig_along = dot(ray_origin - frag_impostor_cyl_center,
+                                       frag_impostor_cyl_axis);
+                for (int ei = 0; ei < 2; ++ei) {
+                    float edge_dash  = dash_pos + edge_offsets[ei];
+                    float edge_frac  = (edge_dash - 0.75) / float(u.impostor_dashes);
+                    float edge_along = (edge_frac * 2.0 - 1.0)
+                                     * frag_impostor_cyl_half_length;
+                    if (abs(edge_along) > frag_impostor_cyl_half_length)
+                        continue;
+                    float cap_t = (edge_along - orig_along) / cap_denom;
+                    if (cap_t < 0.0 || cap_t >= best_cap_t) continue;
+                    vec3 cap_pt = ray_origin + cap_t * ray_dir;
+                    vec3 cap_radial = cap_pt - frag_impostor_cyl_center
+                                    - edge_along * frag_impostor_cyl_axis;
+                    if (dot(cap_radial, cap_radial)
+                        <= frag_impostor_cyl_radius * frag_impostor_cyl_radius) {
+                        best_cap_t = cap_t;
+                        impostor_hit = cap_pt;
+                        // ei=0 (edge_offset < 0) is the +axis face of the lower
+                        // solid dash; ei=1 (edge_offset > 0) is the -axis face
+                        // of the upper solid dash.
+                        impostor_normal = -sign(edge_offsets[ei])
+                                       * frag_impostor_cyl_axis;
+                        dash_cap_hit = true;
+                    }
                 }
             }
             if (!dash_cap_hit)
+                discard;
+        }
+    }
+
+    // ---- Per-fragment clip-plane discard ----------------------------------
+    if (USE_CLIP_PLANES) {
+        vec4 hit_scene = frag_inv_view * vec4(impostor_hit, 1.0);
+        for (int i = 0; i < u.num_clip_planes; ++i) {
+            if (dot(hit_scene, u.clip_planes[i]) < 0.0)
                 discard;
         }
     }
@@ -209,11 +222,16 @@ void main() {
     float frag_depth = ndc_to_depth(ndc_z, depth_range);
 
     // ---- Half-bond colour -------------------------------------------------
-    vec4 fcolor = USE_VERTEX_COLORS ? frag_color : u.color;
-    float color_along = dot(impostor_hit - frag_impostor_cyl_center,
-                            frag_impostor_cyl_axis);
-    if (color_along > 0.0)
-        fcolor = frag_impostor_cyl_color2;
+    vec4 fcolor;
+    if (USE_ALL_WHITE) {
+        fcolor = vec4(1.0);
+    } else if (USE_VERTEX_COLORS) {
+        float color_along = dot(impostor_hit - frag_impostor_cyl_center,
+                                frag_impostor_cyl_axis);
+        fcolor = (color_along > 0.0) ? frag_impostor_cyl_color2 : frag_color;
+    } else {
+        fcolor = u.color;
+    }
 
     if (USE_TRANSPARENT_ONLY && fcolor.a >= 0.99)
         discard;
@@ -224,7 +242,7 @@ void main() {
     vec3 N1 = impostor_normal;
     vec3 Ifrag;
     if (USE_LIGHTING) {
-        vec3 v1 = normalize(impostor_hit);
+        vec3 v1 = ray_dir;
 
         // Single shadow.
         float shadow = 1.0;
@@ -268,20 +286,19 @@ void main() {
     // ---- Depth cue --------------------------------------------------------
     if (USE_DEPTH_CUE) {
         float d = -impostor_hit.z;
-        float dim = (depth_cue_range.y - d)
-                  / (depth_cue_range.y - depth_cue_range.x);
+        float span = depth_cue_range.y - depth_cue_range.x;
+        float dim = abs(span) > 1e-6 ? (depth_cue_range.y - d) / span : 1.0;
         Ifrag = mix(depth_cue_color, Ifrag, clamp(dim, 0.0, 1.0));
     }
 
     // ---- Alpha correction -------------------------------------------------
     float a = fcolor.a;
     if (USE_LIGHTING) {
-        vec3 v1 = normalize(impostor_hit);
-        a = correct_alpha(a, v1, N1);
+        a = correct_alpha(a, ray_dir, N1);
     }
 
     if (USE_OIT) {
-        float z = gl_FragCoord.z;
+        float z = abs(impostor_hit.z);
         float w = a * max(1e-2, min(3e3,
             10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 4.0))));
         out_color = vec4(Ifrag * a * w, a * w);

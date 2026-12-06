@@ -105,7 +105,9 @@ vec3 reconstruct_normal(ivec2 tid, vec3 pos, mat4 inv_proj,
 
     vec3 dx = (abs(d_r - d) < abs(d_l - d)) ? (pos_r - pos) : (pos - pos_l);
     vec3 dy = (abs(d_u - d) < abs(d_d - d)) ? (pos_u - pos) : (pos - pos_d);
-    return normalize(cross(dx, dy));
+    vec3 n = cross(dx, dy);
+    float nlen = length(n);
+    return nlen > 1e-12 ? (n / nlen) : vec3(0.0, 0.0, 1.0);
 }
 
 // Inline ray-sphere test for AO occlusion queries. Returns the front

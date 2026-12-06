@@ -181,10 +181,8 @@ void main() {
     // ---- Lighting ---------------------------------------------------------
     vec3 Ifrag;
     if (USE_LIGHTING) {
-        vec3 N1;
-        vec3 v1;
-        float key_factor, fill_factor, specular_factor;
-
+        vec3 N1 = vec3(0.0, 0.0, 1.0);
+        vec3 v1 = vec3(0.0, 0.0, 1.0);
         if (USE_LIGHTING_NORMALS) {
             // Match OpenGL's two-sided lighting: the triangle winding chooses
             // the side, not the interpolated normal.  Near a silhouette a
@@ -193,17 +191,6 @@ void main() {
             // those fragments and create a lighting seam within the face.
             N1 = normalize(frag_N) * (gl_FrontFacing ? 1.0 : -1.0);
             v1 = normalize(frag_v);
-            key_factor = max(-dot(N1, lighting.key_light_direction.xyz), 0.0);
-            fill_factor = max(-dot(N1, lighting.fill_light_direction.xyz), 0.0);
-            vec3 R = normalize(reflect(lighting.key_light_direction.xyz, N1));
-            specular_factor = pow(max(-dot(R, v1), 0.0),
-                                  lighting.specular_exponent_pad.x);
-        } else {
-            N1 = vec3(0, 0, 1);
-            v1 = vec3(0, 0, 1);
-            key_factor = 1.0;
-            fill_factor = 1.0;
-            specular_factor = 0.0;
         }
 
         // Single shadow.
@@ -244,8 +231,17 @@ void main() {
             has_mshadow = false;
         }
 
-        Ifrag = compute_lighting(N1, v1, fcolor.rgb,
-                                 shadow, mshadow, has_mshadow);
+        if (USE_LIGHTING_NORMALS) {
+            Ifrag = compute_lighting(N1, v1, fcolor.rgb,
+                                     shadow, mshadow, has_mshadow);
+        } else {
+            vec3 Idiff = fcolor.rgb * (lighting.key_light_diffuse_color.xyz * shadow
+                                     + lighting.fill_light_diffuse_color.xyz);
+            vec3 Iamb = has_mshadow
+                ? (fcolor.rgb * lighting.ambient_color.xyz * mshadow)
+                : (fcolor.rgb * lighting.ambient_color.xyz);
+            Ifrag = Iamb + Idiff;
+        }
 
         // Ambient 3-D texture modulation.
         if (USE_TEXTURE_3D_AMBIENT) {
@@ -258,8 +254,8 @@ void main() {
     // ---- Depth cue --------------------------------------------------------
     if (USE_DEPTH_CUE) {
         float d = -frag_v.z;
-        float dim = (depth_cue_range.y - d)
-                  / (depth_cue_range.y - depth_cue_range.x);
+        float span = depth_cue_range.y - depth_cue_range.x;
+        float dim = abs(span) > 1e-6 ? (depth_cue_range.y - d) / span : 1.0;
         Ifrag = mix(depth_cue_color, Ifrag, clamp(dim, 0.0, 1.0));
     }
 
@@ -272,8 +268,8 @@ void main() {
     }
 
     if (USE_OIT) {
-        // WBOIT accumulation: weight function from McGuire & Bavoil 2013.
-        float z = gl_FragCoord.z;
+        // WBOIT accumulation: McGuire & Bavoil 2013 weight expects eye-space depth.
+        float z = abs(frag_v.z);
         float w = a * max(1e-2, min(3e3,
             10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 4.0))));
         out_color = vec4(Ifrag * a * w, a * w);

@@ -147,4 +147,5 @@ void main() {
     }
 
     gl_Position = u.projection_matrix * veye;
+    gl_PointSize = max(u.depth_texture_params.w, 1.0);
 }

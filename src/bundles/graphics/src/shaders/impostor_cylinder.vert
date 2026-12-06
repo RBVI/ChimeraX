@@ -62,7 +62,7 @@ layout(location = 4)  out float frag_impostor_cyl_radius;
 layout(location = 5)  out float frag_impostor_cyl_half_length;
 layout(location = 6)  out vec4  frag_impostor_cyl_color2;
 layout(location = 7)  out vec2  frag_quad_uv;
-layout(location = 8)  out float frag_clip_distances[8];
+layout(location = 8)  flat out mat4 frag_inv_view;
 
 void main() {
     // Extract the second-atom colour from the bottom row of the instance
@@ -87,7 +87,7 @@ void main() {
     }
     vec3 cyl_axis_eye = p1_eye - p0_eye;
     float cyl_len = length(cyl_axis_eye);
-    vec3 cyl_dir = cyl_axis_eye / cyl_len;
+    vec3 cyl_dir = cyl_len > 1e-6 ? (cyl_axis_eye / cyl_len) : vec3(0.0, 0.0, 1.0);
     float cyl_radius = length((u.model_view_matrix * cyl_mat * vec4(1, 0, 0, 0)).xyz);
     vec3 cyl_center = (p0_eye + p1_eye) * 0.5;
     float cyl_half_len = cyl_len * 0.5;
@@ -110,7 +110,7 @@ void main() {
 
     float extent_along = cyl_half_len + cyl_radius;
     float extent_perp  = cyl_radius * 1.1;
-    float cyl_center_dist = length(cyl_center);
+    float cyl_center_dist = ortho ? -cyl_center.z : length(cyl_center);
     float front_extent = abs(dot(cyl_dir, cyl_view_dir)) * cyl_half_len + cyl_radius;
     float near_guard = max(depth_range.x * 1.001, 0.001);
     float proxy_dist = max(cyl_center_dist - front_extent, near_guard);
@@ -133,12 +133,10 @@ void main() {
         frag_color = vcolor;
     }
 
-    // Clip planes.
+    // Pass inverse view matrix so fragment shader evaluates clip planes at
+    // the exact ray-cylinder hit point rather than the bond midpoint.
     if (USE_CLIP_PLANES) {
-        vec4 vscene = u.model_matrix * cyl_mat * vec4(0, 0, 0, 1);
-        for (int i = 0; i < 8; ++i) {
-            frag_clip_distances[i] = dot(vscene, u.clip_planes[i]);
-        }
+        frag_inv_view = inverse(u.view_matrix);
     }
 
     gl_Position = u.projection_matrix * veye;

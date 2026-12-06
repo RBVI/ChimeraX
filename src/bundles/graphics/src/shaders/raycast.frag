@@ -85,18 +85,20 @@ void main() {
     vec3 t_top = inv_dir * (raycast.bbox_max - ray_origin);
     vec3 t_min = min(t_top, t_bot);
     vec3 t_max = max(t_top, t_bot);
-    float t_0 = max(t_min.x, max(t_min.y, t_min.z));
+    float t_0 = max(max(t_min.x, max(t_min.y, t_min.z)), 0.0);
     float t_1 = min(t_max.x, min(t_max.y, t_max.z));
-    if (t_0 > t_1) discard;
+    if (t_0 >= t_1) discard;
 
     // Convert entry / exit world points to texture space [0, 1].
     vec3 region_size = raycast.full_region_max - raycast.full_region_min;
+    vec3 safe_region = max(abs(region_size), vec3(1e-6));
     vec3 ray_start = (ray_origin + ray_direction * t_0 - raycast.full_region_min) / region_size;
     vec3 ray_stop  = (ray_origin + ray_direction * t_1 - raycast.full_region_min) / region_size;
 
     vec3 ray = ray_stop - ray_start;
     float ray_length = length(ray);
     float step_length = raycast.step_size;
+    if (step_length <= 0.0 || ray_length <= 0.0) discard;
     vec3 step_vector = step_length * ray / ray_length;
 
     float jitter = hash(gl_FragCoord.xy);
@@ -105,16 +107,19 @@ void main() {
     float grad_offset = min(step_length * 0.5, 0.002);
 
     frag_color = vec4(0);
-    vec3 view_dir = normalize(ray_direction);
+    // Light directions in LightingBlock are in eye space, so keep view_dir
+    // and surface gradients in eye space too.
+    vec3 view_dir = normalize(view_ray_dir);
 
-    while (ray_length > 0.0 && frag_color.a < 0.99) {
+    const int MAX_RAYCAST_STEPS = 4096;
+    for (int step_idx = 0; step_idx < MAX_RAYCAST_STEPS && ray_length > 0.0 && frag_color.a < 0.99; ++step_idx) {
         vec3 sample_pos = clamp(sample_position, vec3(0.001), vec3(0.999));
 
         float intensity = (texture(tex3d, sample_pos).r - colormap_range.x) * colormap_range.y;
         vec4 cmap_color = texture(colormap_tex, intensity) * u.color;
 
         if (cmap_color.a > 0.001) {
-            // Central-difference gradient for lighting.
+            // Central-difference gradient transformed from texture space -> scene -> eye space.
             vec3 grad;
             grad.x = texture(tex3d, sample_pos + vec3(grad_offset, 0, 0)).r
                    - texture(tex3d, sample_pos - vec3(grad_offset, 0, 0)).r;
@@ -122,25 +127,28 @@ void main() {
                    - texture(tex3d, sample_pos - vec3(0, grad_offset, 0)).r;
             grad.z = texture(tex3d, sample_pos + vec3(0, 0, grad_offset)).r
                    - texture(tex3d, sample_pos - vec3(0, 0, grad_offset)).r;
-            float grad_len = length(grad);
+            vec3 grad_scene = grad / safe_region;
+            vec3 grad_eye = (u.view_matrix * vec4(grad_scene, 0.0)).xyz;
+            float grad_len = length(grad_eye);
             if (grad_len > 0.0001) {
-                grad /= grad_len;
-                float key_diffuse  = max(0.0, -dot(grad, lighting.key_light_direction.xyz));
-                float fill_diffuse = max(0.0, -dot(grad, lighting.fill_light_direction.xyz));
-                vec3 R = reflect(lighting.key_light_direction.xyz, grad);
-                float specular = pow(max(-dot(R, view_dir), 0.0),
-                                     lighting.specular_exponent_pad.x);
-                vec3 light_color = key_diffuse  * lighting.key_light_diffuse_color.xyz
+                grad_eye /= grad_len;
+                float key_diffuse  = max(0.0, -dot(grad_eye, lighting.key_light_direction.xyz));
+                float fill_diffuse = max(0.0, -dot(grad_eye, lighting.fill_light_direction.xyz));
+                vec3 R = reflect(lighting.key_light_direction.xyz, grad_eye);
+                float spec_dot = max(-dot(R, view_dir), 0.0);
+                float specular = spec_dot > 0.0
+                    ? pow(spec_dot, lighting.specular_exponent_pad.x) : 0.0;
+                vec3 diffuse_amb = key_diffuse  * lighting.key_light_diffuse_color.xyz
                                  + fill_diffuse * lighting.fill_light_diffuse_color.xyz
-                                 + lighting.key_light_specular_color.xyz * specular
                                  + lighting.ambient_color.xyz;
-                cmap_color.rgb *= light_color;
+                cmap_color.rgb = cmap_color.rgb * diffuse_amb
+                               + lighting.key_light_specular_color.xyz * specular;
             } else {
                 cmap_color.rgb *= lighting.ambient_color.xyz;
             }
 
             // Alpha correction so non-uniform step sizes composite consistently.
-            float corrected_alpha = 1.0 - pow(1.0 - cmap_color.a, step_length / 0.001);
+            float corrected_alpha = 1.0 - pow(max(1.0 - cmap_color.a, 0.0), step_length / 0.001);
             cmap_color.a = corrected_alpha;
 
             // Front-to-back compositing.

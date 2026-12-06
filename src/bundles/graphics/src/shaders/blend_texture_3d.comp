@@ -1,0 +1,45 @@
+#version 450
+
+// GPU 3D multichannel volume texture blending (OpenGL BlendTextures parity).
+// Combines each channel into dst_img using:
+//   rgb_out = clamp(src.rgb + dst.rgb, 0, 1)
+//   a_out   = clamp(src.a   + dst.a * (1 - src.a), 0, 1)
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(set = 0, binding = 0) uniform sampler3D src_tex;
+layout(set = 0, binding = 1) uniform sampler1D colormap_tex;
+layout(set = 0, binding = 2, rgba8) uniform image3D dst_img;
+
+layout(push_constant) uniform BlendParams {
+    vec4 modulation_color;
+    vec2 colormap_range;  // x = offset, y = scale
+    uint use_colormap;
+    uint clear_dst;
+} pc;
+
+void main() {
+    ivec3 pos = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 sz = imageSize(dst_img);
+    if (pos.x >= sz.x || pos.y >= sz.y || pos.z >= sz.z)
+        return;
+
+    if (pc.clear_dst != 0u) {
+        imageStore(dst_img, pos, vec4(0.0));
+        return;
+    }
+
+    vec3 uvw = (vec3(pos) + 0.5) / vec3(sz);
+    vec4 s;
+    if (pc.use_colormap != 0u) {
+        float tvalue = (texture(src_tex, uvw).r - pc.colormap_range.x) * pc.colormap_range.y;
+        s = texture(colormap_tex, tvalue) * pc.modulation_color;
+    } else {
+        s = texture(src_tex, uvw) * pc.modulation_color;
+    }
+
+    vec4 d = imageLoad(dst_img, pos);
+    vec3 out_rgb = clamp(s.rgb + d.rgb, 0.0, 1.0);
+    float out_a = clamp(s.a + d.a * (1.0 - s.a), 0.0, 1.0);
+    imageStore(dst_img, pos, vec4(out_rgb, out_a));
+}
