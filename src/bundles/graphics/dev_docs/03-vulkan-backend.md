@@ -25,9 +25,12 @@ together.
 `vulkan_create_context` (`vulkan_context.cpp`):
 
 1. **Instance** via vk-bootstrap. Validation layers + debug messenger are
-   enabled only in debug builds (`!NDEBUG`) and never on macOS (MoltenVK
-   doesn't ship them). On macOS the `VK_EXT_swapchain_colorspace` extension
-   is enabled when available (color matching — see 02-conventions).
+   enabled in debug builds (`!NDEBUG`) whenever `VK_LAYER_KHRONOS_validation`
+   is installed (Linux, Windows, and macOS with KosmicKrisp; opt out via
+   `CHIMERAX_VULKAN_VALIDATION=0`). On macOS `VK_EXT_swapchain_colorspace` is
+   enabled when available (color matching — see 02-conventions). When
+   `headless=1`, `set_headless(true)` omits surface extensions and swapchain
+   creation and renders to an owned offscreen target (`OffScreenVulkanContext`).
 2. **Surface**: on macOS, Python pre-creates it through
    `_metal_rt.create_surface` (needs Obj-C to attach a `CAMetalLayer`);
    on Windows the C side creates a Win32 surface itself (and owns it,
@@ -96,10 +99,11 @@ fence still keeps slot bookkeeping consistent. See
 ## Render-pass model
 
 Unlike OpenGL's "just draw", every Vulkan draw must be inside a
-`VkRenderPass` instance bound to a `VkFramebuffer`. The backend creates
-**fresh render pass + framebuffer objects per `begin_*_pass` call**, because
-the load/store ops (clear vs. preserve) and the target views vary call to
-call. Pass types:
+`VkRenderPass` instance bound to a `VkFramebuffer`. The swapchain path caches
+the 4 `(load_color, load_depth)` render passes and reuses
+`swapchain_framebuffers` across frames; specialized passes (offscreen, color,
+mask) create per-call pass objects and defer-delete them after the frame's
+fence signals. Pass types:
 
 | C entry point | Targets | Notes |
 |---|---|---|

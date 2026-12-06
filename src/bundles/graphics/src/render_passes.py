@@ -494,13 +494,33 @@ class RTAOPass(RenderPass):
     _last_proj_matrix = None
     _ping = 0  # ping-pong index: 0 or 1
 
+    def _view_state(self, view_num):
+        states = getattr(self, "_view_states", None)
+        if states is None:
+            states = {}
+            self._view_states = states
+        st = states.get(view_num)
+        if st is None:
+            st = {
+                "accum_count": 0,
+                "ping": 0,
+                "last_view": None,
+                "last_proj": None,
+            }
+            states[view_num] = st
+        return st
+
+    def _reset_all_views(self):
+        self._accum_count = 0
+        for st in getattr(self, "_view_states", {}).values():
+            st["accum_count"] = 0
+
     def enabled(self, ctx):
         r = ctx.renderer
         return (
             hasattr(r, "supports_ray_tracing")
             and r.supports_ray_tracing()
             and getattr(r.lighting, "rtao", 0) > 0
-            and ctx.camera.number_of_views() == 1
         )
 
     def execute(self, ctx):
@@ -508,42 +528,52 @@ class RTAOPass(RenderPass):
 
         r = ctx.renderer
         lp = r.lighting
-        w, h = r.render_size()
-        if w == 0 or h == 0:
+        vnum = int(getattr(ctx, "view_num", 0))
+        num_views = int(ctx.camera.number_of_views()) if hasattr(ctx, "camera") and ctx.camera is not None else 1
+        vp = getattr(r, "current_viewport", None)
+        rw, rh = r.render_size()
+        sub_viewport = (
+            vp is not None and num_views > 1 and (int(vp[2]) != rw or int(vp[3]) != rh)
+        )
+        if sub_viewport:
+            w, h = int(vp[2]), int(vp[3])
+        else:
+            w, h = rw, rh
+        if w <= 0 or h <= 0:
             return
 
         sphere_data = self._collect_spheres(ctx)
         if sphere_data is None or len(sphere_data) == 0:
             return
 
-        # Rebuild when the geometry *content* changes, not just the count:
-        # trajectory playback and model dragging keep the atom count
-        # constant while moving every sphere, which previously left a
-        # stale BVH and blended occlusion into a stale accumulation
-        # history. The array comparison is memcmp-speed and only runs
-        # while RTAO is enabled.
+        # Rebuild when the geometry *content* changes, not just the count.
         if (len(sphere_data) != self._last_atom_count
                 or self._last_sphere_data is None
                 or not np.array_equal(sphere_data, self._last_sphere_data)):
             r.build_sphere_acceleration_structure(sphere_data)
             self._last_atom_count = len(sphere_data)
             self._last_sphere_data = np.array(sphere_data, copy=True)
-            self._accum_count = 0  # scene changed, reset accumulation
+            self._reset_all_views()
 
+        st = self._view_state(vnum)
+        suffix = "" if vnum == 0 else f"_v{vnum}"
         res = ctx.resources
-        if res.needs_resize("rtao_ao", w, h):
-            r.destroy_texture(res.remove("rtao_ao"))
-            res.put("rtao_ao", r.create_color_texture(w, h), width=w, height=h)
-            self._accum_count = 0
-        ao_tex = res.get("rtao_ao")
+        ao_name = f"rtao_ao{suffix}"
+        if res.needs_resize(ao_name, w, h):
+            r.destroy_texture(res.remove(ao_name))
+            res.put(ao_name, r.create_color_texture(w, h), width=w, height=h)
+            st["accum_count"] = 0
+        ao_tex = res.get(ao_name)
 
-        for name in ("rtao_accum_0", "rtao_accum_1"):
+        accum0_name = f"rtao_accum_0{suffix}"
+        accum1_name = f"rtao_accum_1{suffix}"
+        for name in (accum0_name, accum1_name):
             if res.needs_resize(name, w, h):
                 r.destroy_texture(res.remove(name))
                 res.put(name, r.create_r32f_texture(w, h), width=w, height=h)
-                self._accum_count = 0
-        prev_tex = res.get(f"rtao_accum_{self._ping}")
-        accum_tex = res.get(f"rtao_accum_{1 - self._ping}")
+                st["accum_count"] = 0
+        prev_tex = res.get(accum0_name if st["ping"] == 0 else accum1_name)
+        accum_tex = res.get(accum1_name if st["ping"] == 0 else accum0_name)
 
         pm = r.current_projection_matrix
         cp = ctx.camera_position  # camera position = inverse view matrix
@@ -552,21 +582,26 @@ class RTAOPass(RenderPass):
         inv_proj = np.linalg.inv(np.asarray(pm, dtype=np.float32))
         inv_view = np.asarray(cp.opengl_matrix(), dtype=np.float32)
 
-        # Reset accumulation when the camera or projection changes.
+        # Reset this view's accumulation when its camera or projection changes.
         if (
-            self._last_view_matrix is None
-            or not np.allclose(inv_view, self._last_view_matrix, atol=1e-6)
-            or not np.allclose(inv_proj, self._last_proj_matrix, atol=1e-6)
+            st["last_view"] is None
+            or not np.allclose(inv_view, st["last_view"], atol=1e-6)
+            or not np.allclose(inv_proj, st["last_proj"], atol=1e-6)
         ):
-            self._accum_count = 0
-        self._last_view_matrix = inv_view.copy()
-        self._last_proj_matrix = inv_proj.copy()
+            st["accum_count"] = 0
+        st["last_view"] = inv_view.copy()
+        st["last_proj"] = inv_proj.copy()
 
         num_rays = int(getattr(lp, "rtao", 8))
         ao_radius = getattr(lp, "rtao_radius", 5.0)
         intensity = getattr(lp, "rtao_intensity", 1.5)
         self._frame_counter += 1
-        self._accum_count += 1
+        st["accum_count"] += 1
+        if vnum == 0:
+            self._accum_count = st["accum_count"]
+            self._ping = st["ping"]
+            self._last_view_matrix = st["last_view"]
+            self._last_proj_matrix = st["last_proj"]
 
         r._ensure_rtao_pipeline()
 
@@ -580,18 +615,50 @@ class RTAOPass(RenderPass):
             intensity=intensity,
             num_rays=num_rays,
             frame=self._frame_counter,
-            accum_count=self._accum_count,
+            accum_count=st["accum_count"],
         )
-        self._ping = 1 - self._ping
+        st["ping"] = 1 - st["ping"]
+        if vnum == 0:
+            self._ping = st["ping"]
+
+        # Depth-aware 5x5 cross-bilateral spatial blur when full-view scene
+        # depth is available (matches the Metal backend's denoised RTAO).
+        blur_tex = None
+        depth_tex = (
+            r.get_scene_depth_texture()
+            if (
+                not sub_viewport
+                and hasattr(r, "get_scene_depth_texture")
+                and hasattr(r, "draw_rtao_blur")
+            )
+            else None
+        )
+        if depth_tex is not None:
+            blur_name = f"rtao_blurred{suffix}"
+            if res.needs_resize(blur_name, w, h):
+                r.destroy_texture(res.remove(blur_name))
+                res.put(blur_name, r.create_color_texture(w, h), width=w, height=h)
+            blur_tex = res.get(blur_name)
+
+            blur_uniforms = np.zeros(4, dtype=np.float32)
+            blur_uniforms[0] = 1.0 / w
+            blur_uniforms[1] = 1.0 / h
+            blur_uniforms[2] = float(getattr(lp, "rtao_blur_threshold", 0.005))
+            blur_data = np.ascontiguousarray(blur_uniforms)
+
+            r.begin_color_pass(blur_tex, w, h, clear=True)
+            r.draw_rtao_blur(ao_tex, depth_tex, blur_data)
+            if hasattr(r, "_vulkan") and hasattr(r, "_ctx"):
+                r._vulkan.end_render_pass(context=r._ctx)
 
         # --- Composite: multiply AO into the scene color buffer ---
         r.restart_main_pass()
-        r.draw_rtao_composite(ao_tex)
+        r.draw_rtao_composite(blur_tex if blur_tex is not None else ao_tex)
 
         # Request another frame while accumulating, without marking the
         # camera as moved or drawings as changed.
         max_accum = max(8192 // num_rays, 1)
-        if self._accum_count < max_accum:
+        if st["accum_count"] < max_accum:
             ctx.view._refinement_redraw_needed = True
 
     @staticmethod
@@ -613,13 +680,17 @@ class RTAOPass(RenderPass):
             # to get world-space coordinates for the acceleration structure.
             if drawing.parent is not None:
                 scene_pos = drawing.parent.get_scene_positions(displayed_only=True)
-                if not scene_pos.is_identity():
-                    p = scene_pos[0]
-                    rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
-                    trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
-                    coords = (coords @ rot.T) + trans
-
-            all_spheres.append(np.hstack([coords, radii]))
+                if len(scene_pos) == 0:
+                    continue
+                if scene_pos.is_identity():
+                    all_spheres.append(np.hstack([coords, radii]))
+                else:
+                    for p in scene_pos:
+                        rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
+                        trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
+                        all_spheres.append(np.hstack([(coords @ rot.T) + trans, radii]))
+            else:
+                all_spheres.append(np.hstack([coords, radii]))
 
         if not all_spheres:
             return None
@@ -644,6 +715,7 @@ class PathTracePass(RenderPass):
     _last_lighting_key = None
     _last_geom_key = None
     _last_geom_data = None
+    _last_color_data = None
     _geom_cache = None        # _collect_geometry() result reused while unchanged
     _geom_cache_key = None    # (renderer, view drawing change count)
     _ping = 0
@@ -653,17 +725,60 @@ class PathTracePass(RenderPass):
     _pt_colormap_tex = None   # 2D Nx1 transfer-function texture for the medium
     _pt_cmap_key = None       # cache key: rebuild only when the colormap changes
 
+    def release_resources(self, r):
+        if r is not None and hasattr(r, "destroy_data_buffer"):
+            for attr in ("_color_buffer", "_cyl_color_buffer", "_tri_color_buffer"):
+                buf = getattr(self, attr, None)
+                if buf is not None:
+                    try:
+                        r.destroy_data_buffer(buf)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
+        else:
+            self._color_buffer = self._cyl_color_buffer = self._tri_color_buffer = None
+        if self._pt_colormap_tex is not None:
+            try:
+                self._pt_colormap_tex.delete_texture()
+            except Exception:
+                pass
+            self._pt_colormap_tex = None
+        self._pt_cmap_key = None
+        self._last_geom_data = None
+        self._last_color_data = None
+        self._last_geom_key = None
+        self._geom_cache = None
+        self._geom_cache_key = None
+        self._reset_all_views()
+
+    def _view_state(self, view_num):
+        states = getattr(self, "_view_states", None)
+        if states is None:
+            states = {}
+            self._view_states = states
+        st = states.get(view_num)
+        if st is None:
+            st = {
+                "accum_count": 0,
+                "ping": 0,
+                "last_view": None,
+                "last_proj": None,
+                "last_lighting_key": None,
+            }
+            states[view_num] = st
+        return st
+
+    def _reset_all_views(self):
+        self._accum_count = 0
+        for st in getattr(self, "_view_states", {}).values():
+            st["accum_count"] = 0
+
     def enabled(self, ctx):
         r = ctx.renderer
         return (
             hasattr(r, "supports_ray_tracing")
             and r.supports_ray_tracing()
             and r.lighting.pathtrace
-            # Progressive accumulation currently owns one history for the
-            # whole pass. Multi-view cameras need an independent history and
-            # output set for every eye/cube face; sharing it corrupts GPU
-            # synchronization and can lose the Vulkan device.
-            and ctx.camera.number_of_views() == 1
         )
 
     def execute(self, ctx):
@@ -675,8 +790,16 @@ class PathTracePass(RenderPass):
         # an early return (or pathtrace off) leaves the rasterized volume to
         # the TransparentPass.
         r._pt_handled_volume_id = None
-        w, h = r.render_size()
-        if w == 0 or h == 0:
+        vnum = int(getattr(ctx, "view_num", 0))
+        num_views = int(ctx.camera.number_of_views()) if hasattr(ctx, "camera") and ctx.camera is not None else 1
+        vp = getattr(r, "current_viewport", None)
+        rw, rh = r.render_size()
+        sub_viewport = (
+            vp is not None and num_views > 1
+            and (int(vp[2]) != rw or int(vp[3]) != rh)
+        )
+        w, h = (int(vp[2]), int(vp[3])) if sub_viewport else (rw, rh)
+        if w <= 0 or h <= 0:
             return
 
         # Collecting and uploading geometry costs tens of milliseconds for
@@ -691,10 +814,9 @@ class PathTracePass(RenderPass):
                  and not view._drawing_manager.redraw_needed)
         if self._geom_cache_key is not None and self._geom_cache_key[0] is not r:
             # Buffers and the acceleration structure belong to the old
-            # renderer; force a rebuild on this one.
-            self._last_geom_data = None
-            self._color_buffer = self._cyl_color_buffer = None
-            self._tri_color_buffer = None
+            # renderer; release/reset state before building on this one.
+            old_r = self._geom_cache_key[0]
+            self.release_resources(old_r)
         if reuse:
             sphere_data, sphere_colors, cyl_data, cyl_colors, \
                 tri_data, tri_colors = self._geom_cache
@@ -718,16 +840,21 @@ class PathTracePass(RenderPass):
                 r, sphere_data, sphere_colors, cyl_data, cyl_colors,
                 tri_data, tri_colors)
 
-        # Ensure RGBA textures for output and ping-pong accumulation.
+        # Ensure per-view RGBA textures for output and ping-pong accumulation.
+        st = self._view_state(vnum)
+        suffix = "" if vnum == 0 else f"_v{vnum}"
         res = ctx.resources
-        for name in ("pt_color", "pt_accum_0", "pt_accum_1"):
+        color_name = f"pt_color{suffix}"
+        accum0_name = f"pt_accum_0{suffix}"
+        accum1_name = f"pt_accum_1{suffix}"
+        for name in (color_name, accum0_name, accum1_name):
             if res.needs_resize(name, w, h):
                 r.destroy_texture(res.remove(name))
                 res.put(name, r.create_rgba_texture(w, h), width=w, height=h)
-                self._accum_count = 0
-        color_tex = res.get("pt_color")
-        prev_tex = res.get(f"pt_accum_{self._ping}")
-        accum_tex = res.get(f"pt_accum_{1 - self._ping}")
+                st["accum_count"] = 0
+        color_tex = res.get(color_name)
+        prev_tex = res.get(accum0_name if st["ping"] == 0 else accum1_name)
+        accum_tex = res.get(accum1_name if st["ping"] == 0 else accum0_name)
 
         pm = r.current_projection_matrix
         cp = ctx.camera_position
@@ -757,7 +884,7 @@ class PathTracePass(RenderPass):
         vol_kwargs, vol_key = self._collect_volume(ctx, r, lp)
         r._pt_handled_volume_id = vol_key[0] if vol_key else None
 
-        # Reset accumulation on camera, projection, lighting, or volume change.
+        # Reset this view's accumulation on camera, projection, lighting, or volume change.
         lighting_key = (
             tuple(float(x) for x in key_light_world),
             float(lp.key_light_intensity),
@@ -768,18 +895,23 @@ class PathTracePass(RenderPass):
             vol_key,
         )
         if (
-            self._last_view_matrix is None
-            or not np.allclose(inv_view, self._last_view_matrix, atol=1e-6)
-            or not np.allclose(inv_proj, self._last_proj_matrix, atol=1e-6)
-            or lighting_key != self._last_lighting_key
+            st["last_view"] is None
+            or not np.allclose(inv_view, st["last_view"], atol=1e-6)
+            or not np.allclose(inv_proj, st["last_proj"], atol=1e-6)
+            or lighting_key != st["last_lighting_key"]
         ):
-            self._accum_count = 0
-        self._last_view_matrix = inv_view.copy()
-        self._last_proj_matrix = inv_proj.copy()
-        self._last_lighting_key = lighting_key
+            st["accum_count"] = 0
+        st["last_view"] = inv_view.copy()
+        st["last_proj"] = inv_proj.copy()
+        st["last_lighting_key"] = lighting_key
 
         self._frame_counter += 1
-        self._accum_count += 1
+        st["accum_count"] += 1
+        if vnum == 0:
+            self._accum_count = st["accum_count"]
+            self._last_view_matrix = st["last_view"]
+            self._last_proj_matrix = st["last_proj"]
+            self._last_lighting_key = st["last_lighting_key"]
 
         r._ensure_pt_pipeline()
         r.dispatch_pathtracer(
@@ -792,7 +924,7 @@ class PathTracePass(RenderPass):
             inv_proj,
             inv_view,
             frame=self._frame_counter,
-            accum_count=self._accum_count,
+            accum_count=st["accum_count"],
             key_light_dir=tuple(key_light_world),
             key_light_intensity=lp.key_light_intensity,
             fill_light_dir=tuple(fill_light_world),
@@ -802,23 +934,26 @@ class PathTracePass(RenderPass):
             max_bounces=int(lp.pt_max_bounces),
             **vol_kwargs,
         )
-        self._ping = 1 - self._ping
+        st["ping"] = 1 - st["ping"]
+        if vnum == 0:
+            self._ping = st["ping"]
 
-        # Cross-bilateral denoise: smooths Monte-Carlo speckle inside
-        # each atom while the rasterised depth buffer keeps silhouettes
-        # sharp. Falls back to a direct blit if the renderer doesn't
-        # expose a denoise pass (Metal — TODO) or the scene depth tex
-        # isn't available.
-        depth_tex = (r.get_scene_depth_texture()
-                     if hasattr(r, "get_scene_depth_texture") else None)
+        # Cross-bilateral denoise: only when depth buffer matches the view's
+        # full dimensions (sub-viewport stereo depth spans the full window).
+        depth_tex = (
+            r.get_scene_depth_texture()
+            if (not sub_viewport and hasattr(r, "get_scene_depth_texture"))
+            else None
+        )
         denoise_tex = None
         if (depth_tex is not None
                 and hasattr(r, "draw_pt_denoise")):
-            if res.needs_resize("pt_denoised", w, h):
-                r.destroy_texture(res.remove("pt_denoised"))
-                res.put("pt_denoised", r.create_color_texture(w, h),
+            denoise_name = f"pt_denoised{suffix}"
+            if res.needs_resize(denoise_name, w, h):
+                r.destroy_texture(res.remove(denoise_name))
+                res.put(denoise_name, r.create_color_texture(w, h),
                         width=w, height=h)
-            denoise_tex = res.get("pt_denoised")
+            denoise_tex = res.get(denoise_name)
 
             denoise_uniforms = np.zeros(4, dtype=np.float32)
             denoise_uniforms[0] = 1.0 / w     # texel_size.x
@@ -830,21 +965,25 @@ class PathTracePass(RenderPass):
             r.draw_pt_denoise(color_tex, depth_tex, denoise_data)
             r._vulkan.end_render_pass(context=r._ctx)
 
-        # Blit the result to the framebuffer.  Clear color (don't load
-        # the rasterized scene) so the path-traced image fully replaces it.
-        r.begin_pt_blit_pass()
+        # Blit the result to the framebuffer. Preserve color for secondary
+        # sub-viewport stereo eyes sharing the same framebuffer.
+        preserve = sub_viewport and vnum > 0
+        try:
+            r.begin_pt_blit_pass(preserve_color=preserve)
+        except TypeError:
+            r.begin_pt_blit_pass()
         r.draw_pt_blit(denoise_tex if denoise_tex is not None else color_tex)
 
-        # Keep accumulating.
+        # Keep accumulating until every view has reached max_accum.
         configured_accum = max(int(lp.pt_max_accum), 1)
         recording_accum = getattr(
             r, "_pathtrace_recording_max_accum", configured_accum
         )
         max_accum = min(configured_accum, max(int(recording_accum), 1))
-        r._pathtrace_accumulation_count = self._accum_count
+        r._pathtrace_accumulation_count = st["accum_count"]
         r._pathtrace_accumulation_target = max_accum
-        r._pathtrace_accumulation_complete = self._accum_count >= max_accum
-        if self._accum_count < max_accum:
+        r._pathtrace_accumulation_complete = st["accum_count"] >= max_accum
+        if st["accum_count"] < max_accum:
             ctx.view._refinement_redraw_needed = True
 
     def _upload_geometry(self, r, sphere_data, sphere_colors, cyl_data,
@@ -881,7 +1020,22 @@ class PathTracePass(RenderPass):
             self._last_geom_data = tuple(
                 None if a is None else np.array(a, copy=True)
                 for a in geom_data)
-            self._accum_count = 0
+            self._reset_all_views()
+
+        # Reset temporal accumulation when only colors change (e.g. `color red`).
+        color_data = (sphere_colors, cyl_colors, tri_colors)
+        colors_changed = self._last_color_data is None
+        if not colors_changed:
+            for a, b in zip(color_data, self._last_color_data):
+                if (a is None) != (b is None) or (
+                        a is not None and not np.array_equal(a, b)):
+                    colors_changed = True
+                    break
+        if colors_changed:
+            self._last_color_data = tuple(
+                None if a is None else np.array(a, copy=True)
+                for a in color_data)
+            self._reset_all_views()
 
         # Upload sphere colors.
         color_bytes = np.ascontiguousarray(sphere_colors, dtype=np.uint8)
@@ -924,35 +1078,29 @@ class PathTracePass(RenderPass):
         all_tri_colors = []
 
         for drawing in ctx.opaque_drawings:
-            # Determine world transform for this drawing.
-            parent_rot = None
-            parent_trans = None
-            if drawing.parent is not None:
-                scene_pos = drawing.parent.get_scene_positions(
-                    displayed_only=True
-                )
-                if not scene_pos.is_identity():
-                    p = scene_pos[0]
-                    parent_rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
-                    parent_trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
-
             sas = drawing.positions.shift_and_scale_array()
             if sas is not None and len(sas) > 0:
-                # Sphere impostor drawing.
-                coords = sas[:, :3].copy()
+                # Sphere impostor drawing (instanced in parent space).
+                parent_positions = (
+                    drawing.parent.get_scene_positions(displayed_only=True)
+                    if drawing.parent is not None else None
+                )
+                if parent_positions is not None and len(parent_positions) == 0:
+                    continue
+                coords0 = sas[:, :3].copy()
                 radii = sas[:, 3:4].copy()
-                if parent_rot is not None:
-                    coords = (coords @ parent_rot.T) + parent_trans
-
-                all_spheres.append(np.hstack([coords, radii]))
-
                 colors = drawing.colors
-                if colors is not None and len(colors) == len(sas):
+                if colors is None or len(colors) != len(sas):
+                    colors = np.full((len(sas), 4), 255, dtype=np.uint8)
+                if parent_positions is None or parent_positions.is_identity():
+                    all_spheres.append(np.hstack([coords0, radii]))
                     all_sphere_colors.append(colors)
                 else:
-                    all_sphere_colors.append(
-                        np.full((len(sas), 4), 255, dtype=np.uint8)
-                    )
+                    for p in parent_positions:
+                        rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
+                        trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
+                        all_spheres.append(np.hstack([(coords0 @ rot.T) + trans, radii]))
+                        all_sphere_colors.append(colors)
                 continue
 
             # Check for cylinder impostor (bond/pseudobond drawings have
@@ -960,94 +1108,92 @@ class PathTracePass(RenderPass):
             if hasattr(drawing, 'impostor_dashes'):
                 matrices = drawing.positions.opengl_matrices()
                 if matrices is not None and len(matrices) > 0:
-                    # Each 4x4 matrix transforms a unit cylinder (Z, -0.5..+0.5).
-                    # Column 3 row 0-2 = translation (center).
-                    # Column 2 row 0-2 = Z axis (cylinder direction * length).
-                    # Column 0 row 0-2 length = radius.
-                    # The W components of each column carry the second atom
-                    # color as floats that encode packed RGBA bytes.
+                    parent_positions = (
+                        drawing.parent.get_scene_positions(displayed_only=True)
+                        if drawing.parent is not None else None
+                    )
+                    if parent_positions is not None and len(parent_positions) == 0:
+                        continue
                     n = len(matrices)
                     dashes = getattr(drawing, 'impostor_dashes', 0)
-                    cyl_data = np.empty((n, 8), dtype=np.float32)
-
-                    center = matrices[:, 3, :3]
+                    center0 = matrices[:, 3, :3]
                     half_axis = 0.5 * matrices[:, 2, :3]
-                    p0 = center - half_axis
-                    p1 = center + half_axis
-                    if parent_rot is not None:
-                        p0 = (p0 @ parent_rot.T) + parent_trans
-                        p1 = (p1 @ parent_rot.T) + parent_trans
+                    p0_base = center0 - half_axis
+                    p1_base = center0 + half_axis
+                    radii_cyl = 0.995 * np.linalg.norm(matrices[:, 0, :3], axis=1)
 
-                    cyl_data[:, :3] = p0
-                    # Shrink the bond radius slightly so the cylinder
-                    # surface doesn't protrude past the atom sphere at
-                    # the junction.
-                    cyl_data[:, 3] = 0.995 * np.linalg.norm(
-                        matrices[:, 0, :3], axis=1)
-                    cyl_data[:, 4:7] = p1
-                    # Pack dash count into the unused .w of p1.
-                    cyl_data[:, 7] = float(dashes)
-
-                    all_cyls.append(cyl_data)
-
-                    # Cylinder colors: two RGBA8 colors per cylinder packed
-                    # into a single 8-byte row (color1, color2).
                     colors = drawing.colors
                     if colors is None or len(colors) != n:
                         colors = np.full((n, 4), 200, dtype=np.uint8)
-
-                    # Extract second-atom color from the W column of the
-                    # instance matrix.  The values are floats in 0.0–1.0.
-                    color2_floats = matrices[:, :4, 3]  # shape (n, 4)
+                    color2_floats = matrices[:, :4, 3]
                     color2 = np.clip(color2_floats * 255.0, 0, 255).astype(np.uint8)
-
-                    # Interleave: [color1_0, color2_0, color1_1, color2_1, ...]
                     paired = np.empty((n, 2, 4), dtype=np.uint8)
                     paired[:, 0, :] = colors
                     paired[:, 1, :] = color2
-                    all_cyl_colors.append(paired.reshape(n * 2, 4))
+                    paired_flat = paired.reshape(n * 2, 4)
+
+                    transforms = (
+                        [None] if (parent_positions is None or parent_positions.is_identity())
+                        else list(parent_positions)
+                    )
+                    for p in transforms:
+                        if p is not None:
+                            rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
+                            trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
+                            p0 = (p0_base @ rot.T) + trans
+                            p1 = (p1_base @ rot.T) + trans
+                        else:
+                            p0, p1 = p0_base, p1_base
+                        cyl_data = np.empty((n, 8), dtype=np.float32)
+                        cyl_data[:, :3] = p0
+                        cyl_data[:, 3] = radii_cyl
+                        cyl_data[:, 4:7] = p1
+                        cyl_data[:, 7] = float(dashes)
+                        all_cyls.append(cyl_data)
+                        all_cyl_colors.append(paired_flat)
                 continue
 
             # Check for triangle mesh drawing (e.g. SNFG sugar symbols).
             verts = drawing.vertices
-            tris = drawing.triangles
+            tris = getattr(drawing, 'masked_triangles', drawing.triangles)
             if verts is None or tris is None:
                 continue
             if len(verts) == 0 or len(tris) == 0:
                 continue
 
-            verts = np.asarray(verts, dtype=np.float64)
-            if parent_rot is not None:
-                verts = (verts @ parent_rot.T) + parent_trans
+            mesh_positions = drawing.get_scene_positions(displayed_only=True)
+            if len(mesh_positions) == 0:
+                continue
 
-            # Flatten triangles into per-triangle vertex data.
-            # Layout: 12 floats per triangle (3 × vec4, w=0 padding).
+            verts_base = np.asarray(verts, dtype=np.float64)
             idx = np.asarray(tris, dtype=np.int32)
             n_tri = len(idx)
-            tri_verts = verts[idx]  # (n_tri, 3, 3)
-            tri_data = np.zeros((n_tri, 12), dtype=np.float32)
-            tri_data[:, 0:3] = tri_verts[:, 0, :]
-            # tri_data[:, 3] = 0  (padding)
-            tri_data[:, 4:7] = tri_verts[:, 1, :]
-            # tri_data[:, 7] = 0
-            tri_data[:, 8:11] = tri_verts[:, 2, :]
-            # tri_data[:, 11] = 0
-            all_tris.append(tri_data)
-
-            # Per-triangle color: use vertex color of the first vertex
-            # of each triangle, or the drawing's single color.
             vc = drawing.vertex_colors
             if vc is not None and len(vc) == len(drawing.vertices):
-                tri_colors = np.asarray(vc, dtype=np.uint8)[idx[:, 0]]
+                base_tri_colors = np.asarray(vc, dtype=np.uint8)[idx[:, 0]]
             else:
                 c = drawing.colors
                 if c is not None and len(c) > 0:
-                    tri_colors = np.tile(
+                    base_tri_colors = np.tile(
                         np.asarray(c[0], dtype=np.uint8), (n_tri, 1)
                     )
                 else:
-                    tri_colors = np.full((n_tri, 4), 200, dtype=np.uint8)
-            all_tri_colors.append(tri_colors)
+                    base_tri_colors = np.full((n_tri, 4), 200, dtype=np.uint8)
+
+            for p in mesh_positions:
+                if p.is_identity():
+                    v = verts_base
+                else:
+                    rot = np.asarray(p.matrix[:3, :3], dtype=np.float64)
+                    trans = np.asarray(p.matrix[:3, 3], dtype=np.float64)
+                    v = (verts_base @ rot.T) + trans
+                tri_verts = v[idx]  # (n_tri, 3, 3)
+                tri_data = np.zeros((n_tri, 12), dtype=np.float32)
+                tri_data[:, 0:3] = tri_verts[:, 0, :]
+                tri_data[:, 4:7] = tri_verts[:, 1, :]
+                tri_data[:, 8:11] = tri_verts[:, 2, :]
+                all_tris.append(tri_data)
+                all_tri_colors.append(base_tri_colors)
 
         sphere_data = (np.vstack(all_spheres).astype(np.float32)
                        if all_spheres else None)

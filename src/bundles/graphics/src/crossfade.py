@@ -55,7 +55,13 @@ class CrossFade(Drawing):
             self.rgba = v.movie_image_rgba # Recording a movie.  Use its last image.
         else:
             v.render.make_current()
-            self.rgba = v.frame_buffer_rgba()
+            try:
+                self.rgba = v.frame_buffer_rgba()
+            except ValueError:
+                # Explicit backends keep swapchain readback disabled until needed;
+                # render the current view once offscreen to seed the crossfade.
+                w, h = v.render.render_size()
+                self.rgba = v.image_rgba(w, h)
 
         # Make textured square surface piece
         from .drawing import rgba_drawing
@@ -107,6 +113,8 @@ class MotionBlur(Drawing):
         has_graphics = viewer.render is not None
         if not has_graphics:
             raise LimitationError("Unable to do motion blur without rendering images")
+        if hasattr(viewer.render, 'set_screen_readback'):
+            viewer.render.set_screen_readback(True)
         self.capture_image()
 
     def draw(self, renderer, draw_pass):
@@ -122,8 +130,19 @@ class MotionBlur(Drawing):
         # Capture current image
         v = self.viewer
         w, h = v.window_size
-        v.render.make_current()
-        rgba = v.frame_buffer_rgba()
+        # On explicit backends like Vulkan, capture_image runs mid-frame inside
+        # draw_overlays(); calling make_current() there would prematurely end
+        # and present the active frame.
+        if not getattr(v.render, "_in_frame", False):
+            v.render.make_current()
+        try:
+            rgba = v.frame_buffer_rgba()
+        except ValueError:
+            if self.rgba is None and not getattr(v.render, "_in_frame", False):
+                w, h = v.render.render_size()
+                rgba = v.image_rgba(w, h)
+            else:
+                return False
 
         if self.rgba is None:
             self.rgba = rgba
@@ -152,4 +171,8 @@ class MotionBlur(Drawing):
         return True
 
     def delete(self):
+        v = getattr(self, 'viewer', None)
+        r = getattr(v, 'render', None) if v is not None else None
+        if r is not None and hasattr(r, 'set_screen_readback'):
+            r.set_screen_readback(False)
         Drawing.delete(self)

@@ -163,9 +163,18 @@ class RenderGraph:
 
         # A Vulkan submission's presentation mode is fixed at begin_frame.
         # Select every camera's first target before shadows can open it.
+        # Cameras whose set_render_target also mutates per-view lighting
+        # (CubeMapCamera) expose prepare_vulkan_target so shadow maps still
+        # render with unrotated scene lights before view 0 begins.
         first_target_prepared = getattr(r, "backend_name", None) == "vulkan"
+        prepared_target_only = False
         if first_target_prepared:
-            camera.set_render_target(0, r)
+            prepare_target = getattr(camera, "prepare_vulkan_target", None)
+            if prepare_target is not None:
+                prepare_target(r)
+                prepared_target_only = True
+            else:
+                camera.set_render_target(0, r)
             # Room-camera and other framebuffer textures must transition
             # before a render pass starts; a transition during texture bind
             # would end the pass in the middle of drawing the scene.
@@ -196,7 +205,7 @@ class RenderGraph:
         # Per-view passes.
         for vnum in range(camera.number_of_views()):
             ctx.view_num = vnum
-            if not (first_target_prepared and vnum == 0):
+            if not (first_target_prepared and not prepared_target_only and vnum == 0):
                 camera.set_render_target(vnum, r)
 
             if ctx.no_drawings:

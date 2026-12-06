@@ -133,6 +133,13 @@ class View:
         rg = getattr(self, "_render_graph", None)
         self.camera.release_graphics_resources()
         if rg is not None:
+            for p in getattr(rg, "_pre_view_passes", ()) + getattr(rg, "_per_view_passes", ()) + getattr(rg, "_post_view_passes", ()):
+                release = getattr(p, "release_resources", None)
+                if release is not None:
+                    try:
+                        release(r)
+                    except Exception:
+                        pass
             # Resource pool textures were allocated against the outgoing
             # backend; delete them while the old context is still alive so
             # the next backend's pool starts empty.
@@ -212,7 +219,7 @@ class View:
                 graphics_context.graphics_device = device
                 graphics_context.backend_name = backend.name
             window = getattr(graphics_context, "window", None)
-            if window is None:
+            if window is None and not getattr(graphics_context, "headless", False):
                 raise ValueError("Graphics context has no presentation window")
             device.create_endpoint(self, window)
         elif hasattr(r, "opengl_context") and graphics_context is r.opengl_context:

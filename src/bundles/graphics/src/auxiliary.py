@@ -19,9 +19,13 @@ def configure_window_surface(window, render):
     device = getattr(render.opengl_context, "graphics_device", None)
     if device is not None:
         device.configure_surface(window)
-        set_target_window = getattr(render, "set_target_window", None)
-        if set_target_window is not None:
-            set_target_window(window)
+        # Never overwrite the primary renderer's target window (e.g. when an
+        # auxiliary display like LookingGlass configures its own window using
+        # main_view.render).
+        if device.primary_renderer is not render:
+            set_target_window = getattr(render, "set_target_window", None)
+            if set_target_window is not None:
+                set_target_window(window)
         return
 
     # Compatibility for contexts created outside the RAL.
@@ -38,9 +42,10 @@ def configure_window_surface(window, render):
     else:
         window.setSurfaceType(QSurface.SurfaceType.OpenGLSurface)
 
-    set_target_window = getattr(render, "set_target_window", None)
-    if set_target_window is not None:
-        set_target_window(window)
+    if getattr(context, "_primary_render", None) is not render:
+        set_target_window = getattr(render, "set_target_window", None)
+        if set_target_window is not None:
+            set_target_window(window)
 
 
 def create_window_container(window, parent, render):

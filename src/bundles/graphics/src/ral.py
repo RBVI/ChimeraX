@@ -342,24 +342,24 @@ class RenderEndpoint:
     def retarget(self):
         """Target this endpoint's surface and return the previous surface."""
 
-        target = getattr(self.renderer, "set_target_window", None)
-        if target is not None:
-            return target(self.surface)
         shared = getattr(self.renderer, "use_shared_context", None)
         if shared is not None:
             return shared(self.surface)
+        target = getattr(self.renderer, "set_target_window", None)
+        if target is not None:
+            return target(self.surface)
         return None
 
     def restore(self, previous_surface):
         if previous_surface is None:
             return
-        target = getattr(self.renderer, "set_target_window", None)
-        if target is not None:
-            target(previous_surface)
-            return
         shared = getattr(self.renderer, "use_shared_context", None)
         if shared is not None:
             shared(previous_surface)
+            return
+        target = getattr(self.renderer, "set_target_window", None)
+        if target is not None:
+            target(previous_surface)
 
     def draw(self, draw):
         with using_graphics_device(self.device):
@@ -509,8 +509,15 @@ class Texture:
         self.data = self._contiguous(data)
         self.size = self._size_from_data(self.data, self.dimension)
         self._initialization = None
-        self._revision += 1
         device = current_graphics_device(required=False)
+        if device is not None and getattr(device.backend, "name", None) == "vulkan":
+            # Update the existing VulkanTexture in place instead of bumping
+            # _revision (which would destroy and recreate the VkImage).
+            existing = device.resources.get(self, "texture", self._revision)
+            if existing is not None:
+                existing.reload_texture(self.data, now=now)
+                return
+        self._revision += 1
         if now and device is not None:
             native = self._native(device)
             native.reload_texture(self.data, now=True)
@@ -552,9 +559,12 @@ class Texture:
         current = current_graphics_device(required=False)
         if current is not None:
             current.resources.release(self, "texture")
-        # Other devices retain their native object until their cache is
-        # cleared. Destroying an OpenGL object from the wrong current
-        # context is invalid, so eager cross-device deletion is unsafe.
+        # Non-current OpenGL devices cannot destroy objects without their
+        # context current, but explicit Vulkan devices can safely queue
+        # deferred texture deletion from anywhere on the main thread.
+        for dev in tuple(self._devices):
+            if dev is not current and getattr(dev.backend, "name", None) == "vulkan":
+                dev.resources.release(self, "texture")
         self.data = None
         self._deleted = True
 
@@ -588,6 +598,8 @@ _COMMON_FEATURES = frozenset(
 
 def _surface_type(name):
     def configure(window, context):
+        if window is None:
+            return
         import sys
         from Qt.QtGui import QSurface
 
@@ -688,7 +700,7 @@ def _vulkan_backend():
     def create_renderer(context, window):
         from .vulkan import VulkanRender
 
-        return VulkanRender(context)
+        return VulkanRender(context, window=window)
 
     def create_texture(device, texture):
         from .vulkan import VulkanTexture

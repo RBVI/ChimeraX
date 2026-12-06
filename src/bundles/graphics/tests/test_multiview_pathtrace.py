@@ -18,14 +18,14 @@ def test_pathtrace_runs_for_single_view_camera():
     assert PathTracePass().enabled(_context(1))
 
 
-def test_pathtrace_falls_back_to_raster_for_multiview_camera():
-    assert not PathTracePass().enabled(_context(6))
+def test_pathtrace_runs_for_multiview_camera():
+    assert PathTracePass().enabled(_context(6))
 
 
-def test_rtao_falls_back_to_raster_for_multiview_camera():
+def test_rtao_runs_for_multiview_camera():
     context = _context(6)
     context.renderer.lighting.rtao = 1
-    assert not RTAOPass().enabled(context)
+    assert RTAOPass().enabled(context)
 
 
 def test_vulkan_cube_faces_are_separate_submissions():

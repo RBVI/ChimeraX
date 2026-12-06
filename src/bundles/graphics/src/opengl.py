@@ -1627,6 +1627,15 @@ class Render:
     def finish_rendering(self):
         GL.glFinish()
 
+    def max_point_size(self):
+        return float(GL.glGetIntegerv(GL.GL_POINT_SIZE_RANGE)[1])
+
+    def set_point_size(self, size):
+        GL.glPointSize(float(size))
+
+    def set_line_width(self, width):
+        GL.glLineWidth(float(width))
+
     def draw_volume_raycast(self, drawing, draw_pass):
         """Issue a volume-raycast draw of `drawing`'s bounding box.
 
@@ -3849,6 +3858,8 @@ class OffScreenRenderingContext:
     OpenGL context without a window, made with EGL.  It renders on a graphics card
     when the driver offers one, otherwise with Mesa's software renderer.
     '''
+
+    headless = True
 
     def __init__(self, width=512, height=512):
         self.width = width

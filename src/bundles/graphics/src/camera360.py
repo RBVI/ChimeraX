@@ -77,6 +77,11 @@ class CubeMapCamera(Camera):
         # if camera is in a pocket surrounded by atoms, a typical 360 camera scenario.
         render.enable_capabilities &= ~render.SHADER_DEPTH_CUE
 
+    def prepare_vulkan_target(self, render):
+        '''Activate face 0's Vulkan offscreen target before pre-view passes
+        (such as shadow maps) without rotating scene light directions yet.'''
+        self._set_vulkan_face_target(0, render, 6)
+
     def set_render_target(self, view_num, render):
         '''Set the OpenGL drawing buffer and viewport to render the scene.'''
         if hasattr(render, '_vulkan'):
@@ -88,6 +93,11 @@ class CubeMapCamera(Camera):
             render.push_framebuffer(fb)
         fb.set_cubemap_face(view_num)
         _adjust_light_directions(render, self._view_rotations[view_num])
+
+    def abort_rendering(self, render):
+        if hasattr(render.lighting, '_original_key_light_direction'):
+            _adjust_light_directions(render)
+        super().abort_rendering(render)
 
     def combine_rendered_camera_views(self, render):
         '''Render the cube map using a projection.'''
@@ -150,6 +160,9 @@ class CubeMapCamera(Camera):
     def _set_vulkan_face_target(self, view_num, render, count):
         """Finish one Vulkan submission before starting the next cube face."""
         framebuffers = self._vulkan_cube_face_framebuffers(render, count)
+        cur_fb = getattr(render, 'current_framebuffer', lambda: None)()
+        if view_num == 0 and cur_fb is framebuffers[0]:
+            return
         if view_num > 0:
             # A cube face is a complete offscreen image.  Submitting each face
             # independently prevents render/RT resources from six or twelve
@@ -429,6 +442,11 @@ class Stereo360Camera(CubeMapCamera):
 
     def clear_special_render_modes(self, render):
         render.enable_capabilities &= ~render.SHADER_STEREO_360
+
+    def prepare_vulkan_target(self, render):
+        '''Activate face 0's Vulkan offscreen target before pre-view passes
+        (such as shadow maps) without rotating scene light directions yet.'''
+        self._set_vulkan_face_target(0, render, 12)
 
     def set_render_target(self, view_num, render):
         '''Set the OpenGL drawing buffer and viewport to render the scene.'''

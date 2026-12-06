@@ -56,6 +56,7 @@ def set_texture_class(cls):
     """Deprecated compatibility hook; texture selection is now per-device."""
     return None
 from .opengl import OffScreenRenderingContext, OpenGLContext
+from .vulkan import OffScreenVulkanContext
 from .opengl import remember_current_opengl_context, restore_current_opengl_context
 from .opengl import Render, OpenGLError, OpenGLVersionError
 

@@ -677,6 +677,19 @@ class Drawing:
                 oc = self._opaque_color_count
                 any_opaque = (oc > 0)
                 any_transparent = (oc < len(self._colors))
+                # Half-bond cylinder impostors pack atom-2 RGBA into row 3 of
+                # each instance matrix; account for atom-2 alpha too so
+                # opaque-to-transparent bonds are visited in both draw passes.
+                if getattr(self, "_use_impostor_cylinder", False):
+                    pos = self._positions
+                    if pos is not None and len(pos) > 0:
+                        mats = pos.opengl_matrices()
+                        if mats is not None and len(mats) > 0:
+                            a2 = mats[:, 3, 3]
+                            if not any_opaque and bool((a2 >= 0.99).any()):
+                                any_opaque = True
+                            if not any_transparent and bool((a2 < 0.99).any()):
+                                any_transparent = True
             else:
                 oc = self._opaque_vertex_color_count
                 any_opaque = (oc > 0)
@@ -1429,6 +1442,17 @@ class Drawing:
         for b in self._vertex_buffers:
             b.delete_buffer()
         self._vertex_buffers = []
+
+        vk_bufs = getattr(self, "_vk_buffers", None)
+        if vk_bufs:
+            try:
+                from chimerax.graphics import _vulkan
+                for handle in vk_bufs.values():
+                    if handle is not None:
+                        _vulkan.destroy_buffer(buffer=handle)
+            except Exception:
+                pass
+            self._vk_buffers = None
 
         for ds in (self._draw_shape, self._draw_highlight):
             if ds:
