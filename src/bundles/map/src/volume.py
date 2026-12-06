@@ -2307,7 +2307,8 @@ class VolumeSurface(Surface):
       self._surf_calc_thread = None
 
     try:
-      va, na, ta, hidden_edges = self._calculate_contour_surface(matrix, level, rendering_options)
+      va, na, ta, hidden_edges, new_vk_bufs = self._calculate_contour_surface_with_gpu(
+          matrix, level, rendering_options)
     except MemoryError:
       ses = v.session
       ses.warning('Ran out of memory contouring at level %.3g.\n' % level +
@@ -2318,7 +2319,7 @@ class VolumeSurface(Surface):
       v.message('Calculated %s surface, level %.3g, with %d triangles'
                    % (v.data.name, level, len(ta)), blank_after = 3.0)
 
-    self._set_surface(va, na, ta, hidden_edges)
+    self._set_surface(va, na, ta, hidden_edges, vk_buffers=new_vk_bufs)
     self._set_appearance(rendering_options)
 
   # ---------------------------------------------------------------------------
@@ -2366,7 +2367,7 @@ class VolumeSurface(Surface):
       return
 
     va, na, ta, hidden_edges, matrix, level, rendering_options = result
-    self._set_surface(va, na, ta, hidden_edges)
+    self._set_surface(va, na, ta, hidden_edges, vk_buffers=None)
     self._set_appearance(rendering_options)
 
     show_status = (matrix.size >= self._min_status_message_voxels)
@@ -2378,12 +2379,19 @@ class VolumeSurface(Surface):
   # ---------------------------------------------------------------------------
   #
   def _calculate_contour_surface_threaded(self, matrix, level, rendering_options):
-    va, na, ta, hidden_edges = self._calculate_contour_surface(matrix,level, rendering_options)
+    va, na, ta, hidden_edges, _ = self._calculate_contour_surface_with_gpu(
+        matrix, level, rendering_options, allow_gpu=False)
     return va, na, ta, hidden_edges, matrix, level, rendering_options
 
   # ---------------------------------------------------------------------------
   #
   def _calculate_contour_surface(self, matrix, level, rendering_options):
+    va, na, ta, hidden_edges, _ = self._calculate_contour_surface_with_gpu(
+        matrix, level, rendering_options, allow_gpu=False)
+    return va, na, ta, hidden_edges
+
+  def _calculate_contour_surface_with_gpu(self, matrix, level, rendering_options,
+                                          allow_gpu=True):
 
     # _map contour code does not handle single data planes.
     # Handle these by stacking two planes on top of each other.
@@ -2392,10 +2400,10 @@ class VolumeSurface(Surface):
       for a in plane_axis:
         matrix = matrix.repeat(2, axis = a)
 
-    # Try zero-copy GPU path: flying edges writes directly into VMA-mapped
-    # GPU memory, skipping the numpy intermediate allocation.
+    # Try zero-copy GPU path on the main thread only (Vulkan context/VMA
+    # buffers are not thread-safe for unsynchronized worker-thread calls).
     gpu_bufs = None
-    if rendering_options.surface_algorithm == 'flyingEdges':
+    if allow_gpu and rendering_options.surface_algorithm == 'flyingEdges':
       gpu_bufs = self._try_gpu_contour(matrix, level, rendering_options)
 
     if gpu_bufs is not None:
@@ -2417,22 +2425,10 @@ class VolumeSurface(Surface):
     va, na, ta, hidden_edges = self._adjust_surface_geometry(varray, narray, tarray,
                                                              rendering_options, level)
 
-    # Release any previous zero-copy GPU buffers before replacing them.
-    old_vk_bufs = getattr(self, '_vk_buffers', None)
-    if old_vk_bufs:
-      try:
-        from chimerax.graphics import _vulkan
-        for handle in old_vk_bufs.values():
-          if handle is not None:
-            _vulkan.destroy_buffer(buffer=handle)
-      except Exception:
-        pass
-      self._vk_buffers = None
-
-    # Stash GPU buffer handles only if _adjust_surface_geometry kept the same
+    # Keep GPU buffer handles only if _adjust_surface_geometry kept the same
     # underlying arrays (subdivide_surface replaces them with larger arrays).
     if vbuf is not None and va is varray and na is narray and ta is tarray:
-      self._vk_buffers = {'vertices': vbuf, 'normals': nbuf, 'indices': ibuf}
+      new_vk_bufs = {'vertices': vbuf, 'normals': nbuf, 'indices': ibuf}
     else:
       if vbuf is not None:
         try:
@@ -2442,12 +2438,15 @@ class VolumeSurface(Surface):
               _vulkan.destroy_buffer(buffer=handle)
         except Exception:
           pass
-      self._vk_buffers = None
+      new_vk_bufs = None
 
-    return va, na, ta, hidden_edges
+    return va, na, ta, hidden_edges, new_vk_bufs
 
   def _try_gpu_contour(self, matrix, level, rendering_options):
-    """Attempt zero-copy contour directly into GPU buffers."""
+    """Attempt zero-copy contour directly into GPU buffers (main thread only)."""
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+      return None
     try:
       v = self.volume
       renderer = v.session.main_view.render
@@ -2505,9 +2504,21 @@ class VolumeSurface(Surface):
 
   # ---------------------------------------------------------------------------
   #
-  def _set_surface(self, va, na, ta, hidden_edges):
+  def _set_surface(self, va, na, ta, hidden_edges, vk_buffers=None):
 
+    old_vk_bufs = getattr(self, '_vk_buffers', None)
+    # Replace Drawing's geometry views BEFORE destroying old mapped GPU buffers
+    # so no live numpy array ever aliases unmapped VMA memory.
     self.set_geometry(va, na, ta, edge_mask = hidden_edges)
+    self._vk_buffers = vk_buffers
+    if old_vk_bufs:
+      try:
+        from chimerax.graphics import _vulkan
+        for handle in old_vk_bufs.values():
+          if handle is not None:
+            _vulkan.destroy_buffer(buffer=handle)
+      except Exception:
+        pass
 
     # TODO: Clip cap offset for different contour levels is not related to voxel size.
     v = self.volume

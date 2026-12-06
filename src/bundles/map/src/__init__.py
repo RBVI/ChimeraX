@@ -60,6 +60,7 @@ def contour_surface_to_gpu(data, threshold, renderer, cap_faces=True):
     from ._flying_edges import create_surface, generate_surface, destroy_surface
 
     handle, nv, nt = create_surface(data, threshold, cap_faces=cap_faces)
+    vbuf = nbuf = ibuf = None
     try:
         vbytes = int(nv) * 3 * 4   # float32 xyz
         nbytes = int(nv) * 3 * 4   # float32 normals
@@ -71,6 +72,15 @@ def contour_surface_to_gpu(data, threshold, renderer, cap_faces=True):
 
         generate_surface(handle=handle, vertex_ptr=vptr,
                          triangle_ptr=iptr, normal_ptr=nptr)
+    except Exception:
+        destroy = getattr(renderer, "destroy_data_buffer", None)
+        for buf in (vbuf, nbuf, ibuf):
+            if buf is not None and destroy is not None:
+                try:
+                    destroy(buf)
+                except Exception:
+                    pass
+        raise
     finally:
         destroy_surface(handle)
 

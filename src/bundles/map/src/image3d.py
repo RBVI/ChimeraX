@@ -1045,6 +1045,23 @@ class Image3d(Model):
 
     # ---------------------------------------------------------------------------
     #
+    def release_graphics_resources(self):
+        Drawing.release_graphics_resources(self)
+        bd = getattr(self, "_backing_drawing", None)
+        if bd is not None:
+            bd.release_graphics_resources()
+        bi = getattr(self, "_blend_image", None)
+        if bi is not None and self is bi.master_image:
+            bi.release_graphics_resources()
+
+    def graphics_context_changed(self):
+        for d in self.child_drawings():
+            if hasattr(d, "_update_colors"):
+                d._update_colors = True
+            if hasattr(d, "_textures") and isinstance(d._textures, dict):
+                d._textures.clear()
+                d.multitexture = None
+
     def _draw_backing(self, renderer):
         bcolor = self._rendering_options.backing_color
         if bcolor is None or tuple(self.session.main_view.background_color) == tuple(
@@ -1341,7 +1358,8 @@ class VolumeRaycastDrawing(Drawing):
             # if it just was used for blending. So make sure context is current here.
             # TODO: Need more general way to assure textures always deleted with context current.
             r = self._image_render._session.main_view.render
-            r.make_current()
+            if r is not None and not getattr(r, '_in_frame', False):
+                r.make_current()
             tex.delete_texture()
             self.texture = None
         self.parent.remove_drawing(self)
@@ -1588,7 +1606,8 @@ class Texture2dPlanes(PlanesDrawing):
             # if it just was used for blending. So make sure context is current here.
             # TODO: Need more general way to assure textures always deleted with context current.
             r = self._image_render._session.main_view.render
-            r.make_current()
+            if r is not None and not getattr(r, '_in_frame', False):
+                r.make_current()
             for t in tex.values():
                 t.delete_texture()
             tex.clear()
@@ -1799,7 +1818,8 @@ class Texture3dPlanes(PlanesDrawing):
             # if it just was used for blending. So make sure context is current here.
             # TODO: Need more general way to assure textures always deleted with context current.
             r = self._image_render._session.main_view.render
-            r.make_current()
+            if r is not None and not getattr(r, '_in_frame', False):
+                r.make_current()
             tex.delete_texture()
             self.texture = None
         self.parent.remove_drawing(self)
