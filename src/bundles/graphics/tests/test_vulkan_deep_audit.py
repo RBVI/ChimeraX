@@ -784,3 +784,45 @@ def test_motion_blur_context_change_and_nogui_commands():
     assert logs == ["Current graphics backend: none"]
     with pytest.raises(UserError):
         graphics_backend(fake_session, "vulkan")
+
+
+def test_view_release_graphics_context_and_delete_with_real_render_graph():
+    from chimerax.graphics.view import View
+    from chimerax.graphics.render_graph import RenderGraph, RenderPass
+
+    released = []
+
+    class _TrackedPass(RenderPass):
+        def __init__(self, name):
+            self.name = name
+
+        def execute(self, ctx):
+            pass
+
+        def release_resources(self, renderer):
+            released.append((self.name, renderer))
+
+    for method_name in ("release_graphics_context", "delete"):
+        released.clear()
+        rg = RenderGraph()
+        rg.add_pre_view(_TrackedPass("pre"))
+        rg.add_per_view(_TrackedPass("per"))
+        destroyed_tex = []
+        rg.resources.put("shadow_depth", "fake_depth_tex", width=64, height=64)
+
+        v = View.__new__(View)
+        fake_r = SimpleNamespace(
+            destroy_depth_texture=lambda tex: destroyed_tex.append(tex),
+            delete=lambda: None,
+        )
+        v._render = fake_r
+        v._render_graph = rg
+        v._render_endpoint = None
+        v._camera = SimpleNamespace(release_graphics_resources=lambda: None)
+        v.drawing = SimpleNamespace(release_graphics_resources=lambda: None)
+        v._overlays = []
+
+        getattr(v, method_name)()
+        assert released == [("pre", fake_r), ("per", fake_r)]
+        assert destroyed_tex == ["fake_depth_tex"]
+        assert not hasattr(v, "_render_graph")

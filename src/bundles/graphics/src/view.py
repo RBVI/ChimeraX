@@ -111,36 +111,44 @@ class View:
         self._update_center_of_rotation = False
         self._center_of_rotation_method = "front center"
 
-    def delete(self):
-        r = self._render
-        self.camera.release_graphics_resources()
+    def _release_render_graph(self, r):
         rg = getattr(self, "_render_graph", None)
-        if rg is not None:
-            for p in (getattr(rg, "_pre_view_passes", ())
-                      + getattr(rg, "_per_view_passes", ())
-                      + getattr(rg, "_post_view_passes", ())):
+        if rg is None:
+            return
+        for attr in ("_pre_view_passes", "_per_view_passes", "_post_view_passes"):
+            for p in getattr(rg, attr, ()):
                 release = getattr(p, "release_resources", None)
                 if release is not None:
                     try:
                         release(r)
                     except Exception:
                         pass
-            for name in list(rg.resources._entries.keys()):
-                tex = rg.resources.remove(name)
-                if tex is None:
+        # Resource pool textures were allocated against the outgoing
+        # backend; delete them while the old context is still alive so
+        # the next backend's pool starts empty.
+        for name in list(rg.resources._entries.keys()):
+            tex = rg.resources.remove(name)
+            if tex is None:
+                continue
+            if r is not None and hasattr(r, "destroy_depth_texture"):
+                try:
+                    r.destroy_depth_texture(tex)
                     continue
-                if r is not None and hasattr(r, "destroy_depth_texture"):
-                    try:
-                        r.destroy_depth_texture(tex)
-                        continue
-                    except Exception:
-                        pass
-                if hasattr(tex, "delete_texture"):
-                    try:
-                        tex.delete_texture()
-                    except Exception:
-                        pass
-            del self._render_graph
+                except Exception:
+                    pass
+            if hasattr(tex, "delete_texture"):
+                try:
+                    tex.delete_texture()
+                except Exception:
+                    pass
+        # _draw_scene rebuilds the graph only when the attribute is
+        # missing (hasattr check), so delete rather than nil.
+        del self._render_graph
+
+    def delete(self):
+        r = self._render
+        self.camera.release_graphics_resources()
+        self._release_render_graph(r)
         endpoint = self._render_endpoint
         if endpoint is not None:
             endpoint.close()
@@ -158,37 +166,8 @@ class View:
         it to the new backend.
         '''
         r = self._render
-        rg = getattr(self, "_render_graph", None)
         self.camera.release_graphics_resources()
-        if rg is not None:
-            for p in getattr(rg, "_pre_view_passes", ()) + getattr(rg, "_per_view_passes", ()) + getattr(rg, "_post_view_passes", ()):
-                release = getattr(p, "release_resources", None)
-                if release is not None:
-                    try:
-                        release(r)
-                    except Exception:
-                        pass
-            # Resource pool textures were allocated against the outgoing
-            # backend; delete them while the old context is still alive so
-            # the next backend's pool starts empty.
-            for name in list(rg.resources._entries.keys()):
-                tex = rg.resources.remove(name)
-                if tex is None:
-                    continue
-                if r is not None and hasattr(r, "destroy_depth_texture"):
-                    try:
-                        r.destroy_depth_texture(tex)
-                        continue
-                    except Exception:
-                        pass
-                if hasattr(tex, "delete_texture"):
-                    try:
-                        tex.delete_texture()
-                    except Exception:
-                        pass
-            # _draw_scene rebuilds the graph only when the attribute is
-            # missing (hasattr check), so delete rather than nil.
-            del self._render_graph
+        self._release_render_graph(r)
         endpoint = self._render_endpoint
         if endpoint is not None:
             try:
