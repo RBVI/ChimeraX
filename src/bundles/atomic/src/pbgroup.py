@@ -264,7 +264,7 @@ class PseudobondGroup(PseudobondGroupData, Model):
 
     def update_cylinder_sides(self):
         d = self._pbond_drawing
-        if d is None:
+        if d is None or getattr(d, '_use_impostor_cylinder', False):
             return False
         sides = self._cylinder_sides
         if sides == getattr(d, '_current_cylinder_sides', None):

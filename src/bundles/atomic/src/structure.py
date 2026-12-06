@@ -677,9 +677,10 @@ class Structure(Model, StructureData):
             # Set translation to bond midpoint
             matrices[:, 3, :3] = 0.5 * (xyz1 + xyz2)
 
-            # Pack atom2 color into bottom row of each matrix (row 3)
-            # OpenGL array layout: matrices[instance, column, row]
-            c1, c2 = ba1.colors, ba2.colors  # Nx4 RGBA uint8
+            # Pack half-bond colors: first N = atom1 side, second N = atom2 side.
+            # Using bonds.half_colors respects custom per-bond colors (halfbond=False).
+            hc = bonds.half_colors  # 2N x 4 RGBA uint8
+            c1, c2 = hc[:n], hc[n:]
             matrices[:, 0, 3] = c2[:, 0] / 255.0
             matrices[:, 1, 3] = c2[:, 1] / 255.0
             matrices[:, 2, 3] = c2[:, 2] / 255.0
@@ -1490,7 +1491,7 @@ class BondsDrawing(Drawing):
         ba1, ba2 = bonds.atoms
         cyl_info = _halfbond_cylinder_x3d(ba1.effective_coords, ba2.effective_coords, bonds.radii)
         tab = ' ' * indent
-        for ci, c in zip(cyl_info, self.colors):
+        for ci, c in zip(cyl_info, bonds.half_colors):
             h = ci[0]
             r = ci[1]
             rot = ci[2:6]
