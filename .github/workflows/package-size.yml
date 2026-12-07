@@ -132,8 +132,123 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  measure-windows:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'package-size') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'package-size')
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [base, merge]
+    runs-on: windows-2022
+    concurrency:
+      group: package-size-${{ github.event.number }}-windows-2022-${{ matrix.revision }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      BUILD_TYPE: daily
+      NO_DOGFOODING: "1"
+      NO_PREBUILT: "1"
+      REPACK_PARMED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision == 'base' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gcc-objc mingw-w64-ucrt-x86_64-gcc-fortran rsync patch unzip openssh make mingw-w64-ucrt-x86_64-autotools
+      - uses: ./utils/ci/consolidated_cache
+        with:
+          platform: windows
+          architecture: x86_64
+          cache_key: ''
+      - name: Build Windows daily app
+        run: |
+          AUTOMATIC_DISCOVERY=1 . ./vsvars.sh && MAKEOPTS="-j$(nproc)" make -j"$(nproc)" install-rbvi
+          cp utils/build/windows/remove_pycache.py ChimeraX.app/bin/
+      - name: Build unsigned Windows daily installer
+        run: |
+          ./ChimeraX.app/bin/python.exe -B - <<'EOF'
+          import glob
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import subprocess
+          import urllib.request
+          from PIL import Image
+
+          root = Path.cwd().resolve()
+          app = root / "ChimeraX.app"
+
+          buildinfo = (app / "bin/Lib/site-packages/chimerax/core/buildinfo.py").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', buildinfo, re.MULTILINE)
+          if not m:
+              raise RuntimeError("Could not parse version from buildinfo.py")
+          version = m.group(1)
+
+          icon = Image.open(app / "bin/share/ChimeraX-icon512.png").convert("RGBA")
+          for size, name in ((192, "chimerax-wizard.bmp"), (48, "chimerax-wizard-small.bmp")):
+              icon.resize((size, size), Image.Resampling.LANCZOS).save(root / name, format="BMP")
+
+          vc_candidates = (
+              glob.glob(r"C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\v143\vc_redist.x64.exe")
+              + glob.glob(r"C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\vc_redist.x64.exe")
+          )
+          if vc_candidates:
+              vc_redist = vc_candidates[0]
+          else:
+              vc_redist = str(root / "vc_redist.x64.exe")
+              urllib.request.urlretrieve("https://aka.ms/vs/17/release/vc_redist.x64.exe", vc_redist)
+
+          iss_text = (root / "utils/build/windows/chimerax.iss.in").read_text(encoding="latin-1")
+          iss_text = (
+              iss_text
+              .replace("$(VERSION)", version)
+              .replace("$(BUILD_ROOT)", str(root))
+              .replace("$(HERE)", str(root))
+              .replace(
+                  r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC\v143\vc_redist.x64.exe",
+                  vc_redist,
+              )
+          )
+          iss_lines = [line for line in iss_text.splitlines(keepends=True) if "CODESIGN" not in line]
+          iss_path = root / "chimerax.iss"
+          iss_path.write_text("".join(iss_lines), encoding="latin-1")
+
+          iscc = next(
+              (
+                  p for p in (
+                      r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+                      r"C:\Program Files\Inno Setup 6\ISCC.exe",
+                      shutil.which("ISCC"),
+                      shutil.which("iscc"),
+                  )
+                  if p and os.path.isfile(p)
+              ),
+              None,
+          )
+          if iscc is None:
+              raise RuntimeError("Inno Setup compiler (ISCC.exe) not found")
+          subprocess.run([iscc, str(iss_path)], check=True)
+
+          installer = root / "chimerax-installer.exe"
+          (root / "package-bytes").write_text(f"{installer.stat().st_size}\n", encoding="utf-8")
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: size-windows-2022-${{ matrix.revision }}
+          path: package-bytes
+          if-no-files-found: error
+          overwrite: true
+
   report:
-    needs: [measure-ubuntu, measure-macos]
+    needs: [measure-ubuntu, measure-macos, measure-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
