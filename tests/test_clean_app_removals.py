@@ -363,10 +363,15 @@ def test_strip_windows_binaries_skips_signed_and_handles_locks(
     assert locked.read_bytes() == unstripped_bytes
     assert signed.read_bytes() == signed_bytes
     assert clean.read_bytes() == stripped_bytes
-    assert sorted(stripped_paths) == [
-        "locked.dll" + clean_app.STRIP_SUFFIX,
+    # Hard-linked openblas.dll / openblas_copy.dll must only be stripped once,
+    # regardless of which name os.walk() visits first.
+    assert len(stripped_paths) == 2
+    assert "locked.dll" + clean_app.STRIP_SUFFIX in stripped_paths
+    other = [p for p in stripped_paths if p != "locked.dll" + clean_app.STRIP_SUFFIX]
+    assert other[0] in {
         "openblas.dll" + clean_app.STRIP_SUFFIX,
-    ]
+        "openblas_copy.dll" + clean_app.STRIP_SUFFIX,
+    }
     assert not list(tmp_path.rglob("*" + clean_app.STRIP_SUFFIX))
 
 
