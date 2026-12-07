@@ -84,7 +84,7 @@ jobs:
         with:
           ref: ${{ matrix.revision == 'base' && github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
-      - uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7
+      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022
       - name: Set up macOS
         run: bash utils/set_up_macos.sh
       - uses: ./utils/ci/consolidated_cache
