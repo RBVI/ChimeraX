@@ -235,3 +235,158 @@ def test_strip_macos_binaries_preserves_exports_and_signatures(clean_app, tmp_pa
         assert subprocess.run(["codesign", "-v", str(lib)],
                               capture_output=True).returncode == 0
         assert not (lib.parent / (lib.name + clean_app.STRIP_SUFFIX)).exists()
+
+
+def _make_pe(machine=0x8664, pe32_plus=True, signed=False, num_symbols=0,
+             section_names=(), payload=b""):
+    import struct
+
+    dos = bytearray(64)
+    dos[:2] = b"MZ"
+    struct.pack_into("<I", dos, 60, 64)
+
+    opt_size = 240 if pe32_plus else 224
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x20B if pe32_plus else 0x10B)
+    rva_off, dd_off = (108, 112) if pe32_plus else (92, 96)
+    struct.pack_into("<I", opt, rva_off, 16)
+    if signed:
+        struct.pack_into("<II", opt, dd_off + 32, 0x1000, 256)
+
+    strtab = bytearray(4)
+    sec_table = bytearray()
+    for name in section_names:
+        sec = bytearray(40)
+        if len(name) <= 8:
+            sec[:len(name)] = name
+        else:
+            off = len(strtab)
+            strtab.extend(name + b"\x00")
+            ref = f"/{off}".encode()
+            sec[:len(ref)] = ref
+        sec_table.extend(sec)
+
+    body_start = 64 + 4 + 20 + opt_size + len(sec_table)
+    has_strtab = len(strtab) > 4
+    symtab_offset = body_start + len(payload) if (num_symbols or has_strtab) else 0
+    coff = struct.pack(
+        "<HHIIIHH",
+        machine,
+        len(section_names),
+        0,
+        symtab_offset,
+        num_symbols,
+        opt_size,
+        0x2002,
+    )
+    tail = payload
+    if symtab_offset:
+        tail += bytes(num_symbols * 18)
+        struct.pack_into("<I", strtab, 0, len(strtab))
+        tail += bytes(strtab)
+    return bytes(dos) + b"PE\0\0" + coff + bytes(opt) + bytes(sec_table) + tail
+
+
+def test_pe_info_detects_machine_signatures_and_debug_symbols(clean_app, tmp_path):
+    x64_clean = _write(tmp_path / "clean.dll", _make_pe(0x8664))
+    x86_signed = _write(tmp_path / "signed.dll", _make_pe(0x014C, pe32_plus=False, signed=True))
+    x64_symtab = _write(tmp_path / "symtab.dll", _make_pe(0x8664, num_symbols=10))
+    x64_dwarf = _write(tmp_path / "dwarf.dll", _make_pe(0x8664, section_names=(b".text", b".debug_info")))
+    arm64_short = _write(tmp_path / "short.dll", _make_pe(0xAA64, section_names=(b".stab",)))
+    not_pe = _write(tmp_path / "readme.txt", b"hello world")
+
+    assert clean_app.pe_info(str(x64_clean)) == (0x8664, False, False)
+    assert clean_app.pe_info(str(x86_signed)) == (0x014C, True, False)
+    assert clean_app.pe_info(str(x64_symtab)) == (0x8664, False, True)
+    assert clean_app.pe_info(str(x64_dwarf)) == (0x8664, False, True)
+    assert clean_app.pe_info(str(arm64_short)) == (0xAA64, False, True)
+    assert clean_app.pe_info(str(not_pe)) is None
+
+
+def test_remove_wrong_arch_windows_libs(clean_app, tmp_path):
+    sp = tmp_path
+    x86_dll = _write(sp / "openvr/win32/openvr_api.dll", _make_pe(0x014C, pe32_plus=False))
+    arm_pyd = _write(sp / "pkg/ext_arm64.pyd", _make_pe(0xAA64))
+    x64_dll = _write(sp / "openvr/win64/openvr_api.dll", _make_pe(0x8664))
+    x86_exe = _write(sp / "pip/_vendor/distlib/t32.exe", _make_pe(0x014C, pe32_plus=False))
+
+    freed = clean_app.remove_wrong_arch_windows_libs(str(sp), "AMD64")
+
+    assert freed == len(_make_pe(0x014C, pe32_plus=False)) + len(_make_pe(0xAA64))
+    assert not x86_dll.exists()
+    assert not (sp / "openvr/win32").exists()
+    assert not arm_pyd.exists()
+    assert x64_dll.exists()
+    assert x86_exe.exists()
+
+
+def test_strip_windows_binaries_skips_signed_and_handles_locks(
+        clean_app, tmp_path, monkeypatch):
+    import os
+
+    stripped_bytes = _make_pe(0x8664)
+    unstripped_bytes = _make_pe(0x8664, num_symbols=8, payload=b"S" * 128)
+    signed_bytes = _make_pe(0x8664, signed=True, num_symbols=8, payload=b"S" * 128)
+
+    target = _write(tmp_path / "lib/openblas.dll", unstripped_bytes)
+    hardlink = tmp_path / "lib/openblas_copy.dll"
+    os.link(target, hardlink)
+    locked = _write(tmp_path / "bin/locked.dll", unstripped_bytes)
+    signed = _write(tmp_path / "bin/signed.dll", signed_bytes)
+    clean = _write(tmp_path / "bin/clean.dll", stripped_bytes)
+
+    stripped_paths = []
+
+    def fake_run(cmd, **kw):
+        assert cmd[1] == "--strip-unneeded"
+        copy = Path(cmd[2])
+        stripped_paths.append(copy.name)
+        copy.write_bytes(stripped_bytes)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    real_replace = os.replace
+
+    def fake_replace(src, dst):
+        if Path(dst) == locked:
+            raise PermissionError("file in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setenv("STRIP", "/fake/strip")
+    monkeypatch.setattr(clean_app.subprocess, "run", fake_run)
+    monkeypatch.setattr(clean_app.os, "replace", fake_replace)
+
+    freed = clean_app.strip_windows_binaries(str(tmp_path))
+
+    assert freed == len(unstripped_bytes) - len(stripped_bytes)
+    assert target.read_bytes() == stripped_bytes
+    assert os.path.samefile(target, hardlink)
+    assert locked.read_bytes() == unstripped_bytes
+    assert signed.read_bytes() == signed_bytes
+    assert clean.read_bytes() == stripped_bytes
+    assert sorted(stripped_paths) == [
+        "locked.dll" + clean_app.STRIP_SUFFIX,
+        "openblas.dll" + clean_app.STRIP_SUFFIX,
+    ]
+    assert not list(tmp_path.rglob("*" + clean_app.STRIP_SUFFIX))
+
+
+def test_strip_windows_binaries_no_strip_tool(clean_app, tmp_path, monkeypatch):
+    monkeypatch.delenv("STRIP", raising=False)
+    monkeypatch.setattr(clean_app.shutil, "which", lambda _: None)
+    lib = _write(tmp_path / "a.dll", _make_pe(0x8664, num_symbols=4))
+    assert clean_app.strip_windows_binaries(str(tmp_path)) == 0
+    assert lib.exists()
+
+
+def test_remove_tkinter_matches_tcl9_windows_dll(clean_app, tmp_path):
+    dlls = tmp_path / "DLLs"
+    tk9 = _write(dlls / "tcl9tk90.dll")
+    tcl9 = _write(dlls / "tcl90.dll")
+    keep = _write(dlls / "libssl-3.dll")
+
+    freed = clean_app.remove_tkinter(str(tmp_path), str(tmp_path / "Lib"), str(tmp_path / "Scripts"))
+
+    assert freed == 32
+    assert not tk9.exists()
+    assert not tcl9.exists()
+    assert keep.exists()
