@@ -64,10 +64,13 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
             step.result()
     if sys.platform == "darwin":
         remove_wrong_arch_macos_libs(site_packages, platform.machine())
+    if sys.platform == "win32":
+        remove_wrong_arch_windows_libs(site_packages, platform.machine())
     # The binary scanner opens PDBs too; Windows cannot delete them while
     # another thread has them open.
     if sys.platform == "win32" and not keep_debug_info:
         remove_windows_debug_symbols(chimerax_root)
+        strip_windows_binaries(chimerax_root)
     # After remove_foreign_binaries, so other platforms' ELF files are gone
     if sys.platform == "linux" and not keep_debug_info:
         strip_debug_info(chimerax_root)
@@ -220,7 +223,7 @@ TK_EXTENSION = re.compile(r"_tkinter\b.*\.(so|pyd)$")
 # tcl9.0, tk9.0, itcl4.3.8, thread3.0.6 (macOS, Linux) and tcl86t.dll,
 # tk86t.dll (Windows, whose scripts are all in a tcl directory)
 TCL_LIBS = re.compile(r"(lib)?(tcl|tk|itcl|thread|tdbc\w*)\d.*")
-TCL_DLLS = re.compile(r"(tcl|tk)\d+t?\.dll", re.IGNORECASE)
+TCL_DLLS = re.compile(r"(tcl\d+)?(tcl|tk)\d+t?\.dll", re.IGNORECASE)
 
 
 def remove_tkinter(prefix, stdlib, scripts):
@@ -522,6 +525,67 @@ MACHO_MAGICS = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
 FAT_MACHO_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
 # ELF e_machine values for the architectures ChimeraX is built for
 ELF_MACHINES = {"x86_64": 62, "amd64": 62, "aarch64": 183, "arm64": 183}
+# PE COFF Machine values for the architectures ChimeraX is built for
+PE_MACHINES = {"x86_64": 0x8664, "amd64": 0x8664,
+               "arm64": 0xAA64, "aarch64": 0xAA64}
+PE_DEBUG_SECTIONS = (b".debug", b".zdebug", b".stab")
+
+
+def pe_info(path):
+    """Return (machine, is_signed, has_symbols_or_debug) for a PE binary,
+    or None if path is not a valid PE file."""
+    try:
+        with open(path, "rb") as f:
+            dos = f.read(64)
+            if len(dos) < 64 or not dos.startswith(b"MZ"):
+                return None
+            pe_offset = int.from_bytes(dos[60:64], "little")
+            f.seek(pe_offset)
+            if f.read(4) != b"PE\0\0":
+                return None
+            coff = f.read(20)
+            if len(coff) < 20:
+                return None
+            machine, num_sections, _, symtab_offset, num_symbols, \
+                opt_size, _ = struct.unpack("<HHIIIHH", coff)
+            opt = f.read(opt_size)
+            if len(opt) < opt_size:
+                return None
+            is_signed = False
+            if opt_size >= 2:
+                magic, = struct.unpack_from("<H", opt, 0)
+                if magic == 0x10B:      # PE32
+                    rva_off, dd_off = 92, 96
+                elif magic == 0x20B:    # PE32+
+                    rva_off, dd_off = 108, 112
+                else:
+                    rva_off = dd_off = None
+                if dd_off is not None and opt_size >= dd_off + 40:
+                    num_rva, = struct.unpack_from("<I", opt, rva_off)
+                    if num_rva > 4:
+                        _, cert_size = struct.unpack_from("<II", opt, dd_off + 32)
+                        is_signed = cert_size > 0
+            has_symbols_or_debug = symtab_offset != 0 and num_symbols > 0
+            if not has_symbols_or_debug and num_sections > 0:
+                sec_table = f.read(num_sections * 40)
+                if len(sec_table) < num_sections * 40:
+                    return None
+                strtab_offset = symtab_offset + num_symbols * 18 if symtab_offset else 0
+                for i in range(num_sections):
+                    name = sec_table[i * 40:i * 40 + 8].rstrip(b"\x00")
+                    if name.startswith(b"/") and strtab_offset:
+                        try:
+                            off = int(name[1:])
+                        except ValueError:
+                            continue
+                        f.seek(strtab_offset + off)
+                        name = f.read(32).split(b"\x00", 1)[0]
+                    if name.startswith(PE_DEBUG_SECTIONS):
+                        has_symbols_or_debug = True
+                        break
+            return (machine, is_signed, has_symbols_or_debug)
+    except OSError:
+        return None
 
 
 PDB_MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
@@ -713,6 +777,40 @@ def remove_wrong_arch_macos_libs(site_packages, arch):
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         freed = sum(pool.map(check_and_remove, candidates))
     print(f"clean_app: removed {freed / 1e6:.2f} MB of wrong-arch macOS libraries")
+    return freed
+
+
+def remove_wrong_arch_windows_libs(site_packages, machine):
+    """Remove PE shared libraries (.dll, .pyd) in site-packages built for a
+    different architecture (e.g. 32-bit x86 or ARM64 DLLs in an x86-64 build).
+
+    Executables (.exe) such as pip and setuptools launchers and standalone
+    tools outside site-packages are left untouched; DLLs and Python extensions
+    of another architecture cannot be loaded into the host Python process.
+    """
+    host_machine = PE_MACHINES.get(machine.lower())
+    if host_machine is None or not os.path.isdir(site_packages):
+        return 0
+    freed = 0
+    emptied = set()
+    for root, _, files in os.walk(site_packages):
+        for fn in files:
+            if not fn.lower().endswith((".dll", ".pyd")):
+                continue
+            path = os.path.join(root, fn)
+            if os.path.islink(path):
+                continue
+            info = pe_info(path)
+            if info is None or info[0] == host_machine:
+                continue
+            freed += os.lstat(path).st_size
+            os.remove(path)
+            emptied.add(root)
+    for d in sorted(emptied, key=len, reverse=True):
+        while d != site_packages and os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
+            d = os.path.dirname(d)
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of wrong-arch Windows libraries")
     return freed
 
 
@@ -929,6 +1027,74 @@ def strip_macos_binaries(chimerax_root):
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         freed = sum(pool.map(strip_one, groups))
     print(f"clean_app: removed {freed / 1e6:.2f} MB of macOS local symbols")
+    return freed
+
+
+def pe_files(chimerax_root):
+    """Return unsigned PE binaries with embedded symbols or debug sections
+    under chimerax_root, grouped by hard links."""
+    links = {}
+    for root, _, files in os.walk(chimerax_root):
+        for fn in files:
+            if not fn.lower().endswith((".dll", ".pyd", ".exe")):
+                continue
+            path = os.path.join(root, fn)
+            if os.path.islink(path):
+                continue
+            info = pe_info(path)
+            if info is None:
+                continue
+            _, is_signed, has_symbols_or_debug = info
+            if is_signed or not has_symbols_or_debug:
+                continue
+            st = os.stat(path)
+            links.setdefault((st.st_dev, st.st_ino), []).append(path)
+    return list(links.values())
+
+
+def strip_windows_binaries(chimerax_root):
+    """Strip embedded COFF symbols and DWARF debug info from unsigned Windows
+    PE binaries (such as MinGW-compiled wheels, AmberTools, and ffmpeg).
+
+    Authenticode-signed binaries and binaries without embedded symbols are left
+    untouched.  Copies are stripped and atomically renamed into place, keeping
+    the original if a DLL is locked by the running Python process or if strip
+    fails.  $STRIP overrides the strip binary on $PATH.
+    """
+    strip = os.environ.get("STRIP") or shutil.which("strip")
+    if not strip:
+        print("clean_app: strip not found, skipping Windows PE stripping")
+        return 0
+    groups = pe_files(chimerax_root)
+
+    def strip_one(links):
+        path = links[0]
+        before = os.path.getsize(path)
+        copy = path + STRIP_SUFFIX
+        shutil.copy2(path, copy)
+        try:
+            res = subprocess.run([strip, "--strip-unneeded", copy],
+                                 capture_output=True, text=True)
+            if res.returncode != 0:
+                os.remove(copy)
+                return 0
+            after = os.path.getsize(copy)
+            if after >= before or pe_info(copy) is None:
+                os.remove(copy)
+                return 0
+            os.replace(copy, path)
+            for link in links[1:]:
+                os.link(path, link + STRIP_SUFFIX)
+                os.replace(link + STRIP_SUFFIX, link)
+            return before - os.path.getsize(path)
+        except OSError:
+            if os.path.exists(copy):
+                os.remove(copy)
+            return 0
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        freed = sum(pool.map(strip_one, groups))
+    print(f"clean_app: removed {freed / 1e6:.2f} MB of Windows PE debug info and symbols")
     return freed
 
 
