@@ -858,6 +858,11 @@ class MainWindow(QMainWindow, PlainTextLog):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        from Qt.QtCore import QEvent
+        if event.type() != QEvent.Type.Drop:
+            # PySide 6.11.2 bug cause all events with QDropEvent base class to be call dropEvent()
+            # and that includes QDragMoveEvents.  ChimeraX bug report #21527.
+            return
         md = event.mimeData()
         paths = [url.toLocalFile() for url in md.urls()]
         for p in paths:
