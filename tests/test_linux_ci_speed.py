@@ -165,6 +165,18 @@ def test_packaging_retains_high_compression():
     assert "%define _binary_payload w9T.xzdio" in (ROOT / "mkcentos.py").read_text()
 
 
+def test_ubuntu_packaging_avoids_fakeroot_and_caps_container_nofile():
+    mkubuntu = (ROOT / "mkubuntu.py").read_text()
+    assert "'--root-owner-group'" in mkubuntu
+    assert "fakeroot" not in mkubuntu
+    for name, job in (
+        ("ubuntu_build.yml", "build-ubuntu"),
+        ("package-size.yml", "measure-ubuntu"),
+    ):
+        body = workflow_jobs(name)[job]
+        assert "--ulimit nofile=" in body, f"{name}:{job} missing --ulimit nofile="
+
+
 def test_flatpak_prerequisites_use_parallel_make():
     manifest = (ROOT / "github-flatpak.yaml").read_text()
     commands = [line for line in manifest.splitlines() if "make" in line and "-C prereqs" in line]

@@ -22,7 +22,6 @@ import os
 import platform
 import subprocess
 import sys
-import tempfile
 import textwrap
 
 # app_author and app_name are the same as ChimeraX_main.py
@@ -564,22 +563,9 @@ def main():
     dst_dir = f'./ubuntu-{os_version}'
     os.makedirs(dst_dir, exist_ok=True)
 
-    # fakeroot environment file
-    frenv = tempfile.NamedTemporaryFile(prefix='frenv-', suffix='.db')
     subprocess.check_call([
-        '/usr/bin/fakeroot',
-        '-s', frenv.name,
-        '--',
-        '/bin/chown',
-        '-hRP',
-        '0:0',
-        pkg_root
-        ], env={'FAKEROOTDONTTRYCHOWN':'1'})
-    subprocess.check_call([
-        '/usr/bin/fakeroot',
-        '-i', frenv.name,
-        '--',
         '/usr/bin/dpkg-deb',
+        '--root-owner-group',
         # smallest practical payload; Ubuntu's dpkg defaults to a fast zstd
         '-Zxz', '-z9',
         '--build',

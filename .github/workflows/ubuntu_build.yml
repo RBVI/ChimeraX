@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ${{ matrix.image }}
+      options: --ulimit nofile=65536:524288
     env:
       SHELL: /bin/bash
       PATH: /usr/bin:/usr/sbin:/bin:/sbin

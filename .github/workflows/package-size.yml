@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ubuntu:24.04
+      options: --ulimit nofile=65536:524288
     concurrency:
       group: package-size-${{ github.event.number }}-ubuntu-24.04-${{ matrix.revision }}
       cancel-in-progress: true
