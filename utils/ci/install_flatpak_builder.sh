@@ -43,5 +43,5 @@ ninja -C "${workdir}/build"
 ninja -C "${workdir}/build" install
 
 flatpak-builder --version
-flatpak-builder --version | grep -q "flatpak-builder ${VERSION}"
+flatpak-builder --version | grep -q "flatpak-builder-${VERSION}"
 appstreamcli compose --help >/dev/null
