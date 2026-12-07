@@ -79,6 +79,8 @@ jobs:
       - uses: actions/checkout@v7
       # buildinfo.py breaks without this
       - run: chown -R $(id -u):$(id -g) $PWD
+      - name: Install flatpak-builder with appstreamcli compose support
+        run: ${PWD}/utils/ci/install_flatpak_builder.sh
       - name: Fetch Plato prerequisites
         uses: ./utils/ci/consolidated_cache
         with:

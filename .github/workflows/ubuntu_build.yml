@@ -39,10 +39,10 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       PYOPENGL_PLATFORM: egl
     steps:
-      - name: Install git and curl
+      - name: Install git, curl, and jq
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git
+          apt-get install -y --no-install-recommends ca-certificates curl git jq
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch || 'develop' }}

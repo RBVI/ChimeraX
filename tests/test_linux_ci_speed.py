@@ -94,6 +94,28 @@ def test_linux_builds_use_official_docker_containers():
         assert image in body, f"{name}:{job} missing {image}"
 
 
+def test_ubuntu_installs_jq_before_jobid_action():
+    body = workflow_jobs("ubuntu_build.yml")["build-ubuntu"]
+    before_jobid = body.split("uses: Tiryoh/gha-jobid-action@", 1)[0]
+    assert re.search(r"\bapt-get install\b[^\n]*\bjq\b", before_jobid)
+
+
+def test_flatpak_builds_install_modern_flatpak_builder():
+    installer = (ROOT / "utils/ci/install_flatpak_builder.sh").read_text()
+    assert "appstream-compose" in installer
+    assert "--prefix=/usr" in installer
+    for name, job in (
+        ("flatpak_build.yml", "flatpak-build"),
+        ("flatpak_arm_build.yml", "flatpak-build"),
+        ("check-for-changes.yml", "build-and-test-arm-linux"),
+    ):
+        body = workflow_jobs(name)[job]
+        before_builder = body.split("uses: flatpak/flatpak-github-actions/flatpak-builder@", 1)[0]
+        assert "utils/ci/install_flatpak_builder.sh" in before_builder, (
+            f"{name}:{job} does not install modern flatpak-builder before building"
+        )
+
+
 @pytest.mark.parametrize("name, setup_jobs", [
     pytest.param("nightly.yml", ["select-builds"], id="nightly.yml"),
     pytest.param("release.yml", [], id="release.yml"),
