@@ -1568,9 +1568,24 @@ def _get_user():
     import sys
 
     if sys.platform.startswith("win"):
-        import win32api
+        import ctypes
+        from ctypes import wintypes
 
-        return win32api.GetUserName()
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        get_user_name = advapi32.GetUserNameW
+        get_user_name.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        get_user_name.restype = wintypes.BOOL
+        size = wintypes.DWORD(257)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not get_user_name(buf, ctypes.byref(size)):
+            err = ctypes.get_last_error()
+            if err == 122:  # ERROR_INSUFFICIENT_BUFFER
+                buf = ctypes.create_unicode_buffer(size.value)
+                if not get_user_name(buf, ctypes.byref(size)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            else:
+                raise ctypes.WinError(err)
+        return buf.value
     try:
         import pwd
 
