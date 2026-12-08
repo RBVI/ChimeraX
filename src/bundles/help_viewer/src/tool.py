@@ -484,7 +484,6 @@ class HelpUI(ToolInstance):
         if not is_wheel:
             return
         import os
-        import pkginfo
         from chimerax.ui.ask import ask
         dirname = item.downloadDirectory()
         if os.altsep:
@@ -495,7 +494,7 @@ class HelpUI(ToolInstance):
             self.session.logger.warning("Can't find saved bundle %s" % path)
             return
         try:
-            wh = pkginfo.Wheel(path)
+            wh = _read_wheel_metadata(path)
         except Exception as e:
             self.session.logger.info("Error parsing %s: %s" % (path, str(e)))
             self.session.logger.info("File saved as %s" % path)
@@ -695,6 +694,34 @@ class HelpUI(ToolInstance):
                 return None
             _singleton = HelpUI(session)
         return _singleton
+
+
+def _read_wheel_metadata(path):
+    """Read Name, Version, and Requires-Dist from a wheel's METADATA file."""
+    import zipfile
+    from email.parser import Parser
+    from email.policy import default
+    from types import SimpleNamespace
+
+    with zipfile.ZipFile(path) as zf:
+        for member in zf.namelist():
+            parts = member.split('/')
+            if len(parts) == 2 and parts[0].endswith('.dist-info') and parts[1] == 'METADATA':
+                data = zf.read(member).decode('utf-8', errors='replace')
+                break
+        else:
+            raise ValueError(f"No METADATA file in wheel: {path}")
+    msg = Parser(policy=default).parsestr(data, headersonly=True)
+    name = msg.get('Name')
+    version = msg.get('Version')
+    if not name or not version:
+        raise ValueError(f"Missing Name or Version in wheel METADATA: {path}")
+    return SimpleNamespace(
+        filename=path,
+        name=str(name),
+        version=str(version),
+        requires_dist=[str(r) for r in msg.get_all('Requires-Dist', ())],
+    )
 
 
 def _installable(wh, logger):
