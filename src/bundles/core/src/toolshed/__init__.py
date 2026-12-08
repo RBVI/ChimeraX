@@ -935,7 +935,8 @@ class Toolshed:
                     self._init_bundle_manager(session, dbi, done, initializing, failed)
             initializing.remove(bi)
         try:
-            for mgr, kw in bi.managers.items():
+            for mgr, orig_kw in bi.managers.items():
+                kw = orig_kw.copy()
                 if not session.ui.is_gui and kw.pop("guiOnly", "false") == "true":
                     _debug("skip non-GUI manager %s for bundle %r" % (mgr, bi.name))
                     continue
@@ -987,7 +988,7 @@ class Toolshed:
         """
         from chimerax.toolshed_utils import _import_bundle
 
-        _import_bundle(self, bundle_name, logger, install, session)
+        return _import_bundle(self, bundle_name, logger, install, session)
 
     def install_bundle(
         self,
