@@ -124,7 +124,7 @@ class GraphicsWindow(QWindow):
             if isinstance(event, QDragEnterEvent):
                 mw.dragEnterEvent(event)
                 return True
-            else:
+            elif isinstance(event, QDropEvent):
                 from Qt.QtCore import QEvent
                 if event.type() == QEvent.Type.Drop:
                     mw.dropEvent(event)
