@@ -34,17 +34,14 @@ gui = [
   "qtshim==1.2.2",
   "superqt==0.8.1",
   "tinyarray==1.2.5",
-  "webcolors==25.10.0",
   "wheel-filename==2.1.0",
   #
   # Documentation
   #
-  "blockdiag==3.0.0",
   "docutils==0.22",  # Sphinx requires 0.22
   "Jinja2==3.1.6",
   "Pygments==2.20.0",
   "Sphinx==9.1.0",
-  "sphinxcontrib-blockdiag==3.0.0",
   "sphinx_autodoc_typehints==3.13.0",
   "pydata-sphinx-theme",
   #
@@ -108,7 +105,6 @@ wheel = [
   "sortedcontainers==2.4.0",
   "tables==3.11.1",
   "tifffile==2026.7.14",
-  "webcolors==25.10.0",
   "wheel-filename==2.1.0",
   "blockdiag==3.0.0",
   "docutils==0.22",
