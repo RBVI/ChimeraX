@@ -338,10 +338,9 @@ def _extract_extra_keywords(kwds):
         temp = [t.strip() for t in k.split(':', maxsplit=2)]
         if len(temp) == 1:
             result[temp[0]] = ('no description', 'String')
-        if len(temp) == 2:
+        elif len(temp) == 2:
             result[temp[0]] = ('no description', temp[1])
         else:
-            print(temp)
             result[temp[0]] = (temp[1], temp[2])
     return result
 
