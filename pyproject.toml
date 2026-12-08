@@ -96,7 +96,6 @@ wheel = [
   # Macs download scipy wheels directly, adjust the names in prereqs/pips accordingly
   # if you upgrade this
   "scipy==1.18.0",
-  "six==1.17.0",
   "sortedcontainers==2.4.0",
   "tables==3.11.1",
   "tifffile==2026.7.14",
