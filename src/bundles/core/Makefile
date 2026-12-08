@@ -15,9 +15,9 @@ PYTHON ?=PYTHONNOUSERSITE=1 $(APP_PYTHON_EXE)
 BUNDLE_VERSION = 1.14
 BUNDLE_VERSION := $(shell $(PYTHON) mkbuildinfo -v $(TOP) $(BUNDLE_VERSION) $(BUILD_TYPE))
 
-.PHONY: src/commands/_atomspec.py wheel src/buildinfo.py
+.PHONY: wheel src/buildinfo.py
 
-uv-wheel: clean src/buildinfo.py src/commands/_atomspec.py
+uv-wheel: clean src/buildinfo.py
 	uv build --no-build-isolation --wheel
 
 uv-install uv-reinstall uv-app-install: uv-wheel
@@ -35,7 +35,7 @@ install reinstall app-install: wheel
 build: install
 	$(MAKE) sync
 
-install-editable: clean src/buildinfo.py src/commands/_atomspec.py
+install-editable: clean src/buildinfo.py
 	$(PYTHON) -m pip uninstall --yes ChimeraX-Core
 ifeq ($(EDITABLE_MODE),strict)
 	$(PYTHON) -m pip install --no-build-isolation --editable . --config-settings editable_mode=strict
@@ -43,7 +43,7 @@ else
 	$(PYTHON) -m pip install --no-build-isolation --editable .
 endif
 
-wheel: clean src/buildinfo.py src/commands/_atomspec.py
+wheel: clean src/buildinfo.py
 	# Same backend as "python -m build", without its extra processes
 	$(PYTHON) -m chimerax.bundle_builder --build .
 
@@ -54,12 +54,9 @@ src/buildinfo.py: buildinfo.py.in mkbuildinfo
 	rm -f src/buildinfo.py
 	$(PYTHON) mkbuildinfo -b $(TOP) $(BUNDLE_VERSION) || (rm src/buildinfo.py ; exit 1)
 
-src/commands/_atomspec.py: src/commands/_atomspec.peg
-	$(PYTHON) -m grako --name _atomspec -o $@ $<
-
 clean:
 	rm -rf __pycache__ src/__pycache__ build dist *.egg-info src/_serialize.cpp \
-		src/buildinfo.py src/commands/_atomspec.py src/toolshed/__pycache__ \
+		src/buildinfo.py src/toolshed/__pycache__ \
 		src/lib/* core_cpp/*/*.a core_cpp/*/*.o src/include src/*.so \
 		chutil_cpp logger_cpp ioutil_cpp mac_util_cpp toolshed commands \
 		_serialize.cpp buildinfo.py setup.py

@@ -4,7 +4,6 @@ include $(TOP)/mk/config.make
 -include $(TOP)/.makerc
 include Makefile.pip
 
-# Force LANG to UTF-8 so that grako will install successfully
 LANG	= en_US.UTF-8
 
 COMMA = ,
@@ -22,7 +21,7 @@ CYTHON_VERSION = $(shell grep Cython $(TOP)/pyproject.toml  | sed -e 's/ ;.*//' 
 CXSERVICES_VER = 1.2.3
 CXSERVICES_DEPLOYMENT_VER ?= production
 
-PATCHES = grako.patch
+PATCHES =
 ifeq ($(OS),Windows)
 ifneq ($(filter $(MSYSTEM),MSYS MINGW64 UCRT64),)
 PATCHES += openmm_metadata.patch
@@ -185,7 +184,6 @@ outdated:
 	@echo ""
 	@echo "Known issues:"
 	@echo "  distlib 0.2.7 last version that works with 'toolshed uninstall'"
-	@echo "  grako (3.16.5 is the last version that works [see #3460])"
 	@echo "  lineprofiler 2.1.2, newer versions 3.0 and above require cmake"
 	@echo "  jedi (pulled in by line-profiler)"
 	@echo "  MarkupSafe (pulled in by Jinja2)"

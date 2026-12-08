@@ -1,4 +1,4 @@
-<BundleInfo name="ChimeraX-Test" version="1.0"
+<BundleInfo name="ChimeraX-Test" version="1.0.1"
 	    package="chimerax.test"
 	    installedExecutableDir="bin"
   	    minSessionVersion="1" maxSessionVersion="1">
@@ -28,7 +28,6 @@
     <ChimeraXClassifier>Command :: debug test :: General :: Run through test sequence of commands to check for errors</ChimeraXClassifier>
     <ChimeraXClassifier>Command :: debug exectest :: General :: Test running executable from bundle</ChimeraXClassifier>
     <ChimeraXClassifier>Command :: debug expectfail :: General :: Expect command to fail</ChimeraXClassifier>
-    <ChimeraXClassifier>Command :: debug parser :: General :: Utilize PEGLIB atom-spec parser</ChimeraXClassifier>
   </Classifiers>
 
 </BundleInfo>

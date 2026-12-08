@@ -89,30 +89,6 @@ _terminator = re.compile(r"[;\s]")  # semicolon or whitespace
 
 MAX_STACK_DEPTH = 10000000
 
-_rlimit_set = False
-def max_cpp_stack():
-    global _rlimit_set
-    if not _rlimit_set:
-        _rlimit_set = True
-        try:
-            import resource
-        except ImportError:
-            pass
-        else:
-            try:
-                soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
-            except OSError:
-                pass
-            except ValueError:
-                pass
-            else:
-                try:
-                    resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
-                except ValueError:
-                    pass
-                except OSError:
-                    pass
-
 @contextmanager
 def maximum_stack(max_depth=MAX_STACK_DEPTH):
     # fix #2790 by increasing maximum stack depth
@@ -123,12 +99,6 @@ def maximum_stack(max_depth=MAX_STACK_DEPTH):
     sys.setrecursionlimit(save_current_limit)
 
 
-class PeglibParseError(ValueError):
-    pass
-
-class PeglibSemanticsError(ValueError):
-    pass
-
 class AtomSpecArg(Annotation):
     """Command line type annotation for atom specifiers.
 
@@ -137,8 +107,6 @@ class AtomSpecArg(Annotation):
     """
     name = "an atom specifier"
     url = "help:user/commands/atomspec.html"
-
-    use_peglib_parser = False
 
     @classmethod
     def parse(cls, text, session):
@@ -174,38 +142,22 @@ class AtomSpecArg(Annotation):
         # Convert quote contents to string
         from .cli import unescape_with_index_map
         token, index_map = unescape_with_index_map(text[start + 1:end - 1])
-        # Create parser and parse converted token
-        if cls.use_peglib_parser:
-            max_cpp_stack()
-            from chimerax.core._spec_parser import parse
-            try:
-                with maximum_stack():
-                    ast = parse(session, token, PeglibParseError, PeglibSemanticsError, add_implied)
-            except (PegilbParseError, PeglibSemanticsError) as e:
-                from .cli import AnnotationError
-                raise AnnotationError(e.args[1], offset=e.args[0])
-            else:
-                end = len(token)
-        else:
-            from ._atomspec import _atomspecParser
-            parser = _atomspecParser(parseinfo=True)
-            semantics = _AtomSpecSemantics(session, add_implied=add_implied)
-            from grako.exceptions import FailedParse, FailedSemantics
-            try:
-                with maximum_stack():
-                    ast = parser.parse(token, "atom_specifier", semantics=semantics)
-            except FailedSemantics as e:
-                from .cli import AnnotationError
-                raise AnnotationError(str(e), offset=e.pos)
-            except FailedParse as e:
-                from .cli import AnnotationError, discard_article
-                # Add one to offset for leading quote
-                offset = index_map[e.pos]
-                message = 'invalid ' + discard_article(cls.name)
-                if str(e.message) != 'no available options':
-                    message = '%s: %s' % (message, e.message)
-                raise AnnotationError(message, offset=offset)
-            end = ast.parseinfo.endpos
+        # Parse converted token
+        from chimerax.core._spec_parser import parse, ParseError, SemanticsError
+        try:
+            ast, end = parse(session, token, add_implied=add_implied)
+        except SemanticsError as e:
+            from .cli import AnnotationError
+            offset = index_map[e.args[0]] + 1 if e.args[0] < len(index_map) else len(consumed) - 1
+            raise AnnotationError(e.args[1], offset=offset)
+        except ParseError as e:
+            from .cli import AnnotationError, discard_article
+            # Add one to offset for leading quote
+            offset = index_map[e.args[0]] + 1 if e.args[0] < len(index_map) else len(consumed) - 1
+            message = 'invalid ' + discard_article(cls.name)
+            if e.args[1] != 'no available options':
+                message = '%s: %s' % (message, e.args[1])
+            raise AnnotationError(message, offset=offset)
         # Must consume everything inside quotes
         if end != len(token):
             from .cli import AnnotationError
@@ -227,36 +179,18 @@ class AtomSpecArg(Annotation):
             parse_text = text
             add_implied = True
             text_offset = 0
-        if cls.use_peglib_parser:
-            max_cpp_stack()
-            from chimerax.core._spec_parser import parse
-            try:
-                ast = parse(session, parse_text, PeglibParseError, PeglibSemanticsError, add_implied)
-            except PeglibParseError as e:
-                end = e.args[0][0]
-            except PeglibSemanticsError as e:
-                from .cli import AnnotationError
-                raise AnnotationError(e.args[1], offset=e.args[0])
-            else:
-                end = len(parse_text)
-        else:
-            from ._atomspec import _atomspecParser
-            parser = _atomspecParser(parseinfo=True)
-            semantics = _AtomSpecSemantics(session, add_implied=add_implied)
-            from grako.exceptions import FailedParse, FailedSemantics
-            try:
-                with maximum_stack():
-                    ast = parser.parse(parse_text, "atom_specifier", semantics=semantics)
-            except FailedSemantics as e:
-                from .cli import AnnotationError
-                raise AnnotationError(str(e), offset=e.pos)
-            except FailedParse as e:
-                from .cli import AnnotationError, discard_article
-                message = 'invalid ' + discard_article(cls.name)
-                if str(e.message) != 'no available options':
-                    message = '%s: %s' % (message, e.message)
-                raise AnnotationError(message, offset=e.pos)
-            end = ast.parseinfo.endpos
+        from chimerax.core._spec_parser import parse, ParseError, SemanticsError
+        try:
+            ast, end = parse(session, parse_text, add_implied=add_implied)
+        except SemanticsError as e:
+            from .cli import AnnotationError
+            raise AnnotationError(e.args[1], offset=e.args[0] + text_offset)
+        except ParseError as e:
+            from .cli import AnnotationError, discard_article
+            message = 'invalid ' + discard_article(cls.name)
+            if e.args[1] != 'no available options':
+                message = '%s: %s' % (message, e.args[1])
+            raise AnnotationError(message, offset=e.args[0] + text_offset)
         if end == 0:
             from .cli import AnnotationError
             raise AnnotationError("not an atom specifier")
@@ -285,217 +219,8 @@ class AtomSpecArg(Annotation):
 
 
 #
-# Parsing functions and classes
+# Parsing classes
 #
-
-
-class _AtomSpecSemantics:
-    """Semantics class to convert basic ASTs into AtomSpec instances."""
-    def __init__(self, session, *, add_implied=True):
-        self._session = session
-        self._add_implied = add_implied
-
-    def atom_specifier(self, ast):
-        # print("atom_specifier", ast)
-        atom_spec = AtomSpec(ast.operator, ast.left, ast.right, add_implied=self._add_implied)
-        try:
-            atom_spec.parseinfo = ast.parseinfo
-        except AttributeError:
-            pass
-        return atom_spec
-
-    def as_term(self, ast):
-        # print("as_term", ast)
-        if ast.zone:
-            if ast.atomspec is not None:
-                ast.zone.model = ast.atomspec
-            elif ast.tilde is not None:
-                ast.zone.model = ast.tilde
-            elif ast.selector is not None:
-                ast.zone.model = ast.selector
-            return _Term(ast.zone)
-        elif ast.atomspec is not None:
-            return ast.atomspec
-        elif ast.tilde is not None:
-            return _Invert(ast.tilde, add_implied=self._add_implied)
-        elif ast.selector is not None:
-            return _Term(ast.selector)
-        else:
-            return _Term(ast.models)
-
-    def selector_name(self, ast):
-        # print("selector_name", ast)
-        if get_selector(ast.name) is None:
-            from grako.exceptions import FailedSemantics
-            e = FailedSemantics("\"%s\" is not a selector name" % ast.name)
-            e.pos = ast.parseinfo.pos
-            e.endpos = ast.parseinfo.endpos
-            raise e
-        return _SelectorName(ast.name)
-
-    def model_list(self, ast):
-        # print("model_list", ast)
-        model_list = _ModelList()
-        if ast.model:
-            model_list.extend(ast.model)
-        return model_list
-
-    def model(self, ast):
-        m = _Model(ast.exact_match == "#!", ast.hierarchy, ast.attrs)
-        if ast.parts is not None:
-            for p in ast.parts:
-                m.add_part(p)
-        if ast.zone is None:
-            # print("model", m)
-            return m
-        ast.zone.model = m
-        return ast.zone
-
-    def model_hierarchy(self, ast):
-        hierarchy = _ModelHierarchy(ast.range_list)
-        if ast.hierarchy:
-            for rl in ast.hierarchy:
-                if rl:
-                    hierarchy.append(rl)
-        return hierarchy
-
-    def model_range_list(self, ast):
-        range_list = _ModelRangeList(ast.range)
-        if ast.range_list:
-            for rl in ast.range_list:
-                if rl:
-                    range_list.append(rl)
-        return range_list
-
-    def model_range(self, ast):
-        return _ModelRange(ast.start, ast.end)
-
-    def model_spec_any(self, ast):
-        if ast.number is not None:
-            return ast.number
-        elif ast.word is not None:
-            return ast.word
-        else:
-            return None
-    # Start and end are the same as any, except a different word is used
-    model_spec_start = model_spec_any
-    model_spec_end = model_spec_any
-
-    def model_spec(self, ast):
-        if ast.number is not None:
-            return int(ast.number)
-        else:
-            return None
-
-    def model_parts(self, ast):
-        return ast.chain
-
-    def chain(self, ast):
-        c = _Chain(ast.parts, ast.attrs)
-        if ast.residue:
-            for r in ast.residue:
-                c.add_part(r)
-        return c
-
-    def residue(self, ast):
-        r = _Residue(ast.parts, ast.attrs)
-        if ast.atom:
-            for a in ast.atom:
-                r.add_part(a)
-        return r
-
-    def part_list(self, ast):
-        if ast.part is None:
-            return _PartList(ast.range)
-        else:
-            return ast.part.add_parts(ast.range)
-
-    def part_range_list(self, ast):
-        return _Part(ast.start, ast.end)
-
-    def atom(self, ast):
-        return _Atom(ast.parts, ast.attrs)
-
-    def atom_list(self, ast):
-        if ast.part is None:
-            return _PartList(ast.name)
-        else:
-            return ast.part.add_parts(ast.name)
-
-    def atom_name(self, ast):
-        return _Part(ast.name, None)
-
-    def attribute_list(self, ast):
-        attr_test, attr_list = ast
-        if not attr_list:
-            return _AttrList([attr_test])
-        else:
-            return _AttrList([attr_test] + [at for comma, at in attr_list])
-
-    def attr_test(self, ast):
-        import operator
-        if ast.no is not None:
-            op = operator.not_
-            v = None
-        elif ast.value is None:
-            op = operator.truth
-            v = None
-        else:
-            if ast.op == "=":
-                op = operator.eq
-            elif ast.op == "!=":
-                op = operator.ne
-            elif ast.op == ">=":
-                op = operator.ge
-            elif ast.op == ">":
-                op = operator.gt
-            elif ast.op == "<=":
-                op = operator.le
-            elif ast.op == "<":
-                op = operator.lt
-            else:
-                op = ast.op
-            # Convert string to value for comparison
-            av = ast.value
-            quoted = False
-            if (isinstance(av, list) and len(av) == 3 and av[0] in ('"', "'") and av[2] in ('"', "'")):
-                # Quoted value stay as string
-                av = av[1]
-                quoted = True
-            if ast.name.lower().endswith("color"):
-                # if ast.name ends with color, convert to color
-                from . import ColorArg, make_converter
-                try:
-                    c = make_converter(ColorArg)(self._session, av)
-                except ValueError as e:
-                    from ..errors import UserError
-                    raise UserError("bad color: %s: %s" % (av, e))
-                # convert to tinyarray because numpy equality comparison is dumb
-                import tinyarray as ta
-                v = ta.array(c.uint8x4())
-            elif quoted or op in ["==", "!=="]:
-                # case sensitive compare must be string
-                v = av
-            else:
-                # convert to best matching common type
-                try:
-                    v = int(av)
-                except ValueError:
-                    try:
-                        v = float(av)
-                    except ValueError:
-                        v = av
-        return _AttrTest(ast.no, ast.name, op, v)
-
-    def zone_selector(self, ast):
-        operator, distance = ast
-        return _ZoneSelector(operator, distance)
-
-    def zone_operator(self, ast):
-        return ast
-
-    def real_number(self, ast):
-        return float(ast)
 
 
 class _ModelList(list):

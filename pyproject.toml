@@ -56,7 +56,6 @@ wheel = [
   "colorama==0.4.6",
   "Cython==3.2.9",
   "filelock==4.3.3",
-  "grako==3.16.5",
   "html2text==2025.4.15",
   "ihm==2.2",
   "imagecodecs==2026.6.26",
