@@ -1648,13 +1648,15 @@ class NewerVersionQuery(Task):
             version = platform.version()
             arch = _platforms[platform.machine().lower()]
         elif system == "Linux":
-            import distro
-
-            system = distro.id()
-            like = distro.like()
+            try:
+                os_rel = platform.freedesktop_os_release()
+            except OSError:
+                os_rel = {}
+            system = os_rel.get("ID", "")
+            like = os_rel.get("ID_LIKE", "")
             if like:
                 system = f"{system} {like}"
-            version = distro.version(best=True)
+            version = os_rel.get("VERSION_ID") or os_rel.get("VERSION", "")
             arch = _platforms[platform.machine().lower()]
         params = {
             # use cxservices API names for keys

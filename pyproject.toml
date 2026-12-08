@@ -50,10 +50,6 @@ gui = [
   "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
-  #
-  # Linux
-  #
-  "distro==1.9.0; sys_platform == 'linux'",
 ]
 wheel = [
   "aiohttp==3.14.4",
@@ -116,10 +112,6 @@ wheel = [
   "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
-  #
-  # Linux
-  #
-  "distro==1.9.0; sys_platform == 'linux'",
   #
   # Indirect dependencies listed here to pin the version number
   #
