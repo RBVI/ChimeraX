@@ -135,7 +135,7 @@ set_error_info(PyObject* err_type, std::string msg)
 }
 
 // Fixed text strings that need to be handed off to the Python layer
-enum Symbols { OP_UNION, OP_INTERSECT, NUM_SYMBOLS };
+enum Symbols { OP_INTERSECT, OP_UNION, NUM_SYMBOLS };
 static std::vector<std::string> symbols = { "&", "|" };
 static std::vector<PyObject*> py_symbols;
 
@@ -155,9 +155,12 @@ static PyObject* eval_atom_spec(const Ast &ast);
 
 static PyObject*
 eval_integer(const Ast &ast) {
-//std::cerr << "eval_integer\n";
-    // integer <- < [1-9][0-9]* >
-    auto integer = PyNumber_Long(PyUnicode_FromString(ast.token_to_string().c_str()));
+    // integer <- < [0-9]+ >
+    auto s = PyUnicode_FromString(ast.token_to_string().c_str());
+    if (s == nullptr)
+        throw SemanticsError(use_python_error);
+    auto integer = PyNumber_Long(s);
+    Py_DECREF(s);
     if (integer == nullptr)
         throw SemanticsError(use_python_error);
     return integer;
@@ -165,9 +168,12 @@ eval_integer(const Ast &ast) {
 
 static PyObject*
 eval_real_number(const Ast &ast) {
-//std::cerr << "eval_real_number\n";
     // real_number <- < [0-9]* '.' [0-9]+ >
-    auto real = PyNumber_Float(PyUnicode_FromString(ast.token_to_string().c_str()));
+    auto s = PyUnicode_FromString(ast.token_to_string().c_str());
+    if (s == nullptr)
+        throw SemanticsError(use_python_error);
+    auto real = PyNumber_Float(s);
+    Py_DECREF(s);
     if (real == nullptr)
         throw SemanticsError(use_python_error);
     return real;
@@ -175,22 +181,28 @@ eval_real_number(const Ast &ast) {
 
 static PyObject*
 eval_ZONE_OPERATOR(const Ast &ast) {
-//std::cerr << "eval_ZONE_OPERATOR\n";
     // ZONE_OPERATOR <- "@>" | "@<" | ":>" | ":<" | "/>" | "/<" | "#>" | "#<"
     return PyUnicode_FromString(ast.token_to_string().c_str());
 }
 
 static PyObject*
 eval_zone_selector(const Ast &ast) {
-//std::cerr << "eval_zone_selector\n";
     // zone_selector <- ZONE_OPERATOR _ real_number / ZONE_OPERATOR _ integer
     auto zone_op = eval_ZONE_OPERATOR(*ast.nodes[0]);
-    auto distance = (ast.choice == 0 ? eval_real_number : eval_integer)(*ast.nodes[1]);
-    auto zone_sel = PyObject_CallFunctionObjArgs(_ZoneSelector_class, zone_op, distance, nullptr);
-    if (zone_sel == nullptr) {
-        Py_DECREF(distance);
+    if (zone_op == nullptr)
         throw SemanticsError(use_python_error);
+    PyObject* distance = nullptr;
+    try {
+        distance = (ast.choice == 0 ? eval_real_number : eval_integer)(*ast.nodes[1]);
+    } catch (...) {
+        Py_DECREF(zone_op);
+        throw;
     }
+    auto zone_sel = PyObject_CallFunctionObjArgs(_ZoneSelector_class, zone_op, distance, nullptr);
+    Py_DECREF(zone_op);
+    Py_DECREF(distance);
+    if (zone_sel == nullptr)
+        throw SemanticsError(use_python_error);
     return zone_sel;
 }
 
@@ -208,20 +220,27 @@ eval_ATTR_OPERATOR(const Ast &ast) {
     // ATTR_OPERATOR <- ">=" | ">" | "<=" | "<" | "==" | "=" | "!==" | "!=" | "<>"
     auto token = ast.token_to_string();
     PyObject *op;
-    if (token == "=")
+    if (token == "=") {
+        Py_INCREF(op_eq);
         op = op_eq;
-    else if (token == "!=")
+    } else if (token == "!=") {
+        Py_INCREF(op_ne);
         op = op_ne;
-    else if (token == ">=")
+    } else if (token == ">=") {
+        Py_INCREF(op_ge);
         op = op_ge;
-    else if (token == ">")
+    } else if (token == ">") {
+        Py_INCREF(op_gt);
         op = op_gt;
-    else if (token == "<=")
+    } else if (token == "<=") {
+        Py_INCREF(op_le);
         op = op_le;
-    else if (token == "<")
+    } else if (token == "<") {
+        Py_INCREF(op_lt);
         op = op_lt;
-    else
+    } else {
         op = PyUnicode_FromString(token.c_str());
+    }
     return std::pair<std::string, PyObject*>(token, op);
 }
 
@@ -238,8 +257,11 @@ eval_ATTR_VALUE(const Ast &ast, std::string& attr_name, std::string& op) {
         [](unsigned char c){ return std::tolower(c); });
     if (lower_attr_name.substr(std::max(0, static_cast<int>(lower_attr_name.size())-5)) == "color") {
         // if attr name ends with color, convert to color
-        auto color = PyObject_CallFunctionObjArgs(color_converter_func, session,
-            PyUnicode_FromString(vstr.c_str()), nullptr);
+        auto vpy = PyUnicode_FromString(vstr.c_str());
+        if (vpy == nullptr)
+            throw SemanticsError(use_python_error);
+        auto color = PyObject_CallFunctionObjArgs(color_converter_func, session, vpy, nullptr);
+        Py_DECREF(vpy);
         if (color == nullptr) {
             PyObject *type, *err_value, *traceback;
             //TODO: once ChimeraX at 3.12+, switch to PyErr_GetRaisedException
@@ -247,23 +269,26 @@ eval_ATTR_VALUE(const Ast &ast, std::string& attr_name, std::string& op) {
             std::string msg;
             msg.append("bad color: ");
             msg.append(vstr);
-            if (PyUnicode_Check(err_value)) {
-                msg.append(": ");
-                msg.append(PyUnicode_AsUTF8(err_value));
+            if (err_value != nullptr) {
+                auto err_str = PyObject_Str(err_value);
+                if (err_str != nullptr) {
+                    msg.append(": ");
+                    msg.append(PyUnicode_AsUTF8(err_str));
+                    Py_DECREF(err_str);
+                }
             }
             //TODO: once ChimeraX at 3.12+, switch to PyErr_SetRaisedException
             PyErr_Restore(type, err_value, traceback);
             throw UserError(msg);
         }
         auto color_array = PyObject_CallMethodNoArgs(color, uint8x4_arg);
+        Py_DECREF(color);
         if (color_array == nullptr) {
-            Py_DECREF(color);
             throw SemanticsError(use_python_error);
         }
         value = PyObject_CallOneArg(TinyArray_class, color_array);
+        Py_DECREF(color_array);
         if (value == nullptr) {
-            Py_DECREF(color);
-            Py_DECREF(color_array);
             throw SemanticsError(use_python_error);
         }
     } else if (quoted || op == "==" || op == "!==") {
@@ -292,25 +317,37 @@ eval_ATTR_VALUE(const Ast &ast, std::string& attr_name, std::string& op) {
 
 static PyObject*
 eval_attr_test(const Ast &ast) {
-//std::cerr << "eval_attr_test\n";
-    // attr_test <- ATTR_NAME ATTR_OPERATOR ATTR_VALUE / "^" ATTR_NAME / ATTR_NAME
+    // attr_test <- ATTR_NAME _ ATTR_OPERATOR _ ATTR_VALUE / "^" _ ATTR_NAME / ATTR_NAME
     auto str_obj = eval_ATTR_NAME(*ast.nodes[0]);
-    // replicate logic of chimerax.core.commands.atomspec._AtomSpecSemantics.attr_test
-    PyObject* op;
-    PyObject* value;
-    if (ast.choice == 0) {
-        auto str_op = eval_ATTR_OPERATOR(*ast.nodes[1]);
-        op = str_op.second;
-        value = eval_ATTR_VALUE(*ast.nodes[2], str_obj.first, str_op.first);
-    } else if (ast.choice == 1) {
-        op = op_not;
-        value = Py_None;
-    } else {
-        op = op_truth;
-        value = Py_None;
+    PyObject* op = nullptr;
+    PyObject* value = nullptr;
+    try {
+        if (ast.choice == 0) {
+            auto str_op = eval_ATTR_OPERATOR(*ast.nodes[1]);
+            op = str_op.second;
+            value = eval_ATTR_VALUE(*ast.nodes[2], str_obj.first, str_op.first);
+        } else if (ast.choice == 1) {
+            Py_INCREF(op_not);
+            op = op_not;
+            Py_INCREF(Py_None);
+            value = Py_None;
+        } else {
+            Py_INCREF(op_truth);
+            op = op_truth;
+            Py_INCREF(Py_None);
+            value = Py_None;
+        }
+    } catch (...) {
+        Py_XDECREF(str_obj.second);
+        Py_XDECREF(op);
+        Py_XDECREF(value);
+        throw;
     }
     auto attr_test = PyObject_CallFunctionObjArgs(_AttrTest_class, ast.choice == 1 ? Py_True : Py_None,
         str_obj.second, op, value, nullptr);
+    Py_DECREF(str_obj.second);
+    Py_DECREF(op);
+    Py_DECREF(value);
     if (attr_test == nullptr)
         throw SemanticsError(use_python_error);
     return attr_test;
@@ -318,13 +355,21 @@ eval_attr_test(const Ast &ast) {
 
 static PyObject*
 eval_attribute_list(const Ast &ast) {
-//std::cerr << "eval_attribute_list\n";
     // attribute_list <- attr_test ("," _ attr_test)*
     auto attr_list = PyObject_CallNoArgs(_AttrList_class);
     if (attr_list == nullptr)
         throw SemanticsError(use_python_error);
     for (auto node: ast.nodes) {
-        if (PyObject_CallMethodOneArg(attr_list, append_arg, eval_attr_test(*node)) == nullptr) {
+        PyObject* item = nullptr;
+        try {
+            item = eval_attr_test(*node);
+        } catch (...) {
+            Py_DECREF(attr_list);
+            throw;
+        }
+        int rc = PyList_Append(attr_list, item);
+        Py_DECREF(item);
+        if (rc < 0) {
             Py_DECREF(attr_list);
             throw SemanticsError(use_python_error);
         }
@@ -334,8 +379,7 @@ eval_attribute_list(const Ast &ast) {
 
 static PyObject*
 eval_PART_RANGE_LIST(const Ast &ast) {
-//std::cerr << "eval_PART_RANGE_LIST\n";
-    // PART_RANGE_LIST <- < RANGE_PART _ "-" _ RANGE_PART > / RANGE_PART
+    // PART_RANGE_LIST <- < RANGE_PART "-" RANGE_PART > / RANGE_PART
     PyObject* start;
     PyObject* end;
     auto token = ast.token_to_string();
@@ -345,9 +389,12 @@ eval_PART_RANGE_LIST(const Ast &ast) {
         end = PyUnicode_FromString(token.substr(dash_index+1).c_str());
     } else {
         start = PyUnicode_FromString(token.c_str());
+        Py_INCREF(Py_None);
         end = Py_None;
     }
     auto part = PyObject_CallFunctionObjArgs(_Part_class, start, end, nullptr);
+    Py_XDECREF(start);
+    Py_XDECREF(end);
     if (part == nullptr)
         throw SemanticsError(use_python_error);
     return part;
@@ -355,30 +402,38 @@ eval_PART_RANGE_LIST(const Ast &ast) {
 
 static PyObject*
 eval_part_list(const Ast &ast) {
-//std::cerr << "eval_part_list\n";
-    // part_list <- PART_RANGE_LIST "," part_list / PART_RANGE_LIST
-    auto part_range = eval_PART_RANGE_LIST(*ast.nodes[0]);
-    PyObject* part_list;
-    if (ast.choice == 0) {
-        part_list = eval_part_list(*ast.nodes[1]);
-        if (PyObject_CallMethodOneArg(part_list, add_parts_arg, part_range) == nullptr) {
+    // part_list <- PART_RANGE_LIST ("," _ PART_RANGE_LIST)*
+    auto first = eval_PART_RANGE_LIST(*ast.nodes[0]);
+    auto part_list = PyObject_CallOneArg(_PartList_class, first);
+    Py_DECREF(first);
+    if (part_list == nullptr)
+        throw SemanticsError(use_python_error);
+    for (size_t i = 1; i < ast.nodes.size(); ++i) {
+        PyObject* item = nullptr;
+        try {
+            item = eval_PART_RANGE_LIST(*ast.nodes[i]);
+        } catch (...) {
+            Py_DECREF(part_list);
+            throw;
+        }
+        int rc = PyList_Append(part_list, item);
+        Py_DECREF(item);
+        if (rc < 0) {
             Py_DECREF(part_list);
             throw SemanticsError(use_python_error);
         }
-    } else {
-        part_list = PyObject_CallFunctionObjArgs(_PartList_class, part_range, nullptr);
-        if (part_list == nullptr)
-            throw SemanticsError(use_python_error);
     }
     return part_list;
 }
 
 static PyObject*
 eval_ATOM_NAME(const Ast &ast) {
-//std::cerr << "eval_ATOM_NAME\n";
-    // ATOM_NAME <- < [-+a-zA-Z0-9_'"*?\[\]\\]+ >
-    auto part = PyObject_CallFunctionObjArgs(_Part_class,
-        PyUnicode_FromString(ast.token_to_string().c_str()), Py_None, nullptr);
+    // ATOM_NAME <- < [-+]? [a-zA-Z0-9_'"*?\[\]\\] [-+a-zA-Z0-9_'"*?\[\]\\]* >
+    auto s = PyUnicode_FromString(ast.token_to_string().c_str());
+    if (s == nullptr)
+        throw SemanticsError(use_python_error);
+    auto part = PyObject_CallFunctionObjArgs(_Part_class, s, Py_None, nullptr);
+    Py_DECREF(s);
     if (part == nullptr)
         throw SemanticsError(use_python_error);
     return part;
@@ -386,38 +441,52 @@ eval_ATOM_NAME(const Ast &ast) {
 
 static PyObject*
 eval_atom_list(const Ast &ast) {
-//std::cerr << "eval_atom_list\n";
-    // atom_list <- ATOM_NAME "," atom_list / ATOM_NAME
-    auto atom_name = eval_ATOM_NAME(*ast.nodes[0]);
-    PyObject* atom_list;
-    if (ast.choice == 0) {
-        atom_list = eval_atom_list(*ast.nodes[1]);
-        if (PyObject_CallMethodOneArg(atom_list, add_parts_arg, atom_name) == nullptr) {
+    // atom_list <- ATOM_NAME ("," _ ATOM_NAME)*
+    auto first = eval_ATOM_NAME(*ast.nodes[0]);
+    auto atom_list = PyObject_CallOneArg(_PartList_class, first);
+    Py_DECREF(first);
+    if (atom_list == nullptr)
+        throw SemanticsError(use_python_error);
+    for (size_t i = 1; i < ast.nodes.size(); ++i) {
+        PyObject* item = nullptr;
+        try {
+            item = eval_ATOM_NAME(*ast.nodes[i]);
+        } catch (...) {
+            Py_DECREF(atom_list);
+            throw;
+        }
+        int rc = PyList_Append(atom_list, item);
+        Py_DECREF(item);
+        if (rc < 0) {
             Py_DECREF(atom_list);
             throw SemanticsError(use_python_error);
         }
-    } else {
-        atom_list = PyObject_CallFunctionObjArgs(_PartList_class, atom_name, nullptr);
-        if (atom_list == nullptr)
-            throw SemanticsError(use_python_error);
     }
     return atom_list;
 }
 
 static PyObject*
 eval_atom(const Ast &ast) {
-//std::cerr << "eval_atom\n";
-    // atom <- "@" atom_list ("@@" attribute_list)? / "@@" attribute_list
-    PyObject* attrs = Py_None;
-    PyObject* atom_list = Py_None;
-    for (auto node: ast.nodes) {
-        if (node->name == "atom_list") {
-            atom_list = eval_atom_list(*node);
-        } else if (node->name == "attribute_list") {
-            attrs = eval_attribute_list(*node);
+    // atom <- "@" _ atom_list (_ "@@" _ attribute_list)? / "@@" _ attribute_list
+    PyObject* attrs = nullptr;
+    PyObject* atom_list = nullptr;
+    try {
+        for (auto node: ast.nodes) {
+            if (node->name == "atom_list") {
+                atom_list = eval_atom_list(*node);
+            } else if (node->name == "attribute_list") {
+                attrs = eval_attribute_list(*node);
+            }
         }
+    } catch (...) {
+        Py_XDECREF(atom_list);
+        Py_XDECREF(attrs);
+        throw;
     }
-    auto atom = PyObject_CallFunctionObjArgs(_Atom_class, atom_list, attrs, nullptr);
+    auto atom = PyObject_CallFunctionObjArgs(
+        _Atom_class, atom_list ? atom_list : Py_None, attrs ? attrs : Py_None, nullptr);
+    Py_XDECREF(atom_list);
+    Py_XDECREF(attrs);
     if (atom == nullptr)
         throw SemanticsError(use_python_error);
     return atom;
@@ -452,13 +521,20 @@ eval_residue(const Ast &ast) {
     }
     // part_list and attribute_list go in _Residue constructor; residue_parts use .add_part()
     auto residue = PyObject_CallFunctionObjArgs(_Residue_class, part_list, attrs, nullptr);
-    if (residue == nullptr)
+    if (part_list != Py_None) Py_DECREF(part_list);
+    if (attrs != Py_None) Py_DECREF(attrs);
+    if (residue == nullptr) {
+        for (auto part: parts) Py_DECREF(part);
         throw SemanticsError(use_python_error);
+    }
     for (auto part: parts) {
-        if (PyObject_CallMethodOneArg(residue, add_part_arg, part) == nullptr) {
+        auto r = PyObject_CallMethodOneArg(residue, add_part_arg, part);
+        Py_DECREF(part);
+        if (r == nullptr) {
             Py_DECREF(residue);
             throw SemanticsError(use_python_error);
         }
+        Py_DECREF(r);
     }
     return residue;
 }
@@ -492,13 +568,20 @@ eval_chain(const Ast &ast) {
     }
     // part_list and attribute_list go in _Chain constructor; chain_parts use .add_part()
     auto chain = PyObject_CallFunctionObjArgs(_Chain_class, part_list, attrs, nullptr);
-    if (chain == nullptr)
+    if (part_list != Py_None) Py_DECREF(part_list);
+    if (attrs != Py_None) Py_DECREF(attrs);
+    if (chain == nullptr) {
+        for (auto part: parts) Py_DECREF(part);
         throw SemanticsError(use_python_error);
+    }
     for (auto part: parts) {
-        if (PyObject_CallMethodOneArg(chain, add_part_arg, part) == nullptr) {
+        auto r = PyObject_CallMethodOneArg(chain, add_part_arg, part);
+        Py_DECREF(part);
+        if (r == nullptr) {
             Py_DECREF(chain);
             throw SemanticsError(use_python_error);
         }
+        Py_DECREF(r);
     }
     return chain;
 }
@@ -523,34 +606,35 @@ eval_MODEL_SPEC(const Ast &ast) {
 
 static PyObject*
 eval_MODEL_SPEC_START(const Ast &ast) {
-//std::cerr << "eval_MODEL_SPEC_START\n";
     // MODEL_SPEC_START <- MODEL_SPEC / "start" / "*"
     if (ast.choice == 0)
         return eval_MODEL_SPEC(*ast.nodes[0]);
-    return ast.choice == 1 ? start_string : star_string;
+    PyObject* res = ast.choice == 1 ? start_string : star_string;
+    Py_INCREF(res);
+    return res;
 }
 
 static PyObject*
 eval_MODEL_SPEC_END(const Ast &ast) {
-//std::cerr << "eval_MODEL_SPEC_END\n";
     // MODEL_SPEC_END <- MODEL_SPEC / "end" / "*"
     if (ast.choice == 0)
         return eval_MODEL_SPEC(*ast.nodes[0]);
-    return ast.choice == 1 ? end_string : star_string;
+    PyObject* res = ast.choice == 1 ? end_string : star_string;
+    Py_INCREF(res);
+    return res;
 }
 
 static PyObject*
 eval_MODEL_SPEC_ANY(const Ast &ast) {
-//std::cerr << "eval_MODEL_SPEC_ANY\n";
     // MODEL_SPEC_ANY <- MODEL_SPEC / "*"
     if (ast.choice == 0)
         return eval_MODEL_SPEC(*ast.nodes[0]);
+    Py_INCREF(star_string);
     return star_string;
 }
 
 static PyObject*
 eval_model_range(const Ast &ast) {
-//std::cerr << "eval_model_range\n";
     // model_range <- MODEL_SPEC_START _ "-" _ MODEL_SPEC_END / MODEL_SPEC_ANY
     PyObject* left;
     PyObject* right;
@@ -559,9 +643,12 @@ eval_model_range(const Ast &ast) {
         right = eval_MODEL_SPEC_END(*ast.nodes[1]);
     } else {
         left = eval_MODEL_SPEC_ANY(*ast.nodes[0]);
+        Py_INCREF(Py_None);
         right = Py_None;
     }
     auto mr = PyObject_CallFunctionObjArgs(_ModelRange_class, left, right, nullptr);
+    Py_DECREF(left);
+    Py_DECREF(right);
     if (mr == nullptr)
         throw SemanticsError(use_python_error);
     return mr;
@@ -569,15 +656,17 @@ eval_model_range(const Ast &ast) {
 
 static PyObject*
 eval_model_range_list(const Ast &ast) {
-//std::cerr << "eval_model_range_list\n";
     // model_range_list <- model_range ("," _ model_range)*
     auto range = eval_model_range(*ast.nodes[0]);
     auto mrl = PyObject_CallFunctionObjArgs(_ModelRangeList_class, range, nullptr);
+    Py_DECREF(range);
     if (mrl == nullptr)
         throw SemanticsError(use_python_error);
     for (auto i = 1u; i < ast.nodes.size(); ++i) {
         range = eval_model_range(*ast.nodes[i]);
-        if (PyObject_CallMethodOneArg(mrl, append_arg, range) == nullptr) {
+        int rc = PyList_Append(mrl, range);
+        Py_DECREF(range);
+        if (rc < 0) {
             Py_DECREF(mrl);
             throw SemanticsError(use_python_error);
         }
@@ -587,15 +676,17 @@ eval_model_range_list(const Ast &ast) {
 
 static PyObject*
 eval_model_hierarchy(const Ast &ast) {
-//std::cerr << "eval_model_hierarchy\n";
     // model_hierarchy <- model_range_list ("." model_range_list)*
     auto rl = eval_model_range_list(*ast.nodes[0]);
     auto hierarchy = PyObject_CallFunctionObjArgs(_ModelHierarchy_class, rl, nullptr);
+    Py_DECREF(rl);
     if (hierarchy == nullptr)
         throw SemanticsError(use_python_error);
     for (auto i = 1u; i < ast.nodes.size(); ++i) {
         rl = eval_model_range_list(*ast.nodes[i]);
-        if (PyObject_CallMethodOneArg(hierarchy, append_arg, rl) == nullptr) {
+        int rc = PyList_Append(hierarchy, rl);
+        Py_DECREF(rl);
+        if (rc < 0) {
             Py_DECREF(hierarchy);
             throw SemanticsError(use_python_error);
         }
@@ -628,38 +719,53 @@ eval_model(const Ast &ast) {
     }
     auto model = PyObject_CallFunctionObjArgs(_Model_class, (exact_match ? Py_True : Py_False),
         hierarchy, attrs, nullptr);
-    if (model == nullptr)
+    if (hierarchy != Py_None) Py_DECREF(hierarchy);
+    if (attrs != Py_None) Py_DECREF(attrs);
+    if (model == nullptr) {
+        for (auto part: parts) Py_DECREF(part);
+        if (zone != Py_None) Py_DECREF(zone);
         throw SemanticsError(use_python_error);
+    }
     for (auto part: parts) {
-        if (PyObject_CallMethodOneArg(model, add_part_arg, part) == nullptr) {
+        auto r = PyObject_CallMethodOneArg(model, add_part_arg, part);
+        Py_DECREF(part);
+        if (r == nullptr) {
             Py_DECREF(model);
+            if (zone != Py_None) Py_DECREF(zone);
             throw SemanticsError(use_python_error);
         }
+        Py_DECREF(r);
     }
     if (zone == Py_None)
         return model;
-    
+
     if (PyObject_SetAttrString(zone, "model", model) < 0) {
         Py_DECREF(model);
+        Py_DECREF(zone);
         throw SemanticsError(use_python_error);
     }
+    Py_DECREF(model);
     return zone;
 }
 
 static PyObject*
 eval_model_list(const Ast &ast) {
-//std::cerr << "eval_model_list\n";
     // model_list <- model+
     auto py_ml = PyObject_CallNoArgs(_ModelList_class);
+    if (py_ml == nullptr)
+        throw SemanticsError(use_python_error);
     for (auto node: ast.nodes) {
-        auto model = eval_model(*node);
-        if (model == nullptr) {
+        PyObject* model = nullptr;
+        try {
+            model = eval_model(*node);
+        } catch (...) {
             Py_DECREF(py_ml);
-            throw SemanticsError(use_python_error);
+            throw;
         }
-        if (PyObject_CallMethodOneArg(py_ml, append_arg, model) == nullptr) {
+        int rc = PyList_Append(py_ml, model);
+        Py_DECREF(model);
+        if (rc < 0) {
             Py_DECREF(py_ml);
-            Py_DECREF(model);
             throw SemanticsError(use_python_error);
         }
     }
@@ -668,14 +774,19 @@ eval_model_list(const Ast &ast) {
 
 static PyObject*
 eval_SELECTOR_NAME(const Ast &ast) {
-//std::cerr << "eval_SELECTOR_NAME\n";
     // SELECTOR_NAME <- < [a-zA-Z_][-+a-zA-Z0-9_]* >
     auto token = ast.token_to_string();
     PyObject* name = PyUnicode_FromString(token.c_str());
-    auto result = PyObject_CallOneArg(get_selector_func, name);
-    if (result == nullptr)
+    if (name == nullptr)
         throw SemanticsError(use_python_error);
+    auto result = PyObject_CallOneArg(get_selector_func, name);
+    if (result == nullptr) {
+        Py_DECREF(name);
+        throw SemanticsError(use_python_error);
+    }
     if (result == Py_None) {
+        Py_DECREF(result);
+        Py_DECREF(name);
         std::string msg;
         msg.push_back('"');
         msg.append(token);
@@ -683,7 +794,9 @@ eval_SELECTOR_NAME(const Ast &ast) {
         msg.append(" is not a selector name");
         throw SemanticsError(msg);
     }
+    Py_DECREF(result);
     auto sn = PyObject_CallOneArg(_SelectorName_class, name);
+    Py_DECREF(name);
     if (sn == nullptr)
         throw SemanticsError(use_python_error);
     return sn;
@@ -691,27 +804,22 @@ eval_SELECTOR_NAME(const Ast &ast) {
 
 static PyObject*
 eval_as_term(const Ast &ast) {
-//std::cerr << "eval_as_term\n";
     // as_term <- "(" _ atom_specifier _ ")" _ zone_selector? / "~" _ as_term _ zone_selector? / SELECTOR_NAME _ zone_selector? / model_list
-    PyObject* as_term;
-    PyObject* inner_as_term;
-    PyObject* args;
-    PyObject* kw_args;
+    PyObject* as_term = nullptr;
     switch (ast.choice) {
         case 0:
             as_term = eval_atom_spec(*ast.nodes[0]);
             break;
-        case 1:
+        case 1: {
             // tilde
-            inner_as_term = eval_as_term(*ast.nodes[0]);
-
-            args = PyTuple_New(1);
+            auto inner_as_term = eval_as_term(*ast.nodes[0]);
+            auto args = PyTuple_New(1);
             if (args == nullptr) {
+                Py_DECREF(inner_as_term);
                 throw std::runtime_error("Could not create tuple");
             }
             PyTuple_SET_ITEM(args, 0, inner_as_term);
-
-            kw_args = PyDict_New();
+            auto kw_args = PyDict_New();
             if (kw_args == nullptr) {
                 Py_DECREF(args);
                 throw std::runtime_error("Cannot create keyword dictionary");
@@ -721,65 +829,62 @@ eval_as_term(const Ast &ast) {
                 Py_DECREF(kw_args);
                 throw SemanticsError(use_python_error);
             }
-
             as_term = PyObject_Call(_Invert_class, args, kw_args);
-            if (as_term == nullptr) {
-                Py_DECREF(inner_as_term);
+            Py_DECREF(args);
+            Py_DECREF(kw_args);
+            if (as_term == nullptr)
                 throw SemanticsError(use_python_error);
-            }
             break;
-        case 2:
+        }
+        case 2: {
             // selector
-            as_term = PyObject_CallOneArg(_Term_class, eval_SELECTOR_NAME(*ast.nodes[0]));
-            if (as_term == nullptr) {
-                Py_DECREF(as_term);
+            auto sn = eval_SELECTOR_NAME(*ast.nodes[0]);
+            as_term = PyObject_CallOneArg(_Term_class, sn);
+            Py_DECREF(sn);
+            if (as_term == nullptr)
                 throw SemanticsError(use_python_error);
-            }
             break;
-        case 3:
-            return PyObject_CallOneArg(_Term_class, eval_model_list(*ast.nodes[0]));
+        }
+        case 3: {
+            auto ml = eval_model_list(*ast.nodes[0]);
+            auto term = PyObject_CallOneArg(_Term_class, ml);
+            Py_DECREF(ml);
+            if (term == nullptr)
+                throw SemanticsError(use_python_error);
+            return term;
+        }
     }
     if (ast.nodes.size() > 1) {
-        auto zone = eval_zone_selector(*ast.nodes[1]);
+        PyObject* zone = nullptr;
+        try {
+            zone = eval_zone_selector(*ast.nodes[1]);
+        } catch (...) {
+            Py_DECREF(as_term);
+            throw;
+        }
         if (PyObject_SetAttrString(zone, "model", as_term) < 0) {
             Py_DECREF(as_term);
+            Py_DECREF(zone);
             throw SemanticsError(use_python_error);
         }
+        Py_DECREF(as_term);
         as_term = PyObject_CallOneArg(_Term_class, zone);
-        if (as_term == nullptr) {
-            Py_DECREF(as_term);
+        Py_DECREF(zone);
+        if (as_term == nullptr)
             throw SemanticsError(use_python_error);
-        }
     }
     return as_term;
 }
-    
+
 static PyObject*
-eval_atom_spec(const Ast &ast) {
-//std::cerr << "eval_atom_spec\n";
-    // atom_specifier <- as_term _ "&" _ atom_specifier / as_term _ "|" _ atom_specifier / as_term
-    PyObject* left_spec;
-    PyObject* right_spec;
-    PyObject* op;
-    left_spec = eval_as_term(*ast.nodes[0]);
-    switch (ast.choice) {
-        case 0:
-            op = py_symbols[OP_UNION];
-            right_spec = eval_atom_spec(*ast.nodes[1]);
-            break;
-        case 1:
-            op = py_symbols[OP_INTERSECT];
-            right_spec = eval_atom_spec(*ast.nodes[1]);
-            break;
-        case 2:
-            op = right_spec = Py_None;
-            break;
-    }
-        
+make_atom_spec(PyObject* op, PyObject* left_spec, PyObject* right_spec) {
     auto args = PyTuple_New(3);
     if (args == nullptr) {
+        Py_DECREF(left_spec);
+        Py_DECREF(right_spec);
         throw std::runtime_error("Could not create tuple");
     }
+    Py_INCREF(op);
     PyTuple_SET_ITEM(args, 0, op);
     PyTuple_SET_ITEM(args, 1, left_spec);
     PyTuple_SET_ITEM(args, 2, right_spec);
@@ -795,12 +900,61 @@ eval_atom_spec(const Ast &ast) {
         throw SemanticsError(use_python_error);
     }
     auto atom_spec = PyObject_Call(AtomSpec_class, args, kw_args);
-    if (atom_spec == nullptr) {
-        Py_DECREF(args);
-        Py_DECREF(kw_args);
+    Py_DECREF(args);
+    Py_DECREF(kw_args);
+    if (atom_spec == nullptr)
         throw SemanticsError(use_python_error);
-    }
     return atom_spec;
+}
+
+static PyObject*
+eval_atom_spec(const Ast &ast) {
+    // atom_specifier <- as_term (_ BIN_OP _ as_term)*
+    // Nodes: [as_term_0, BIN_OP_0, as_term_1, BIN_OP_1, ..., as_term_n]
+    std::vector<PyObject*> terms;
+    std::vector<PyObject*> ops;
+    terms.reserve((ast.nodes.size() + 1) / 2);
+    ops.reserve(ast.nodes.size() / 2);
+    try {
+        for (size_t i = 0; i < ast.nodes.size(); i += 2) {
+            terms.push_back(eval_as_term(*ast.nodes[i]));
+            if (i + 1 < ast.nodes.size()) {
+                auto op_node = ast.nodes[i + 1];
+                ops.push_back(op_node->choice == 0 ? py_symbols[OP_INTERSECT] : py_symbols[OP_UNION]);
+            }
+        }
+    } catch (...) {
+        for (auto t: terms) Py_DECREF(t);
+        throw;
+    }
+
+    // Fold right-to-left iteratively to preserve right-associative AtomSpec shape.
+    Py_INCREF(Py_None);
+    PyObject* spec = nullptr;
+    try {
+        spec = make_atom_spec(Py_None, terms.back(), Py_None);
+        terms.pop_back();
+        for (size_t i = ops.size(); i > 0; --i) {
+            PyObject* lhs = terms.back();
+            terms.pop_back();
+            spec = make_atom_spec(ops[i - 1], lhs, spec);
+        }
+    } catch (...) {
+        for (auto t: terms) Py_DECREF(t);
+        throw;
+    }
+    return spec;
+}
+
+static Py_ssize_t
+byte_offset_to_char_offset(const char* s, size_t byte_off)
+{
+    Py_ssize_t chars = 0;
+    for (size_t i = 0; i < byte_off; ++i) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80)
+            ++chars;
+    }
+    return chars;
 }
 
 //TODO: accept find_match() keywords
@@ -825,9 +979,10 @@ parse(PyObject *, PyObject *args)
     if (!PyArg_ParseTuple(args, "OsOOp", &session, &text, &parse_error_class,
             &semantics_error_class, &c_add_implied))
         return nullptr;
-//std::cerr << "parse text: " << text << "\n";
 
     add_implied = static_cast<bool>(c_add_implied);
+    err_valid = false;
+    err_msg.clear();
     spec_parser.set_logger([](size_t line, size_t col, const std::string& msg) {
         err_valid = true;
         err_line = line;
@@ -836,10 +991,25 @@ parse(PyObject *, PyObject *args)
     });
     std::shared_ptr<peg::Ast> ast;
     if (spec_parser.parse(text, ast)) {
-        // Optimized AST is unusable because it skips levels
-        //print_ast(*ast);
+        // entry <- _ atom_specifier TAIL
+        auto spec_node = ast->nodes[0];
+        size_t end_byte = spec_node->position + spec_node->length;
         try {
-            return eval_atom_spec(*ast);
+            PyObject* spec = eval_atom_spec(*spec_node);
+            PyObject* end_obj = PyLong_FromSsize_t(byte_offset_to_char_offset(text, end_byte));
+            if (end_obj == nullptr) {
+                Py_DECREF(spec);
+                return nullptr;
+            }
+            PyObject* ret = PyTuple_New(2);
+            if (ret == nullptr) {
+                Py_DECREF(spec);
+                Py_DECREF(end_obj);
+                return nullptr;
+            }
+            PyTuple_SET_ITEM(ret, 0, spec);
+            PyTuple_SET_ITEM(ret, 1, end_obj);
+            return ret;
         } catch (SemanticsError& e) {
             set_error_info(semantics_error_class, e.what());
         } catch (UserError& e) {
@@ -920,7 +1090,9 @@ static auto grammar = (R"---(
 // had to not use %whitespace because using the tokenizing operator (<>) to enforce no spaces around '.'
 // characters in a model hierarchy stopped the AST from descending below that level
 static auto grammar = (R"---(
-    atom_specifier <- as_term _ "&" _ atom_specifier / as_term _ "|" _ atom_specifier / as_term
+    entry <- _ atom_specifier ~TAIL
+    atom_specifier <- as_term (_ BIN_OP _ as_term)*
+    BIN_OP <- "&" / "|"
     as_term <- "(" _ atom_specifier _ ")" _ zone_selector? / "~" _ as_term _ zone_selector? / SELECTOR_NAME _ zone_selector? / model_list
     model_list <- model+
     model <- HASH_TYPE _ model_hierarchy (_ "##" _ attribute_list)? _ model_parts* _ zone_selector? / "##" _ attribute_list _ model_parts* _ zone_selector? / model_parts _ zone_selector?
@@ -931,18 +1103,18 @@ static auto grammar = (R"---(
     chain <- "/" _ part_list (_ "//" _ attribute_list)? _ chain_parts* / "//" _ attribute_list _ chain_parts* / chain_parts+
     chain_parts <- residue+
     residue <- ":" _ part_list ("::" _ attribute_list)? _ residue_parts* / "::" _ attribute_list _ residue_parts* / residue_parts+
-    part_list <- PART_RANGE_LIST "," _ part_list / PART_RANGE_LIST
+    part_list <- PART_RANGE_LIST ("," _ PART_RANGE_LIST)*
     residue_parts <- atom+
     # atom ranges are not allowed
     atom <- "@" _ atom_list (_ "@@" _ attribute_list)? / "@@" _ attribute_list
-    atom_list <- ATOM_NAME "," _ atom_list / ATOM_NAME
+    atom_list <- ATOM_NAME ("," _ ATOM_NAME)*
     attribute_list <- attr_test ("," _ attr_test)*
     attr_test <- ATTR_NAME _ ATTR_OPERATOR _ ATTR_VALUE / "^" _ ATTR_NAME / ATTR_NAME
     zone_selector <- ZONE_OPERATOR _ real_number / ZONE_OPERATOR _ integer
-    ATOM_NAME <- < [-+a-zA-Z0-9_'"*?\[\]\\]+ >
+    ATOM_NAME <- < [-+]? [a-zA-Z0-9_'"*?\[\]\\] [-+a-zA-Z0-9_'"*?\[\]\\]* >
     ATTR_NAME <- < [a-zA-Z_] [a-zA-Z0-9_]* >
     ATTR_OPERATOR <- ">=" | ">" | "<=" | "<" | "==" | "=" | "!==" | "!=" | "<>"
-    ATTR_VALUE <- '"' < [^"]+ > '"' / "'" < [^']+ > "'" / [^#/:@,;"' ]+
+    ATTR_VALUE <- '"' < [^"]* > '"' / "'" < [^']* > "'" / < [^#/:@,;"'&|) \t\r\n]+ >
     HASH_TYPE <- "#!" / "#"
     # limit model numbers to 5 digits to avoid conflicts with hex colors
     MODEL_SPEC <- < [0-9]{1,5} > ![0-9A-Fa-f]
@@ -951,12 +1123,13 @@ static auto grammar = (R"---(
     MODEL_SPEC_START <- MODEL_SPEC / "start" / "*"
     RANGE_CHAR <- [A-Za-z0-9_'"*?\[\]\\]
     RANGE_PART <- < "-"? RANGE_CHAR+ >
-    PART_RANGE_LIST <- < RANGE_PART _ "-" _ RANGE_PART > / RANGE_PART
+    PART_RANGE_LIST <- < RANGE_PART "-" RANGE_PART > / RANGE_PART
     SELECTOR_NAME <- < [a-zA-Z_][-+a-zA-Z0-9_]* >
     ZONE_OPERATOR <- "@>" | "@<" | ":>" | ":<" | "/>" | "/<" | "#>" | "#<"
     EndOfLine <- "\r\n" / "\n" / "\r"
     ~_ <- (' ' / '\t' / EndOfLine)*
-    integer <- < [1-9][0-9]* >
+    TAIL <- .*
+    integer <- < [0-9]+ >
     real_number <- < [0-9]* '.' [0-9]+ >
 )---");
 #endif

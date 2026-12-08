@@ -93,21 +93,15 @@ class ResiduesArg(AtomSpecArg):
             spec_text = orig_text[:len(orig_text) - len(rest)]
             if spec_text.count('~') == 1 or spec_text.strip().startswith('~'):
                 uninverted_spec = spec_text.replace('~', '', 1)
-                if cls.use_peglib_parser:
-                    ui_evaled, *args = super().evaluate(session, uninverted_spec)
-                else:
-                    ui_aspec, *args = super().parse(uninverted_spec, session)
-                    ui_evaled = ui_aspec.evaluate(session)
+                ui_aspec, *args = super().parse(uninverted_spec, session)
+                ui_evaled = ui_aspec.evaluate(session)
                 ui_atoms1, ui_atoms2 = ui_evaled.bonds.atoms
                 ui_bond_atoms = ui_atoms1.filter(ui_atoms1.residues.pointers == ui_atoms2.residues.pointers)
                 ui_atoms = concatenate((ui_evaled.atoms, ui_bond_atoms), Atoms)
                 ui_residues = ui_atoms.residues.unique()
                 residues -= ui_residues
             else:
-                if cls.use_peglib_parser:
-                    explicit, *args = super().evaluate(session, text, add_implied=False)
-                else:
-                    explicit = aspec.evaluate(session, add_implied=False)
+                explicit = aspec.evaluate(session, add_implied=False)
                 unselected = residues.atoms - explicit.atoms
                 residues = residues - unselected.residues.unique()
                 # trickier to screen out partial bond selection, go residue by residue...
@@ -132,10 +126,7 @@ class UniqueChainsArg(AtomSpecArg):
         outermost_inversion = aspec.outermost_inversion
         if outermost_inversion:
             # the outermost operator was '~', so weed out partially-selected residues
-            if cls.use_peglib_parser:
-                explicit, *args = super().evaluate(session, text, add_implied=False)
-            else:
-                explicit = aspec.evaluate(session, add_implied=False)
+            explicit = aspec.evaluate(session, add_implied=False)
             remaining = []
             for chain in chains:
                 chain_atoms = chain.existing_residues.atoms
@@ -223,10 +214,7 @@ class SequenceArg(Annotation):
     
 def is_atom_spec(text, session):
     try:
-        if AtomSpecArg.use_peglib_parser:
-            AtomSpecArg.evaluate(session, text)
-        else:
-            AtomSpecArg.parse(text, session)
+        AtomSpecArg.parse(text, session)
     except AnnotationError:
         return False
     return True
@@ -329,21 +317,13 @@ class StructuresArg(AtomSpecArg):
 
     @classmethod
     def parse(cls, text, session):
-        if cls.use_peglib_parser:
-            objs, text, rest = super().evaluate(session, text)
-            models = objs.models
-            outermost_inversion = objs.outermost_inversion
-        else:
-            aspec, text, rest = super().parse(text, session)
-            models = aspec.evaluate(session).models
-            outermost_inversion = aspec.outermost_inversion
+        aspec, text, rest = super().parse(text, session)
+        models = aspec.evaluate(session).models
+        outermost_inversion = aspec.outermost_inversion
         from . import Structure
         mols = [m for m in models if isinstance(m, Structure)]
         if outermost_inversion:
-            if cls.use_peglib_parser:
-                explicit, *args = super().evaluate(session, text, add_implied=False)
-            else:
-                explicit = aspec.evaluate(session, add_implied=False)
+            explicit = aspec.evaluate(session, add_implied=False)
             mols = fully_selected(session, explicit, mols)
         return mols, text, rest
 
@@ -354,21 +334,13 @@ class AtomicStructuresArg(AtomSpecArg):
 
     @classmethod
     def parse(cls, text, session):
-        if cls.use_peglib_parser:
-            objs, text, rest = super().evaluate(session, text)
-            models = objs.models
-            outermost_inversion = objs.outermost_inversion
-        else:
-            aspec, text, rest = super().parse(text, session)
-            models = aspec.evaluate(session).models
-            outermost_inversion = aspec.outermost_inversion
+        aspec, text, rest = super().parse(text, session)
+        models = aspec.evaluate(session).models
+        outermost_inversion = aspec.outermost_inversion
         from . import AtomicStructure, AtomicStructures
         mols = [m for m in models if isinstance(m, AtomicStructure)]
         if outermost_inversion:
-            if cls.use_peglib_parser:
-                explicit, *args = super().evaluate(session, text, add_implied=False)
-            else:
-                explicit = aspec.evaluate(session, add_implied=False)
+            explicit = aspec.evaluate(session, add_implied=False)
             mols = fully_selected(session, explicit, mols)
         return AtomicStructures(mols), text, rest
 
@@ -379,21 +351,13 @@ class AtomicStructureArg(AtomSpecArg):
 
     @classmethod
     def parse(cls, text, session):
-        if cls.use_peglib_parser:
-            objs, text, rest = super().evaluate(session, text)
-            models = objs.models
-            outermost_inversion = objs.outermost_inversion
-        else:
-            aspec, text, rest = super().parse(text, session)
-            models = aspec.evaluate(session).models
-            outermost_inversion = aspec.outermost_inversion
+        aspec, text, rest = super().parse(text, session)
+        models = aspec.evaluate(session).models
+        outermost_inversion = aspec.outermost_inversion
         from . import AtomicStructure
         mols = [m for m in models if isinstance(m, AtomicStructure)]
         if outermost_inversion:
-            if cls.use_peglib_parser:
-                explicit, *args = super().evaluate(session, text, add_implied=False)
-            else:
-                explicit = aspec.evaluate(session, add_implied=False)
+            explicit = aspec.evaluate(session, add_implied=False)
             mols = fully_selected(session, explicit, mols)
         if len(mols) != 1:
             raise AnnotationError('must specify 1 atomic structure, got %d for "%s"'
@@ -407,12 +371,8 @@ class PseudobondGroupsArg(AtomSpecArg):
 
     @classmethod
     def parse(cls, text, session):
-        if cls.use_peglib_parser:
-            objs, used, rest = super().evaluate(session, text)
-            models = objs.models
-        else:
-            value, used, rest = super().parse(text, session)
-            models = value.evaluate(session).models
+        value, used, rest = super().parse(text, session)
+        models = value.evaluate(session).models
         from . import PseudobondGroup
         pbgs = [m for m in models if isinstance(m, PseudobondGroup)]
         return pbgs, used, rest
