@@ -101,7 +101,7 @@ import os
 import re
 import sys
 import asyncio
-import aiohttp
+import httpx
 import tempfile
 import base64
 import subprocess
@@ -328,11 +328,11 @@ async def is_chimerax_running(port: Optional[int] = None) -> bool:
         session = await get_session()
         # Use a simple GET request to a known static file
         url = f"http://{CHIMERAX_HOST}:{port}/cmdline.html"
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=1)) as response:
-            if response.status != 200:
-                return False
-            body = await response.text()
-            return any(marker in body for marker in _CMDLINE_HTML_MARKERS)
+        response = await session.get(url, timeout=1.0)
+        if response.status_code != 200:
+            return False
+        body = response.text
+        return any(marker in body for marker in _CMDLINE_HTML_MARKERS)
     except:
         return False
 
@@ -409,21 +409,21 @@ async def check_existing_rest_server() -> tuple[bool, int]:
                 params = {'command': 'remotecontrol rest port'}
                 url = f"http://{CHIMERAX_HOST}:{check_port}/run"
 
-                async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=3)) as response:
-                    if response.status == 200:
-                        result = await response.text()
-                        # Parse the response to extract port info
-                        if "listening on" in result:
-                            # Extract port from message like "REST server is listening on host localhost port 8080"
-                            import re
-                            port_match = re.search(r'port (\d+)', result)
-                            if port_match:
-                                rest_port = int(port_match.group(1))
-                                logger.info("Found existing REST server on port %d", rest_port)
-                                return True, rest_port
-                        elif "not running" in result:
-                            logger.info("ChimeraX on port %d has no REST server running", check_port)
-                            return False, check_port
+                response = await session.get(url, params=params, timeout=3.0)
+                if response.status_code == 200:
+                    result = response.text
+                    # Parse the response to extract port info
+                    if "listening on" in result:
+                        # Extract port from message like "REST server is listening on host localhost port 8080"
+                        import re
+                        port_match = re.search(r'port (\d+)', result)
+                        if port_match:
+                            rest_port = int(port_match.group(1))
+                            logger.info("Found existing REST server on port %d", rest_port)
+                            return True, rest_port
+                    elif "not running" in result:
+                        logger.info("ChimeraX on port %d has no REST server running", check_port)
+                        return False, check_port
             except:
                 continue
 
@@ -706,14 +706,16 @@ def get_command_doc(command_name: str) -> str:
     except Exception as e:
         return f"Error reading documentation for {command_name}: {e}"
 
-# Global aiohttp session for REST API calls
-_session: Optional[aiohttp.ClientSession] = None
+# Global httpx client for REST API calls
+_session: Optional[httpx.AsyncClient] = None
 
-async def get_session() -> aiohttp.ClientSession:
-    """Get or create aiohttp session"""
+async def get_session() -> httpx.AsyncClient:
+    """Get or create httpx AsyncClient"""
     global _session
-    if _session is None or _session.closed:
-        _session = aiohttp.ClientSession()
+    if _session is None or _session.is_closed:
+        # Use a 5-minute timeout for long ChimeraX commands, and
+        # trust_env=False so proxy env vars do not intercept localhost calls.
+        _session = httpx.AsyncClient(timeout=httpx.Timeout(300.0), trust_env=False)
     return _session
 
 
@@ -787,7 +789,7 @@ async def _execute_command_request(session, url: str, command: str, port: int) -
     """Helper to execute a ChimeraX command and parse the response.
 
     Args:
-        session: aiohttp ClientSession
+        session: httpx AsyncClient
         url: Full URL to the ChimeraX /run endpoint
         command: ChimeraX command to execute
         port: Port `url` points at; used to report port conflicts
@@ -801,51 +803,55 @@ async def _execute_command_request(session, url: str, command: str, port: int) -
     """
     params = {'command': command}
 
-    async with session.get(url, params=params) as response:
-        if response.status == 200:
-            # Parse JSON response. A non-JSON 200 means we are either talking to
-            # something that is not ChimeraX at all, or to a REST server started
-            # without `json true` (which replies text/plain).
-            try:
-                data = await response.json()
-            except aiohttp.ContentTypeError as e:
-                raise PortNotChimeraXError(
-                    port, f"replied {response.content_type}, not JSON") from e
+    response = await session.get(url, params=params)
+    if response.status_code == 200:
+        # Parse JSON response. A non-JSON 200 means we are either talking to
+        # something that is not ChimeraX at all, or to a REST server started
+        # without `json true` (which replies text/plain).
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json" and not content_type.endswith("+json"):
+            raise PortNotChimeraXError(
+                port, f"replied {content_type or 'unknown'}, not JSON")
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise PortNotChimeraXError(
+                port, f"replied invalid JSON ({content_type})") from e
 
-            # rest_server's _run() always emits the full envelope in JSON mode,
-            # so anything else -- notably a server that answers `{}` to every
-            # request -- is not ChimeraX. Without this check an empty reply
-            # looks like a command that simply produced no output, and every
-            # command reports success while doing nothing at all.
-            if not isinstance(data, dict) or not all(
-                    key in data for key in _REST_ENVELOPE_KEYS):
-                raise PortNotChimeraXError(
-                    port, "response lacked the ChimeraX JSON envelope")
+        # rest_server's _run() always emits the full envelope in JSON mode,
+        # so anything else -- notably a server that answers `{}` to every
+        # request -- is not ChimeraX. Without this check an empty reply
+        # looks like a command that simply produced no output, and every
+        # command reports success while doing nothing at all.
+        if not isinstance(data, dict) or not all(
+                key in data for key in _REST_ENVELOPE_KEYS):
+            raise PortNotChimeraXError(
+                port, "response lacked the ChimeraX JSON envelope")
 
-            if logger.isEnabledFor(logging.DEBUG):
-                import json as _json
-                logger.debug("Response for %r (url=%s): %s",
-                             command, url, _json.dumps(data, indent=2))
+        if logger.isEnabledFor(logging.DEBUG):
+            import json as _json
+            logger.debug("Response for %r (url=%s): %s",
+                         command, url, _json.dumps(data, indent=2))
 
-            # Check for errors - raise exception if present
-            if data.get("error") is not None:
-                error_info = data["error"]
-                error_type = error_info.get("type", "UnknownError")
-                error_msg = error_info.get("message", "Unknown error")
-                
-                # Add helpful hints to guide agents
-                enhanced_error = add_error_hints(error_type, error_msg, command)
-                raise Exception(enhanced_error)
+        # Check for errors - raise exception if present
+        if data.get("error") is not None:
+            error_info = data["error"]
+            error_type = error_info.get("type", "UnknownError")
+            error_msg = error_info.get("message", "Unknown error")
             
-            # Extract structured data
-            return {
-                "return_values": data.get("python values", []),
-                "json_values": data.get("json values", []),
-                "logs": data.get("log messages", {})
-            }
-        else:
-            error_text = await response.text()
-            raise Exception(f"ChimeraX returned status {response.status}: {error_text}")
+            # Add helpful hints to guide agents
+            enhanced_error = add_error_hints(error_type, error_msg, command)
+            raise Exception(enhanced_error)
+        
+        # Extract structured data
+        return {
+            "return_values": data.get("python values", []),
+            "json_values": data.get("json values", []),
+            "logs": data.get("log messages", {})
+        }
+    else:
+        error_text = response.text
+        raise Exception(f"ChimeraX returned status {response.status_code}: {error_text}")
 
 
 async def run_chimerax_command(command: str, port: Optional[int] = None) -> dict:
@@ -871,8 +877,8 @@ async def run_chimerax_command(command: str, port: Optional[int] = None) -> dict
         # Use GET with query parameters (JSON mode enabled at startup)
         return await _execute_command_request(session, url, command, port)
 
-    except (aiohttp.ClientConnectorError, PortNotChimeraXError) as exc:
-        # Nothing usable at `port`. Either nobody answered (ClientConnectorError)
+    except (httpx.ConnectError, PortNotChimeraXError) as exc:
+        # Nothing usable at `port`. Either nobody answered (ConnectError)
         # or somebody did but is not a JSON-mode ChimeraX. Distinguish the one
         # case where starting a second ChimeraX would be wrong: a real ChimeraX
         # whose REST server was started without `json true`.
@@ -2335,12 +2341,12 @@ async def get_command_documentation(command: str) -> str:
         return html_doc
     return format_chimerax_response(result, context=f"# ChimeraX Command: {stripped}\n", command=usage_command)
 
-# Cleanup function for aiohttp session
+# Cleanup function for httpx client
 async def cleanup():
     """Clean up resources"""
     global _session
-    if _session and not _session.closed:
-        await _session.close()
+    if _session and not _session.is_closed:
+        await _session.aclose()
 
 if __name__ == "__main__":
     import atexit

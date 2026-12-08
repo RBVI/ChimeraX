@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-pytest.importorskip("aiohttp")
+pytest.importorskip("httpx")
 pytest.importorskip("mcp")
 
 from chimerax.mcpserver import chimerax_mcp_bridge as bridge  # noqa: E402
@@ -117,9 +117,9 @@ def clean_bridge_state():
 def close_bridge_session():
     yield
     session = bridge._session
-    if session is not None and not session.closed:
+    if session is not None and not session.is_closed:
         asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
-            session.close())
+            session.aclose())
     bridge._session = None
 
 

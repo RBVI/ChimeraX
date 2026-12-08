@@ -52,12 +52,12 @@ gui = [
   "comtypes==1.4.16; sys_platform == 'win32'",
 ]
 wheel = [
-  "aiohttp==3.14.4",
   "colorama==0.4.6",
   "Cython==3.2.9",
   "filelock==4.3.3",
   "grako==3.16.5",
   "html2text==2025.4.15",
+  "httpx==0.29.0",
   "ihm==2.2",
   "imagecodecs==2026.6.26",
   # if ipython updated, make sure autocompletion still works (e.g. "mi<tab>" becomes min) and if not then
