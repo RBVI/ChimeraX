@@ -1571,7 +1571,22 @@ t0 = t1;
                 if (redo.find(rna) != redo.end() && redo[rna] != 0) {
                     uncertain.push_back(rna);
                     uncertain2bond[rna] = rnb;
+                } else {
+                    // adjacent N2s could also be uncertain if the outside bond is single
+                    if (rna->idatm_type() != "N2")
+                        continue;
+                    for (auto nna: rna->neighbors()) {
+                        if (nna == rnb->other_atom(rna))
+                            continue;
+                        auto type_ptr = info_map.find(nna->idatm_type());
+                        if (type_ptr == info_map.end() || (*type_ptr).second.geometry != 3) {
+                            uncertain.push_back(rna);
+                            uncertain2bond[rna] = rnb;
+                        }
+                        break;
+                    }
                 }
+
             }
             if (uncertain.size() > 0) {
                 uncertain_assign(uncertain, uncertain2bond, bonds, connected,
