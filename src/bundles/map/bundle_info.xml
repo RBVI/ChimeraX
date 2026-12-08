@@ -1,4 +1,4 @@
-<BundleInfo name="ChimeraX-Map" version="1.3.1"
+<BundleInfo name="ChimeraX-Map" version="1.3.2"
 	    package="chimerax.map"
 	    customInit="true" minSessionVersion="1" maxSessionVersion="1">
 
@@ -45,6 +45,12 @@
 
   <CModule name="_flying_edges" usesOpenMP="true">
     <SourceFile>_flying_edges/flying_edges_py.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_char.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_short.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_int.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_long.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_float.cpp</SourceFile>
+    <SourceFile>_flying_edges/flying_edges_double.cpp</SourceFile>
     <SourceFile>_flying_edges/module.cpp</SourceFile>
     <SourceFile>_flying_edges/contourdata.cpp</SourceFile>
     <Library>arrays</Library>

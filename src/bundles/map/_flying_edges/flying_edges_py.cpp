@@ -31,25 +31,17 @@
 
 // #include <iostream>			// use std:cerr for debugging
 
-#include "flying_edges.h"		// use FlyingEdgesSurfaceWrapper
+#include "flying_edges.h"		// use Contour_Surface, VIndex, TIndex
 #include <arrays/pythonarray.h>		// use array_from_python()
 #include <arrays/rcarray.h>		// use call_template_function()
 
 // ----------------------------------------------------------------------------
+// Explicit instantiations are split across flying_edges_*.cpp so the 11 scalar
+// types compile in parallel instead of in one translation unit.
 //
 template <class T>
 void flying_edges_surface(const Reference_Counted_Array::Array<T> &data,
-                          float threshold, bool cap_faces, Contour_Surface **cs)
-{
-  // contouring calculation requires contiguous array
-  // put sizes in x, y, z order
-  AIndex size[3] = {static_cast<AIndex>(data.size(2)),
-                    static_cast<AIndex>(data.size(1)),
-                    static_cast<AIndex>(data.size(0))};
-  GIndex stride[3] = {data.stride(2), data.stride(1), data.stride(0)};
-  *cs = new FlyingEdges::FlyingEdgesSurfaceWrapper<T>(data.values(), size, stride,
-                                                      threshold, cap_faces);
-}
+                          float threshold, bool cap_faces, Contour_Surface **cs);
 
 // ----------------------------------------------------------------------------
 //
