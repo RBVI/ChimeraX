@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-pytest.importorskip("aiohttp")
+pytest.importorskip("httpx")
 pytest.importorskip("mcp")
 
 from chimerax.mcpserver import chimerax_mcp_bridge as bridge  # noqa: E402 - imported after the importorskip guards above
@@ -154,9 +154,9 @@ def clean_bridge_state():
 def close_bridge_session():
     yield
     session = bridge._session
-    if session is not None and not session.closed:
+    if session is not None and not session.is_closed:
         asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
-            session.close())
+            session.aclose())
     bridge._session = None
 
 
@@ -218,9 +218,9 @@ def test_lock_survives_a_new_event_loop(fake_launcher):
         try:
             return await _gather(bridge.start_chimerax(), bridge.start_chimerax())
         finally:
-            # The cached aiohttp session is bound to this loop too; that is a
+            # The cached httpx client is bound to this loop too; that is a
             # separate matter, so drop it rather than let it fail the probes.
-            await bridge._session.close()
+            await bridge._session.aclose()
             bridge._session = None
 
     assert run(two_starts()) == [(True, port)] * 2
@@ -244,7 +244,7 @@ def test_find_available_port_ignores_a_stale_starting_entry():
 
 async def _close_session():
     if bridge._session is not None:
-        await bridge._session.close()
+        await bridge._session.aclose()
         bridge._session = None
 
 
