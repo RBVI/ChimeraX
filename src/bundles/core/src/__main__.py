@@ -533,9 +533,9 @@ def _set_app_dirs(version):
     partial_version = f"{ver.major}.{ver.minor}+python{py_ver.major}.{py_ver.minor}"
 
     import chimerax
-    import appdirs
+    import platformdirs
 
-    chimerax.app_dirs = ad = appdirs.AppDirs(
+    chimerax.app_dirs = ad = platformdirs.PlatformDirs(
         app_name, appauthor=app_author, version=partial_version
     )
     if not is_root:
@@ -559,7 +559,7 @@ def _set_app_dirs(version):
     # app_dirs_unversioned is primarily for caching data files that will
     # open in any version
     # app_dirs_unversioned.user_* directories are parents of those in app_dirs
-    chimerax.app_dirs_unversioned = appdirs.AppDirs(app_name, appauthor=app_author)
+    chimerax.app_dirs_unversioned = platformdirs.PlatformDirs(app_name, appauthor=app_author)
 
     # update "site" user variables to use ChimeraX instead of Python paths
     # NB: USER_SITE is used by both pip and the toolshed, so

@@ -296,7 +296,7 @@ def html_user_agent(app_dirs):
 
     Parameters
     ----------
-    app_dirs : a :py:class:`appdirs.AppDirs` instance (chimerax.app_dirs)
+    app_dirs : a :py:class:`platformdirs.PlatformDirs` instance (chimerax.app_dirs)
 
     Notes
     -----
