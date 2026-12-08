@@ -82,21 +82,9 @@ all atoms.
 
 import re
 from .cli import Annotation
-from contextlib import contextmanager
 
 _double_quote = re.compile(r'"(.|\")*?"(\s|$)')
 _terminator = re.compile(r"[;\s]")  # semicolon or whitespace
-
-MAX_STACK_DEPTH = 10000000
-
-@contextmanager
-def maximum_stack(max_depth=MAX_STACK_DEPTH):
-    # fix #2790 by increasing maximum stack depth
-    import sys
-    save_current_limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(max_depth)
-    yield
-    sys.setrecursionlimit(save_current_limit)
 
 
 class AtomSpecArg(Annotation):
@@ -810,8 +798,7 @@ class _Invert:
             add_implied = self._add_implied
         if models is None:
             models = session.models.list(**kw)
-        with maximum_stack():
-            results = self._atomspec.evaluate(session, models, top=False, ordered=ordered)
+        results = self._atomspec.evaluate(session, models, top=False, ordered=ordered)
         if add_implied:
             add_implied_bonds(results)
         results.invert(session, models)
@@ -820,8 +807,7 @@ class _Invert:
     def find_matches(self, session, models, results, ordered, *, add_implied=None):
         if add_implied is None:
             add_implied = self._add_implied
-        with maximum_stack():
-            self._atomspec.find_matches(session, models, results, ordered, add_implied=add_implied)
+        self._atomspec.find_matches(session, models, results, ordered, add_implied=add_implied)
         if add_implied:
             add_implied_bonds(results)
         results.invert(session, models)
@@ -845,11 +831,14 @@ class AtomSpec:
         self.outermost_inversion = None
 
     def __str__(self):
-        if self._operator is None:
-            return str(self._left_spec)
-        else:
-            return "%s %s %s" % (str(self._left_spec), self._operator,
-                                 str(self._right_spec))
+        parts = []
+        cur = self
+        while cur._operator is not None:
+            parts.append(str(cur._left_spec))
+            parts.append(cur._operator)
+            cur = cur._right_spec
+        parts.append(str(cur._left_spec))
+        return " ".join(parts)
 
     def evaluate(self, session, models=None, *, order_implicit_atoms=False, add_implied=None, **kw):
         """Return results of evaluating atom specifier for given models.
@@ -878,37 +867,56 @@ class AtomSpec:
         if models is None:
             models = session.models.list(**kw)
             models.sort(key=lambda m: m.id)
-        if self._operator is None:
-            results = self._left_spec.evaluate(
-                session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
-            if self.outermost_inversion is None:
-                self.outermost_inversion = isinstance(self._left_spec, _Invert)
-                if self.outermost_inversion:
-                    only_fully_selected_bonds(results)
-        elif self._operator == '|':
-            left_results = self._left_spec.evaluate(
-                session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
-            right_results = self._right_spec.evaluate(
-                session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
+
+        chain = []
+        cur = self
+        while cur._operator is not None:
+            if cur._operator not in ('|', '&'):
+                raise RuntimeError("unknown operator: %s" % repr(cur._operator))
+            chain.append((cur._operator, cur._left_spec, cur))
+            cur = cur._right_spec
+
+        results = cur._left_spec.evaluate(
+            session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
+        if cur.outermost_inversion is None:
+            cur.outermost_inversion = isinstance(cur._left_spec, _Invert)
+            if cur.outermost_inversion:
+                only_fully_selected_bonds(results)
+
+        if chain:
             from ..objects import Objects
-            results = Objects.union(left_results, right_results)
-            if self.outermost_inversion is None:
-                self.outermost_inversion = False
-        elif self._operator == '&':
-            left_results = self._left_spec.evaluate(
-                session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
-            if add_implied:
-                add_implied_bonds(left_results)
-            right_results = self._right_spec.evaluate(
-                session, models, top=False, ordered=order_implicit_atoms, add_implied=add_implied)
-            if add_implied:
-                add_implied_bonds(right_results)
-            from ..objects import Objects
-            results = Objects.intersect(left_results, right_results, ordered=order_implicit_atoms)
-            if self.outermost_inversion is None:
-                self.outermost_inversion = False
-        else:
-            raise RuntimeError("unknown operator: %s" % repr(self._operator))
+            i = len(chain) - 1
+            while i >= 0:
+                op, left_spec, node = chain[i]
+                if op == '|':
+                    j = i
+                    while j > 0 and chain[j - 1][0] == '|':
+                        j -= 1
+                    union_obj = Objects()
+                    for k in range(j, i + 1):
+                        _, lspec, lnode = chain[k]
+                        lres = lspec.evaluate(
+                            session, models, top=False, ordered=order_implicit_atoms,
+                            add_implied=add_implied)
+                        _extend_union(union_obj, lres)
+                        if lnode.outermost_inversion is None:
+                            lnode.outermost_inversion = False
+                    _extend_union(union_obj, results)
+                    results = union_obj
+                    i = j - 1
+                else:  # op == '&'
+                    left_results = left_spec.evaluate(
+                        session, models, top=False, ordered=order_implicit_atoms,
+                        add_implied=add_implied)
+                    if add_implied:
+                        add_implied_bonds(left_results)
+                        add_implied_bonds(results)
+                    results = Objects.intersect(
+                        left_results, results, ordered=order_implicit_atoms)
+                    if node.outermost_inversion is None:
+                        node.outermost_inversion = False
+                    i -= 1
+
         if add_implied:
             add_implied_bonds(results)
         return results
@@ -919,6 +927,20 @@ class AtomSpec:
         my_results = self.evaluate(session, models, top=False, ordered=ordered, add_implied=add_implied)
         results.combine(my_results)
         return results
+
+
+def _extend_union(target, source):
+    target._models.update(source._models)
+    if source._atoms:
+        target._atoms.extend(source._atoms)
+    if source._bonds:
+        target._bonds.extend(source._bonds)
+    if source._pseudobonds:
+        target._pseudobonds.extend(source._pseudobonds)
+    target._cached_atoms = None
+    if source._model_instances:
+        for m, minst in source.model_instances.items():
+            target.add_model_instances(m, minst)
 
 
 def add_implied_bonds(objects):

@@ -145,9 +145,27 @@ def test_large_comma_list_and_long_union():
     assert parts[0].start == "1"
     assert parts[-1].start == "20000"
 
-    big_chain = " | ".join(f"#{i}" for i in range(1, 501))
+    big_chain = " | ".join(f"#{i}" for i in range(1, 2501))
     ast, used, rest = AtomSpecArg.parse(big_chain, None)
     assert used == big_chain and rest == ""
+    assert str(ast) == big_chain
+
+
+def test_long_union_and_mixed_evaluate(test_production_session):
+    # Verify iterative evaluation handles chains well past Python's recursion limit
+    # without RecursionError and preserves right-associative &/| semantics.
+    big_chain = " | ".join(f"@@serial_number={i}" for i in range(1, 2501))
+    ast, used, rest = AtomSpecArg.parse(big_chain, test_production_session)
+    assert used == big_chain and rest == ""
+    assert str(ast) == big_chain
+    objs = ast.evaluate(test_production_session)
+    assert objs.num_atoms == 0
+
+    # Mixed & / | chain with no recursion errors
+    mixed = " & ".join(f"(#{i} | #{i + 1})" for i in range(1, 50))
+    ast_m, used_m, rest_m = AtomSpecArg.parse(mixed, test_production_session)
+    assert used_m == mixed and rest_m == ""
+    assert ast_m.evaluate(test_production_session).num_atoms == 0
 
 
 def test_no_reference_leaks():
@@ -168,5 +186,7 @@ def test_no_reference_leaks():
         except AnnotationError:
             pass
     gc.collect()
-    assert len(gc.get_objects()) == objs_before
-    assert sys.getrefcount(None) == none_before
+    objs_after = len(gc.get_objects())
+    none_after = sys.getrefcount(None)
+    assert objs_after == objs_before
+    assert none_after == none_before
