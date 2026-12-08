@@ -54,7 +54,6 @@ gui = [
 wheel = [
   "aiohttp==3.14.4",
   "appdirs==1.4.4",
-  "beautifulsoup4==4.15.0",
   "colorama==0.4.6",
   "Cython==3.2.9",
   "filelock==4.3.3",

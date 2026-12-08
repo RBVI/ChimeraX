@@ -657,13 +657,21 @@ def get_command_doc(command_name: str) -> str:
 
         # Pre-process HTML: remove <br> tags inside table cells
         # (they break markdown table formatting when converted to newlines)
-        from bs4 import BeautifulSoup, Tag
-        soup = BeautifulSoup(content, 'html.parser')
-        for td in soup.find_all('td'):
-            if isinstance(td, Tag):
-                for br in td.find_all('br'):
-                    br.replace_with(' ')
-        content = str(soup)
+        import lxml.html
+
+        doc = lxml.html.fromstring(content)
+        for br in doc.xpath(".//td//br"):
+            parent = br.getparent()
+            if parent is None:
+                continue
+            replacement = " " + (br.tail or "")
+            prev = br.getprevious()
+            if prev is not None:
+                prev.tail = (prev.tail or "") + replacement
+            else:
+                parent.text = (parent.text or "") + replacement
+            parent.remove(br)
+        content = lxml.html.tostring(doc, encoding="unicode")
 
         import html2text
         
