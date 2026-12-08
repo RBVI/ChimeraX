@@ -44,7 +44,7 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
 
         return run
 
-    for name in ("remove_package_tests", "remove_tkinter",
+    for name in ("remove_tkinter",
                  "remove_babel_locales", "remove_sphinx_locales",
                  "remove_typeshed_stubs", "remove_unused_pyopengl"):
         monkeypatch.setattr(clean_app, name, step(name, wait=0.05))
@@ -54,8 +54,9 @@ def _record_steps(clean_app, monkeypatch, prune_ok=True, repack_ok=True):
                         step("repack_parmed", repack_ok, wait=0.05))
     # strip_debug_info too: on Linux it really strips whatever is at the path,
     # and in the Flatpak build /app is the app running the tests
-    for name in ("remove_compiled_sources", "remove_source_maps",
-                 "remove_pycache", "remove_foreign_binaries",
+    for name in ("remove_package_tests", "remove_compiled_sources",
+                 "remove_source_maps", "remove_pycache",
+                 "remove_foreign_binaries",
                  "thin_macos_binaries", "remove_wrong_arch_macos_libs",
                  "remove_wrong_arch_windows_libs",
                  "strip_debug_info", "strip_macos_binaries",
@@ -75,19 +76,26 @@ def test_removals_run_at_once_then_the_whole_tree_steps(clean_app, monkeypatch,
         monkeypatch.setattr("os.process_cpu_count", lambda: 2)
     events = _record_steps(clean_app, monkeypatch)
     assert clean_app.clean_app(str(tmp_path), repack=True) is True
-    first = {"prune_pyside6", "repack_parmed", "remove_package_tests",
+    first = {"prune_pyside6", "repack_parmed",
              "remove_tkinter", "remove_babel_locales", "remove_sphinx_locales",
              "remove_typeshed_stubs", "remove_unused_pyopengl"}
     # All of the first steps start before any of them ends
     first_end = min(i for i, (kind, name) in enumerate(events)
                     if kind == "end" and name in first)
     assert {name for kind, name in events[:first_end]} == first
+    # Whole-tree site-packages walkers like remove_package_tests wait until
+    # the targeted parallel removals have all finished
+    pkg_tests = events.index(("start", "remove_package_tests"))
+    ended_before_pkg_tests = {name for kind, name in events[:pkg_tests]
+                              if kind == "end"}
+    assert first <= ended_before_pkg_tests
     # remove_pycache starts after they have all ended
     pycache = events.index(("start", "remove_pycache"))
     ended_before_pycache = {name for kind, name in events[:pycache]
                             if kind == "end"}
     assert first <= ended_before_pycache
-    assert {"remove_compiled_sources", "remove_source_maps"} <= ended_before_pycache
+    assert {"remove_package_tests", "remove_compiled_sources",
+            "remove_source_maps"} <= ended_before_pycache
     # and the binary steps after it
     later = [name for kind, name in events[pycache + 1:] if kind == "start"]
     assert "remove_foreign_binaries" in later

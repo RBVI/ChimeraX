@@ -25,14 +25,13 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
     distributed app, so it runs only when 'repack' is true (CI builds).
     """
     site_packages = sysconfig.get_path("purelib")
-    # Each of these removes a different part of the tree, so they run at once.
-    # Size the pool explicitly so all 8 steps run concurrently even on small
+    # Each of these touches a distinct part of the tree, so they run at once.
+    # Size the pool explicitly so all 7 steps run concurrently even on small
     # runners where ThreadPoolExecutor's default (cpu_count + 4) is smaller.
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         pruned = pool.submit(prune_pyside6, site_packages)
         repacked = pool.submit(repack_parmed, site_packages) if repack else None
         steps = [
-            pool.submit(remove_package_tests, site_packages),
             pool.submit(remove_tkinter, sys.base_prefix,
                         sysconfig.get_path("stdlib"),
                         sysconfig.get_path("scripts")),
@@ -48,9 +47,12 @@ def clean_app(chimerax_root, keep_debug_info=False, repack=False):
             ok = repacked.result() and ok
     if sys.platform != "win32":
         remove_debugpy_windows_helpers(site_packages)
+    # These walk site-packages or the whole app tree, so they wait for the
+    # targeted removals above (e.g., remove_package_tests would otherwise
+    # race with remove_typeshed_stubs deleting jedi's stubs).
+    remove_package_tests(site_packages)
     remove_compiled_sources(site_packages)
     remove_source_maps(chimerax_root)
-    # These look at every file, so they wait for the removals
     remove_pycache(chimerax_root)
     with ThreadPoolExecutor() as pool:
         steps = [pool.submit(remove_foreign_binaries, chimerax_root,
