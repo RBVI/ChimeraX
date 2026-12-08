@@ -101,8 +101,6 @@ wheel = [
   "tifffile==2026.7.14",
   "wheel-filename==2.1.0",
   "docutils==0.22",
-  "Jinja2==3.1.6",
-  "Pygments==2.20.0",
   #
   # Windows
   #
