@@ -728,45 +728,38 @@ def incompatible_reason(filename):
     Returns None if compatible.
     """
     # using wheel filename check if compatible with running ChimeraX
-    from wheel_filename import parse_wheel_filename
+    import os
+    from packaging.utils import parse_wheel_filename
     global _sys_tags, _sys_info
     if _sys_tags is None:
         from packaging import tags
-        _sys_tags = list(tags.sys_tags())
+        _sys_tags = frozenset(tags.sys_tags())
         i, a, p = zip(*((s.interpreter, s.abi, s.platform) for s in _sys_tags))
         _sys_info = (set(i), set(a), set(p))
 
-    def supported_tags(winfo):
-        for interpreter in winfo.python_tags:
-            for abi in winfo.abi_tags:
-                for platform in winfo.platform_tags:
-                    yield (interpreter, abi, platform)
-
-    winfo = parse_wheel_filename(filename)
-    for t in supported_tags(winfo):
-        for s in _sys_tags:
-            if t == (s.interpreter, s.abi, s.platform):
-                return None
-    if _sys_info[2].isdisjoint(winfo.platform_tags):
+    _, _, _, wheel_tags = parse_wheel_filename(os.path.basename(filename))
+    if not _sys_tags.isdisjoint(wheel_tags):
+        return None
+    if _sys_info[2].isdisjoint(t.platform for t in wheel_tags):
         return "not compatible: wrong platform"
-    elif _sys_info[0].isdisjoint(winfo.python_tags):
+    elif _sys_info[0].isdisjoint(t.interpreter for t in wheel_tags):
         return "not compatible: wrong version of Python"
-    elif _sys_info[1].isdisjoint(winfo.abi_tags):
+    elif _sys_info[1].isdisjoint(t.abi for t in wheel_tags):
         return "not compatible: Python ABI mismatch"
     else:
         return "not compatible"
 
 
 def _install_or_upgrade(filename, session):
-    from wheel_filename import parse_wheel_filename
-    winfo = parse_wheel_filename(filename)
-    bundle = session.toolshed.find_bundle(winfo.project, session.logger)
+    import os
+    from packaging.utils import parse_wheel_filename
+    project, wh_ver, _, _ = parse_wheel_filename(os.path.basename(filename))
+    bundle = session.toolshed.find_bundle(project, session.logger)
     if bundle is None:
         return b"Install"
     try:
         from packaging.version import Version
         b_ver = Version(bundle.version)
-        wh_ver = Version(winfo.version)
         if b_ver == wh_ver:
             return b"Installed"
         if b_ver < wh_ver:

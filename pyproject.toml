@@ -34,7 +34,6 @@ gui = [
   "qtshim==1.2.2",
   "superqt==0.8.1",
   "tinyarray==1.2.5",
-  "wheel-filename==2.1.0",
   #
   # Documentation
   #
@@ -97,7 +96,6 @@ wheel = [
   "sortedcontainers==2.4.0",
   "tables==3.11.1",
   "tifffile==2026.7.14",
-  "wheel-filename==2.1.0",
   "docutils==0.22",
   #
   # Windows

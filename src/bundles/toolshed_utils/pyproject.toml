@@ -8,7 +8,7 @@ license = { text = "License :: Free for non-commercial use" }
 authors= [{name = "UCSF RBVI", email="chimerax@cgl.ucsf.edu"}]
 description="Toolshed bundle utilities"
 dependencies = [
-    "wheel_filename~=1.2",
+    "packaging>=20.9",
 ]
 classifiers=[
 	# From https://pypi.python.org/pypi?%3Aaction=list_classifiers
