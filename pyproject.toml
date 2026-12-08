@@ -88,7 +88,6 @@ wheel = [
   "pybind11==3.0.4",
   "pycollada==0.8",
   "pyopenxr==1.1.4902",
-  "python-dateutil==2.9.0.post0",
   "requests==2.34.2",
   # Macs download scipy wheels directly, adjust the names in prereqs/pips accordingly
   # if you upgrade this
