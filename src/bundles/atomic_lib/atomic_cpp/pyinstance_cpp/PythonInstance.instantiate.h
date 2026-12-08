@@ -228,7 +228,7 @@ PythonInstance<C>::py_call_method(const std::string& method_name, const char* fm
     if (inst == Py_None) {
         return nullptr;
     } else {
-        auto gil = AcquireGIL();
+        AcquireGIL gil;
         ret = PyObject_CallMethod(inst, method_name.c_str(), fmt, arg);
         if (ret == nullptr) {
             std::stringstream msg;
