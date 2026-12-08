@@ -97,6 +97,35 @@ class NoGuiLog(PlainTextLog):
         return True
 
 
+def _enable_windows_ansi():
+    """Enable ANSI/VT100 escape sequence processing on Windows 10+ consoles."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.LPDWORD]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+
+        STD_OUTPUT_HANDLE = wintypes.DWORD(-11)
+        STD_ERROR_HANDLE = wintypes.DWORD(-12)
+        INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+        for handle_id in (STD_OUTPUT_HANDLE, STD_ERROR_HANDLE):
+            handle = kernel32.GetStdHandle(handle_id)
+            if not handle or handle == INVALID_HANDLE_VALUE:
+                continue
+            mode = wintypes.DWORD()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+    except Exception:
+        pass
+
+
 class UI:
 
     _instance = None
@@ -121,33 +150,29 @@ class UI:
         _color_output = color_output
         import sys
         if _color_output or (_color_output is None and sys.stdout.isatty()):
-            try:
-                import colorama
-                colorama.init()
-                _color_output = True
-                _colors["info"] = colorama.Fore.GREEN
-                _colors["warning"] = colorama.Fore.YELLOW
-                _colors["error"] = colorama.Fore.RED
-                _colors["bug"] = colorama.Fore.RED + colorama.Style.BRIGHT
-                _colors["status"] = colorama.Fore.MAGENTA
-                _colors["normal"] = colorama.Fore.WHITE
-                _colors["background"] = colorama.Back.BLACK
-                _colors["prompt"] = colorama.Fore.BLUE + colorama.Style.BRIGHT
-                _colors["endprompt"] = colorama.Style.NORMAL + _colors["normal"]
-                # Hack around colorama not checking for closed streams at exit
-                import atexit
-                import colorama.initialise
-                atexit.unregister(colorama.initialise.reset_all)
+            if sys.platform == "win32":
+                _enable_windows_ansi()
+            _color_output = True
+            _colors["info"] = "\x1b[32m"           # green
+            _colors["warning"] = "\x1b[33m"        # yellow
+            _colors["error"] = "\x1b[31m"          # red
+            _colors["bug"] = "\x1b[31m\x1b[1m"     # bright red
+            _colors["status"] = "\x1b[35m"         # magenta
+            _colors["normal"] = "\x1b[37m"         # white
+            _colors["background"] = "\x1b[40m"     # black background
+            _colors["prompt"] = "\x1b[34m\x1b[1m"  # bright blue
+            _colors["endprompt"] = "\x1b[22m" + _colors["normal"]
+            import atexit
 
-                def reset():
-                    try:
-                        colorama.initialise.reset_all()
-                    except ValueError:
-                        # raised if stream is closed
-                        pass
-                atexit.register(reset)
-            except ImportError:
-                pass
+            def reset():
+                try:
+                    if sys.stdout and not sys.stdout.closed:
+                        sys.stdout.write("\x1b[0m")
+                        sys.stdout.flush()
+                except (OSError, ValueError):
+                    pass
+
+            atexit.register(reset)
 
     def initialize_offscreen_rendering(self):
         session = self._session()
