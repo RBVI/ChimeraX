@@ -91,7 +91,6 @@ wheel = [
   "packaging==26.3",
   # as per Tristan's request in ticket #3055"
   "ParmEd==4.3.1",
-  "pep517==0.13.1",
   # optional package to prevent warning in Python shell [#16571]
   "pickleshare==0.7.5",
   "Pillow==13.0.0",
