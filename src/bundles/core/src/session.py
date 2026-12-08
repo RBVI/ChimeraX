@@ -95,6 +95,7 @@ class _UniqueName:
         cls._cls_info.clear()
         cls._uid_to_obj.clear()
         cls._obj_to_uid.clear()
+        cls._bundle_infos.clear()
         for b in BUILTIN_TYPES:
             cls._uid_to_obj[("builtin %s" % b.__name__, 0)] = b
 
@@ -110,7 +111,7 @@ class _UniqueName:
         cls._obj_to_uid[id(obj)] = uid
 
     def obj(self):
-        return self._uid_obj[self.uid]
+        return self._uid_to_obj[self.uid]
 
     def __init__(self, uid):
         self.uid = uid
@@ -903,7 +904,7 @@ class InScriptFlag:
         return self._level > 0
 
 
-def standard_metadata(previous_metadata={}):
+def standard_metadata(previous_metadata=None):
     """Fill in standard metadata for created files
 
     Parameters:
@@ -1007,6 +1008,7 @@ def save(session, path, version=3, compress="lz4", include_maps=False):
     if hasattr(path, "write"):
         # called via export, it's really a stream
         output = path
+        open_func = None
     else:
         from os.path import expanduser
 
@@ -1038,6 +1040,8 @@ def save(session, path, version=3, compress="lz4", include_maps=False):
                 return f
 
             open_func = lz4_open
+        else:
+            raise ValueError("unknown compression type: %r" % (compress,))
         try:
             output = open_func(path)
         except IOError as e:
