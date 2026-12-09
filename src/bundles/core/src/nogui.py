@@ -97,6 +97,88 @@ class NoGuiLog(PlainTextLog):
         return True
 
 
+_TERMINFO_PAD = re.compile(rb'\$<\d+(?:\.\d+)?[/*]?>')
+
+
+def _terminfo_str(seq):
+    if not seq:
+        return ""
+    return _TERMINFO_PAD.sub(b"", seq).decode("ascii", "ignore")
+
+
+def _init_terminfo_colors():
+    """Fetch color escape sequences from terminfo for the current $TERM.
+
+    Returns the reset sequence on success, or None if the terminal does not
+    support color or terminfo/curses is unavailable.
+    """
+    try:
+        import curses
+        import sys
+
+        try:
+            fd = sys.stdout.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = 1
+        curses.setupterm(fd=fd)
+        if curses.tigetnum("colors") <= 0:
+            return None
+
+        setaf = curses.tigetstr("setaf")
+        setab = curses.tigetstr("setab")
+        if setaf:
+            # ANSI color indices (curses.COLOR_* match ECMA-48)
+            fg_cap = setaf
+            fg_map = {
+                "green": curses.COLOR_GREEN,
+                "yellow": curses.COLOR_YELLOW,
+                "red": curses.COLOR_RED,
+                "magenta": curses.COLOR_MAGENTA,
+                "white": curses.COLOR_WHITE,
+                "blue": curses.COLOR_BLUE,
+            }
+        else:
+            setf = curses.tigetstr("setf")
+            if not setf:
+                return None
+            # Legacy terminfo setf uses BGR order (0=black, 1=blue, 2=green,
+            # 3=cyan, 4=red, 5=magenta, 6=yellow, 7=white)
+            fg_cap = setf
+            fg_map = {
+                "green": 2,
+                "yellow": 6,
+                "red": 4,
+                "magenta": 5,
+                "white": 7,
+                "blue": 1,
+            }
+
+        def fg(name):
+            return _terminfo_str(curses.tparm(fg_cap, fg_map[name]))
+
+        if setab:
+            bg_black = _terminfo_str(curses.tparm(setab, curses.COLOR_BLACK))
+        else:
+            setb = curses.tigetstr("setb")
+            bg_black = _terminfo_str(curses.tparm(setb, 0)) if setb else ""
+
+        bold = _terminfo_str(curses.tigetstr("bold"))
+        reset_seq = _terminfo_str(curses.tigetstr("sgr0"))
+
+        _colors["info"] = fg("green")
+        _colors["warning"] = fg("yellow")
+        _colors["error"] = fg("red")
+        _colors["bug"] = fg("red") + bold
+        _colors["status"] = fg("magenta")
+        _colors["normal"] = reset_seq or fg("white")
+        _colors["background"] = bg_black
+        _colors["prompt"] = fg("blue") + bold
+        _colors["endprompt"] = _colors["normal"]
+        return reset_seq
+    except Exception:
+        return None
+
+
 def _enable_windows_ansi():
     """Enable ANSI/VT100 escape sequence processing on Windows 10+ consoles."""
     try:
@@ -126,6 +208,21 @@ def _enable_windows_ansi():
         pass
 
 
+def _init_windows_colors():
+    """Enable Windows 10+ VT console processing and populate VT color sequences."""
+    _enable_windows_ansi()
+    _colors["info"] = "\x1b[32m"           # green
+    _colors["warning"] = "\x1b[33m"        # yellow
+    _colors["error"] = "\x1b[31m"          # red
+    _colors["bug"] = "\x1b[31m\x1b[1m"     # bright red
+    _colors["status"] = "\x1b[35m"         # magenta
+    _colors["normal"] = "\x1b[0m"          # reset
+    _colors["background"] = "\x1b[40m"     # black background
+    _colors["prompt"] = "\x1b[34m\x1b[1m"  # bright blue
+    _colors["endprompt"] = "\x1b[0m"
+    return "\x1b[0m"
+
+
 class UI:
 
     _instance = None
@@ -151,28 +248,25 @@ class UI:
         import sys
         if _color_output or (_color_output is None and sys.stdout.isatty()):
             if sys.platform == "win32":
-                _enable_windows_ansi()
+                reset_seq = _init_windows_colors()
+            else:
+                reset_seq = _init_terminfo_colors()
+            if reset_seq is None:
+                _color_output = False
+                return
             _color_output = True
-            _colors["info"] = "\x1b[32m"           # green
-            _colors["warning"] = "\x1b[33m"        # yellow
-            _colors["error"] = "\x1b[31m"          # red
-            _colors["bug"] = "\x1b[31m\x1b[1m"     # bright red
-            _colors["status"] = "\x1b[35m"         # magenta
-            _colors["normal"] = "\x1b[37m"         # white
-            _colors["background"] = "\x1b[40m"     # black background
-            _colors["prompt"] = "\x1b[34m\x1b[1m"  # bright blue
-            _colors["endprompt"] = "\x1b[22m" + _colors["normal"]
-            import atexit
+            if reset_seq:
+                import atexit
 
-            def reset():
-                try:
-                    if sys.stdout and not sys.stdout.closed:
-                        sys.stdout.write("\x1b[0m")
-                        sys.stdout.flush()
-                except (OSError, ValueError):
-                    pass
+                def reset():
+                    try:
+                        if sys.stdout and not sys.stdout.closed:
+                            sys.stdout.write(reset_seq)
+                            sys.stdout.flush()
+                    except (OSError, ValueError):
+                        pass
 
-            atexit.register(reset)
+                atexit.register(reset)
 
     def initialize_offscreen_rendering(self):
         session = self._session()
