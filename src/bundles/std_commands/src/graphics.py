@@ -293,6 +293,10 @@ def graphics_silhouettes(session, enable=None, width=None, color=None, depth_jum
             )
         )
         session.logger.info(msg)
+    else:
+        from chimerax.core.core_triggers import LIGHTING_CHANGED
+
+        session.triggers.activate_trigger(LIGHTING_CHANGED, None)
 
 
 def graphics_selection(session, color=None, width=None):

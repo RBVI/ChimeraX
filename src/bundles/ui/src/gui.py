@@ -308,6 +308,7 @@ class UI(QApplication):
                     'Already setting window visible!', # Qt 6.6.3
                     'Compositor returned null texture', # Qt 6.6.3
                     'GBM is not supported', # Qt 6.10.2
+                    'GPUInfo not initialized on GpuInfoUpdate', # Qt 6.11.2
                     )):
                 return	# Supress Qt warnings
             if 'QWindowsWindow::setDarkBorderToWindow' in msg_string:
@@ -857,6 +858,11 @@ class MainWindow(QMainWindow, PlainTextLog):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        from Qt.QtCore import QEvent
+        if event.type() != QEvent.Type.Drop:
+            # PySide 6.11.2 bug cause all events with QDropEvent base class to be call dropEvent()
+            # and that includes QDragMoveEvents.  ChimeraX bug report #21527.
+            return
         md = event.mimeData()
         paths = [url.toLocalFile() for url in md.urls()]
         for p in paths:

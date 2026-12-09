@@ -50,7 +50,7 @@ REST_SUBDIRS = add_charge addh alignment_algs alignment_headers \
 	  stl storm struct_measure struts surface swapaa swap_res \
 	  tape_measure task_manager test toolbar topography to_quest tug ui umap uniprot \
 	  unit_cell viewdock viperdb vive volume_menu vrml vtk wavefront_obj \
-	  webcam webservices zone
+	  webcam webservices write_dms zone
 
 ifeq ($(OS),Linux)
 REST_SUBDIRS += linux_support

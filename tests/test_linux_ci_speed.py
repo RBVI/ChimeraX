@@ -59,18 +59,65 @@ def test_python_cache_invalidated_by_build_recipe(python_cache, name):
     assert key(**args) != before
 
 
+def workflow_jobs(name):
+    return dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)",
+                           workflow(name), re.MULTILINE | re.DOTALL))
+
+
 def test_flatpak_never_restores_host_python():
-    for name in ("flatpak_build.yml", "flatpak_arm_build.yml", "check-for-changes.yml"):
-        source = workflow(name)
-        flatpak = source[source.index("image: fedora:latest"):]
+    for name, job in (
+        ("flatpak_build.yml", "flatpak-build"),
+        ("flatpak_arm_build.yml", "flatpak-build"),
+        ("check-for-changes.yml", "build-and-test-arm-linux"),
+    ):
+        flatpak = workflow_jobs(name)[job]
         cache = flatpak.split("uses: ./utils/ci/consolidated_cache", 1)[1].split("      - ", 1)[0]
         assert "cache_native_python: 'false'" in cache
 
 
+def test_linux_builds_use_official_docker_containers():
+    expected = (
+        ("ubuntu_build.yml", "build-ubuntu", "image: ${{ matrix.image }}"),
+        ("docker_build.yml", "build-docker", "image: ubuntu:24.04"),
+        ("docker_arm_build.yml", "build-docker-arm", "image: ubuntu:24.04"),
+        ("rocky9_build.yml", "build-rocky9-docker", "image: rockylinux:9"),
+        ("rocky10_build.yml", "build-rocky10-docker", "image: docker.io/rockylinux/rockylinux:10"),
+        ("linux_bundles_build.yml", "build-linux-bundles", "image: rockylinux:9"),
+        ("flatpak_build.yml", "flatpak-build", "image: rockylinux:9"),
+        ("flatpak_arm_build.yml", "flatpak-build", "image: rockylinux:9"),
+        ("check-for-changes.yml", "build-and-test-rocky9-docker", "image: rockylinux:9"),
+        ("check-for-changes.yml", "build-and-test-arm-linux", "image: rockylinux:9"),
+    )
+    for name, job, image in expected:
+        body = workflow_jobs(name)[job]
+        assert image in body, f"{name}:{job} missing {image}"
+
+
+def test_ubuntu_installs_jq_before_jobid_action():
+    body = workflow_jobs("ubuntu_build.yml")["build-ubuntu"]
+    before_jobid = body.split("uses: Tiryoh/gha-jobid-action@", 1)[0]
+    assert re.search(r"\bapt-get install\b[^\n]*\bjq\b", before_jobid)
+
+
+def test_flatpak_builds_install_modern_flatpak_builder():
+    installer = (ROOT / "utils/ci/install_flatpak_builder.sh").read_text()
+    assert "appstream-compose" in installer
+    assert "--prefix=/usr" in installer
+    for name, job in (
+        ("flatpak_build.yml", "flatpak-build"),
+        ("flatpak_arm_build.yml", "flatpak-build"),
+        ("check-for-changes.yml", "build-and-test-arm-linux"),
+    ):
+        body = workflow_jobs(name)[job]
+        before_builder = body.split("uses: flatpak/flatpak-github-actions/flatpak-builder@", 1)[0]
+        assert "utils/ci/install_flatpak_builder.sh" in before_builder, (
+            f"{name}:{job} does not install modern flatpak-builder before building"
+        )
+
+
 @pytest.mark.parametrize("name", ["nightly.yml", "release.yml"])
 def test_linux_consumers_wait_only_for_shared_build(name):
-    jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)",
-                           workflow(name), re.MULTILINE | re.DOTALL))
+    jobs = workflow_jobs(name)
     producer = jobs["build-linux-bundles"]
     assert "uses: ./.github/workflows/linux_bundles_build.yml" in producer
     assert "needs:" not in producer
@@ -111,6 +158,14 @@ def test_packaging_and_docs_are_not_on_shared_build_path():
 def test_packaging_retains_high_compression():
     assert "'-Zxz', '-z9'" in (ROOT / "mkubuntu.py").read_text()
     assert "%define _binary_payload w9T.xzdio" in (ROOT / "mkcentos.py").read_text()
+
+
+def test_ubuntu_packaging_avoids_fakeroot_and_caps_container_nofile():
+    mkubuntu = (ROOT / "mkubuntu.py").read_text()
+    assert "'--root-owner-group'" in mkubuntu
+    assert "fakeroot" not in mkubuntu
+    body = workflow_jobs("ubuntu_build.yml")["build-ubuntu"]
+    assert "--ulimit nofile=" in body, "ubuntu_build.yml:build-ubuntu missing --ulimit nofile="
 
 
 def test_flatpak_prerequisites_use_parallel_make():

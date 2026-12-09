@@ -23,13 +23,29 @@ env:
 jobs:
   build-docker-arm:
     runs-on: ubuntu-24.04-arm
+    container:
+      image: ubuntu:24.04
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
     env:
+      SHELL: /bin/bash
+      PATH: /usr/bin:/usr/sbin:/bin:/sbin
+      DEBIAN_FRONTEND: noninteractive
       PYOPENGL_PLATFORM: egl
     steps:
+      - name: Install git and curl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch || 'develop' }}
-      - run: sudo apt-get update && sudo apt-get upgrade -y && ${PWD}/utils/set_up_ubuntu.sh
+      # buildinfo.py breaks without this
+      - run: chown -R $(id -u):$(id -g) $PWD
+      - name: Upgrade packages and install Ubuntu build dependencies
+        run: |
+          apt-get upgrade -y
+          ${PWD}/utils/set_up_ubuntu.sh
       - name: Fetch Plato prerequisites
         uses: ./utils/ci/consolidated_cache
         with:
@@ -48,6 +64,9 @@ jobs:
           echo "COMMIT_DATE=$COMMIT_DATE" >> $GITHUB_ENV
           echo "COMMIT_HASH=$COMMIT_HASH" >> $GITHUB_ENV
           echo "BUILD_VERSION=$BUILD_VERSION" >> $GITHUB_ENV
+      # Installed after consolidated_cache so the native Python cache key stays consistent.
+      - name: Install Docker CLI and Buildx
+        run: apt-get install -y --no-install-recommends docker.io docker-buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: Log in to Docker Hub
