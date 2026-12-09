@@ -41,8 +41,23 @@ def test_elf_files_skips_links_and_other_files(tmp_path):
     assert sorted(os.path.basename(p) for p in found[0]) == ["a.so", "a.so.1"]
 
 
+def test_load_segments_aligned_for_relocatable_object(tmp_path):
+    clean_app = _load_clean_app_module()
+    header = bytearray(_elf())
+    header[16:18] = (1).to_bytes(2, "little")  # ET_REL
+    obj = tmp_path / "python.o"
+    obj.write_bytes(header)
+
+    assert clean_app.load_segments_aligned(obj)
+
+
 def _sections(path):
     return subprocess.run(["readelf", "-S", "-W", str(path)],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def _dyn_syms(path):
+    return subprocess.run(["readelf", "--dyn-syms", "-W", str(path)],
                           capture_output=True, text=True, check=True).stdout
 
 
@@ -53,7 +68,10 @@ def _sections(path):
 def test_strip_debug_info(tmp_path):
     clean_app = _load_clean_app_module()
     source = tmp_path / "f.c"
-    source.write_text("int chimerax_f(int x) { return x * 2; }\n")
+    source.write_text(
+        "static int local_helper(int x) { return x + 1; }\n"
+        "int chimerax_f(int x) { return local_helper(x) * 2; }\n"
+    )
     lib = tmp_path / "lib" / "libf.so"
     lib.parent.mkdir()
     subprocess.run(["cc", "-g", "-shared", "-fPIC", "-o", str(lib),
@@ -66,8 +84,12 @@ def test_strip_debug_info(tmp_path):
     assert freed > 0
     sections = _sections(lib)
     assert ".debug_info" not in sections
-    # symbols stay, so backtraces still have function names
-    assert ".symtab" in sections
+    assert ".symtab" not in sections
+    # dynamic/exported symbols stay intact so dynamic linking keeps working
+    assert ".dynsym" in sections
+    dyn_syms = _dyn_syms(lib)
+    assert "chimerax_f" in dyn_syms
+    assert "local_helper" not in dyn_syms
     assert (tmp_path / "README").read_text() == "not a binary"
 
 

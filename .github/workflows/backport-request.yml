@@ -1,0 +1,19 @@
+name: Request release backport
+run-name: 'Backport PR #${{ github.event.number }}'
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [closed, labeled]
+
+permissions: {}
+
+jobs:
+  request:
+    if: >-
+      github.event.pull_request.merged &&
+      contains(toJSON(github.event.pull_request.labels.*.name), '"backport:release/v') &&
+      (github.event.action == 'closed' || startsWith(github.event.label.name, 'backport:release/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Requested release backport'

@@ -1,268 +1,236 @@
 # vim: set expandtab shiftwidth=4 softtabstop=4:
-from chimerax.ui import HtmlToolInstance
+from functools import partial
+from pathlib import Path
+
+from Qt.QtCore import Qt
+from Qt.QtGui import QColor, QIcon
+from Qt.QtWidgets import (
+    QCheckBox, QColorDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter,
+    QStyle, QStyleOptionButton, QStylePainter, QTableWidget, QTableWidgetItem,
+    QToolButton, QVBoxLayout, QWidget,
+)
+
+from chimerax.core.tools import ToolInstance
+from chimerax.ui import MainToolWindow
 
 
-class BasicActionsTool(HtmlToolInstance):
+class _ElidingButton(QPushButton):
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, self)
+        option.text = option.fontMetrics.elidedText(option.text, Qt.TextElideMode.ElideRight, contents.width())
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
 
+
+class BasicActionsTool(ToolInstance):
     SESSION_ENDURING = False
     SESSION_SAVE = True
-
-    CUSTOM_SCHEME = "basicactions"
-
     name = "Basic Actions"
     help = "help:user/tools/basicactions.html"
 
-    def __init__(self, session, tool_name, log_errors=True):
-        super().__init__(session, tool_name, size_hint=(575,400),
-                         log_errors=log_errors)
-        self._show_all = False
-        self._hide_nonmatching = False
+    def __init__(self, session, tool_name):
+        super().__init__(session, tool_name)
         self._nonmatching = {}
-        self._html_state = None
-        self._loaded_page = False
-        self._handlers = None
         self._updating_names = False
-        self.setup_page("basic_actions.html")
+        self.tool_window = MainToolWindow(self)
+        parent = self.tool_window.ui_area
+        layout = QVBoxLayout(parent)
+        filters = QHBoxLayout()
+        self._show_all = QCheckBox("Show built-in specifier names")
+        self._hide_nonmatching = QCheckBox("Hide non-matching names")
+        filters.addWidget(self._show_all)
+        filters.addWidget(self._hide_nonmatching)
+        filters.addStretch()
+        layout.addLayout(filters)
+        layout.addWidget(QLabel("Select uses the current Select menu mode."))
 
-    def setup(self, html_state=None):
-        self._html_state = html_state
-        try:
-            self._setup()
-        except ValueError as e:
-            self.delete()
-            raise
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        layout.addWidget(splitter)
+        self._names_label, self._names = self._add_table(splitter, ("Name", "Info"), stretch_text=True)
+        self._components_label, self._components = self._add_table(splitter, ("Type", "Specifier"))
+        icon_dir = Path(__file__).with_name("lib")
+        self._icons = {
+            (kind, action): QIcon(str(icon_dir / (kind + action + ".png")))
+            for kind in ("atom", "rib", "surf") for action in ("show", "hide")
+        }
+        self._color_icon = QIcon(str(icon_dir / "colorpicker.svg"))
 
-    def _setup(self):
-        #
-        # Register for updates of name register/deregister events
-        #
-        session = self.session
+        from chimerax.core.models import ADD_MODELS, REMOVE_MODELS
         from chimerax.core.toolshed import get_toolshed
-        ts = get_toolshed()
-        t1 = ts.triggers.add_handler("selector registered", self.update_names)
-        t2 = ts.triggers.add_handler("selector deregistered", self.update_names)
-        self._handlers = (t1, t2)
+        triggers = session.triggers
+        selector_triggers = get_toolshed().triggers
+        self._handlers = [
+            triggers.add_handler(ADD_MODELS, self.update_models),
+            triggers.add_handler(REMOVE_MODELS, self.update_models),
+            selector_triggers.add_handler("selector registered", self._selector_changed),
+            selector_triggers.add_handler("selector deregistered", self._selector_changed),
+        ]
+        self._show_all.toggled.connect(self.update_names)
+        self._hide_nonmatching.toggled.connect(self.update_names)
+        self.update_models()
+        parent.resize(575, 400)
+        self.tool_window.manage(placement="side")
 
-    def setup_page(self, html_file):
-        import os.path
-        dir_path = os.path.dirname(__file__)
-        template_path = os.path.join(os.path.dirname(__file__), html_file)
-        with open(template_path, "r") as f:
-            template = f.read()
-        from Qt.QtCore import QUrl
-        qurl = QUrl.fromLocalFile(template_path)
-        output = template.replace("URLBASE", qurl.url())
-        self.html_view.setHtml(output, qurl)
-        self.html_view.loadFinished.connect(self._load_finished)
+    @staticmethod
+    def _add_table(splitter, columns, *, stretch_text=False):
+        panel = QWidget(splitter)
+        layout = QVBoxLayout(panel)
+        label = QLabel()
+        layout.addWidget(label)
+        table = QTableWidget(0, 5)
+        table.setHorizontalHeaderLabels((*columns, "Atom", "Cartoon", "Surface"))
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.verticalHeader().hide()
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        if stretch_text:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            table.setWordWrap(False)
+            table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        table.setSortingEnabled(True)
+        layout.addWidget(table)
+        return label, table
 
-    def _load_finished(self, success):
-        # First time through, we need to wait for the page to load
-        # before trying to update data.  Afterwards, we don't care.
-        if success:
-            self._loaded_page = True
-            self.update_models(force=True)
-            self._set_html_state()
-            self.html_view.loadFinished.disconnect(self._load_finished)
+    def _fill_table(self, table, rows, selector_column):
+        table.setSortingEnabled(False)
+        table.setRowCount(0)
+        table.setRowCount(len(rows))
+        for row, (first, second, emphasize) in enumerate(rows):
+            values = (first, second)
+            selector = values[selector_column]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                font = item.font()
+                font.setBold(emphasize)
+                item.setFont(font)
+                table.setItem(row, column, item)
+                if column == selector_column:
+                    button_class = _ElidingButton if selector_column == 0 else QPushButton
+                    button = button_class(value or "Select")
+                    if selector_column == 0:
+                        button.setToolTip(value)
+                    button.setFont(font)
+                    button.setAccessibleName("Select " + selector)
+                    button.clicked.connect(partial(self._select, selector))
+                    table.setCellWidget(row, column, button)
+            for column, (target, kind) in enumerate(
+                    (("abp", "atom"), ("c", "rib"), ("s", "surf")), start=2):
+                controls = QWidget()
+                layout = QHBoxLayout(controls)
+                layout.setContentsMargins(2, 0, 2, 0)
+                representation = table.horizontalHeaderItem(column).text().lower()
+                for action in ("show", "hide"):
+                    button = QToolButton()
+                    button.setIcon(self._icons[kind, action])
+                    label = f"{action.capitalize()} {representation}"
+                    button.setToolTip(label)
+                    button.setAccessibleName(f"{label} for {selector}")
+                    button.clicked.connect(partial(self._display, action, selector, target))
+                    layout.addWidget(button)
+                color = QToolButton()
+                color.setIcon(self._color_icon)
+                color.setToolTip(f"Color {representation}")
+                color.setAccessibleName(f"Color {representation} for {selector}")
+                color.clicked.connect(partial(self._choose_color, selector, target, color))
+                layout.addWidget(color)
+                table.setCellWidget(row, column, controls)
+        table.resizeRowsToContents()
+        table.setSortingEnabled(True)
+
+    def _select(self, selector):
+        self.session.ui.main_window.select_by_mode(selector)
+
+    def _display(self, action, selector, target):
+        from chimerax.core.commands import run
+        run(self.session, f"{action} {selector} target {target}")
+
+    def _choose_color(self, selector, target, button):
+        initial = button.property("selectedColor") or QColor("#ffcf00")
+        color = QColorDialog.getColor(initial, button, "Choose Color")
+        if not color.isValid():
+            return
+        button.setProperty("selectedColor", color)
+        from chimerax.core.commands import run
+        run(self.session, f"color {selector} {color.name()} target {target}")
 
     def delete(self):
-        if self._handlers:
-            from chimerax.core.toolshed import get_toolshed
-            ts = get_toolshed()
-            if ts:
-                for h in self._handlers:
-                    ts.triggers.remove_handler(h)
-            self._handlers = None
+        for handler in self._handlers:
+            handler.remove()
+        self._handlers.clear()
         super().delete()
 
-    def update_models(self, trigger=None, trigger_data=None, force=False):
-        if not self._loaded_page:
-            return
-        self._nonmatching = {}
-        models = []
-        from chimerax.core.models import Model
+    def update_models(self, *_):
         from chimerax.atomic import AtomicStructure
-        model_components = {}
-        composite_models = {}
-        for m in self.session.models.list():
-            if isinstance(m, AtomicStructure):
-                model_components[m] = getattr(m, "chains")
+        self._nonmatching.clear()
+        rows = []
+        for model in sorted(self.session.models.list(type=AtomicStructure)):
+            if len(model.chains):
+                rows.extend(("Chain", chain.atomspec, False) for chain in model.chains)
             else:
-                composite_models[m] = m.child_models()
-        data = []
-        for m in sorted(model_components.keys()):
-            chains = model_components[m]
-            if len(chains) == 0:
-                data.append({"type":"Model", "atomspec":m.atomspec})
-            else:
-                for c in chains:
-                    data.append({"type":"Chain", "atomspec":c.atomspec})
-        import json
-        model_data = json.dumps(data)
-        js = "%s.update_components(%s);" % (self.CUSTOM_SCHEME, model_data)
-        self.html_view.runJavaScript(js)
+                rows.append(("Model", model.atomspec, False))
+        self._components_label.setText(f"Model components ({len(rows)})")
+        self._fill_table(self._components, rows, 1)
         self.update_names()
 
-    def update_names(self, trigger=None, trigger_data=None):
-        if not self._loaded_page:
-            return
-        if trigger is not None and self._updating_names:
-            # We are in the middle of an update of specifier names,
-            # so this must be called when the first time a
-            # selector was used and is being reregistered with
-            # the real function.
-            # Just ignore and let the update continue
+    def _selector_changed(self, trigger, data):
+        if not self._updating_names:
+            self._nonmatching.clear()
+            self.update_names()
+
+    def update_names(self, *_):
+        if self._updating_names:
             return
         self._updating_names = True
-        from .cmd import name_list
-        from chimerax.core.commands import (is_selector_atomic,
-                                            is_selector_user_defined)
-        names = name_list(self.session, builtins=self._show_all, log=False)
-        data = []
-        for name in sorted(names.keys()):
-            if not is_selector_atomic(name):
-                continue
-            if self._hide_nonmatching and self._is_nonmatching(name):
-                continue
-            data.append({"name": name,
-                         "info": names[name],
-                         "builtin": not is_selector_user_defined(name)})
-        import json
-        name_data = json.dumps(data)
-        js = "%s.update_names(%s);" % (self.CUSTOM_SCHEME, name_data)
-        self.html_view.runJavaScript(js)
-        self._updating_names = False
+        try:
+            from .cmd import name_list
+            from chimerax.core.commands import is_selector_atomic, is_selector_user_defined
+            show_all = self._show_all.isChecked()
+            hide_nonmatching = self._hide_nonmatching.isChecked()
+            names = name_list(self.session, builtins=show_all, log=False)
+            rows = [
+                (name, names[name], is_selector_user_defined(name))
+                for name in sorted(names)
+                if is_selector_atomic(name)
+                and (not hide_nonmatching or not self._is_nonmatching(name))
+            ]
+            label = "Built-in and user-defined names" if show_all else "User-defined names"
+            self._names_label.setText(f"{label} ({len(rows)})")
+            self._fill_table(self._names, rows, 0)
+        finally:
+            self._updating_names = False
 
     def _is_nonmatching(self, name):
-        try:
-            return self._nonmatching[name]
-        except KeyError:
+        if name not in self._nonmatching:
             from chimerax.core.commands import get_selector, is_selector_atomic
             from chimerax.core.objects import Objects
-            sel = get_selector(name)
-            if callable(sel):
-                objs = Objects()
-                sel(self.session, self.session.models.list(), objs)
-                nonmatching = objs.num_atoms == 0 and objs.num_pseudobonds == 0
-            elif isinstance(sel, Objects):
-                nonmatching = sel.num_atoms == 0 and sel.num_pseudobonds == 0
+            selector = get_selector(name)
+            if callable(selector):
+                objects = Objects()
+                selector(self.session, self.session.models.list(), objects)
+                nonmatching = objects.num_atoms == 0 and objects.num_pseudobonds == 0
+            elif isinstance(selector, Objects):
+                nonmatching = selector.num_atoms == 0 and selector.num_pseudobonds == 0
             else:
-                # Do not know, so assume it matches something
                 nonmatching = is_selector_atomic(name)
             self._nonmatching[name] = nonmatching
-            return nonmatching
-
-    def handle_scheme(self, url):
-        # Called when custom link is clicked.
-        # "info" is an instance of QWebEngineUrlRequestInfo
-        from urllib.parse import parse_qs
-        method = getattr(self, "_cb_" + url.path())
-        query = parse_qs(url.query())
-        method(query)
-
-    def _cb_show_hide(self, query):
-        """Shows or hides names"""
-        # print("cb_show_hide", query)
-        action = query["action"][0]
-        target = query["target"][0]
-        try:
-            selector = query["selector"][0]
-        except KeyError:
-            # Happens when chain id is blank
-            selector = ""
-        cmd = "%s %s target %s" % (action, selector, target)
-        from chimerax.core.commands import run
-        run(self.session, cmd)
-
-    def _cb_color(self, query):
-        """Colors names"""
-        # print("cb_color", query)
-        color = query["color"][0]
-        target = query["target"][0]
-        try:
-            selector = query["selector"][0]
-        except KeyError:
-            # Happens when chain id is blank
-            selector = ""
-        cmd = "color %s %s target %s" % (selector, color, target)
-        from chimerax.core.commands import run
-        run(self.session, cmd)
-
-    def _cb_select(self, query):
-        """Select names"""
-        # print("cb_select", query)
-        try:
-            selector = query["selector"][0]
-        except KeyError:
-            # Happens when chain id is blank
-            selector = ""
-        self.session.ui.main_window.select_by_mode(selector)
-        """
-        cmd = "select %s" % selector
-        from chimerax.core.commands import run
-        run(self.session, cmd)
-        """
-
-    def _cb_builtin(self, query):
-        """shows builtin names"""
-        self._show_all = query["show"][0] == "true"
-        self.update_names()
-
-    def _cb_nonmatching(self, query):
-        """hide names with no matching items"""
-        self._hide_nonmatching = query["hide"][0] == "true"
-        self.update_names()
-
-    # Session stuff
-
-    html_state = "_html_state"
+        return self._nonmatching[name]
 
     def take_snapshot(self, session, flags):
-        data = {
+        return {
             "_super": super().take_snapshot(session, flags),
-            "_show_all": self._show_all,
-            "_hide_nonmatching": self._hide_nonmatching,
+            "_show_all": self._show_all.isChecked(),
+            "_hide_nonmatching": self._hide_nonmatching.isChecked(),
         }
-        self.add_webview_state(data)
-        return data
 
     @classmethod
     def restore_snapshot(cls, session, data):
-        inst = super().restore_snapshot(session, data["_super"])
-        inst._show_all = data["_show_all"]
-        inst._hide_nonmatching = data["_hide_nonmatching"]
-        inst.setup(data.get(cls.html_state, None))
-        return inst
-
-    def add_webview_state(self, data):
-        # Add webview state to data dictionary, synchronously.
-        #
-        # You have got to be kidding me - Johnny Mac
-        # JavaScript callbacks are executed asynchronously,
-        # and it looks like (in Qt 5.9) it is handled as
-        # part of event processing.  So we cannot simply
-        # use a semaphore and wait for the callback to
-        # happen, since it will never happen because we
-        # are not processing events.  So we use a busy
-        # wait until the data we expect to get shows up.
-        # Using a semaphore is overkill, since we can just
-        # check for the presence of the key to be added,
-        # but it does generalize if we want to call other
-        # JS functions and get the value back synchronously.
-        from Qt.QtCore import QEventLoop
-        from threading import Semaphore
-        event_loop = QEventLoop()
-        js = "%s.get_state();" % self.CUSTOM_SCHEME
-        def add(state):
-            data[self.html_state] = state
-            event_loop.quit()
-        self.html_view.runJavaScript(js, add)
-        while self.html_state not in data:
-            event_loop.exec()
-
-    def _set_html_state(self):
-        if self._html_state:
-            import json
-            js = "%s.set_state(%s);" % (self.CUSTOM_SCHEME,
-                                        json.dumps(self._html_state))
-            self.html_view.runJavaScript(js)
-            self._html_state = None
+        tool = super().restore_snapshot(session, data["_super"])
+        if tool is not None:
+            tool._show_all.setChecked(data["_show_all"])
+            tool._hide_nonmatching.setChecked(data["_hide_nonmatching"])
+        return tool

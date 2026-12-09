@@ -11,116 +11,124 @@
 # or derivations thereof.
 # === UCSF ChimeraX Copyright ===
 
-from chimerax.ui import HtmlToolInstance
+from Qt.QtWidgets import (
+    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
+)
+
+from chimerax.core.tools import ToolInstance
+from chimerax.ui import MainToolWindow
 
 
-class RegistrationUI(HtmlToolInstance):
-
+class RegistrationUI(ToolInstance):
     name = "Registration"
-
     SESSION_ENDURING = False
     SESSION_SAVE = False
-    CUSTOM_SCHEME = "cxreg"
-
-    PLACEMENT = None
 
     def __init__(self, session, ti):
-        # Standard template stuff
+        super().__init__(session, ti.name)
         self.display_name = "ChimeraX Registration"
-        super().__init__(session, ti.name, size_hint=(575, 400))
+        self.tool_window = MainToolWindow(self)
+        parent = self.tool_window.ui_area
+        layout = QVBoxLayout(parent)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        layout.addWidget(scroll)
+        content = QWidget()
+        scroll.setWidget(content)
+        body = QVBoxLayout(content)
+        intro = QLabel(
+            "Please take a few moments to describe your use of ChimeraX. "
+            "The information you provide helps us to document the impact of ChimeraX "
+            "on the scientific community and is used in aggregate to secure continued "
+            "funding. No individual data will be released."
+        )
+        intro.setWordWrap(True)
+        body.addWidget(intro)
 
-        # Fill in our registration form
-        import os.path
-        html_file = os.path.join(os.path.dirname(__file__),
-                                 "registration_form.html")
-        with open(html_file) as f:
-            html = f.read()
         from .nag import check_registration
-        from .cmd import ResearchAreas, FundingSources
+        from .cmd import FundingSources, ResearchAreas
         expiration = check_registration()
-        if expiration is not None:
-            exp_msg = ("<p>Your copy of ChimeraX is already registered "
-                       "through %s.</p>" % expiration.strftime("%x"))
+        if expiration is None:
+            status = "Your copy of ChimeraX is unregistered."
         else:
-            exp_msg = "<p>Your copy of ChimeraX is unregistered.</p>"
-        dark_css = self.session.ui.dark_css()
-        html = html.replace("DARK_CSS", dark_css)
-        html = html.replace("EXPIRATION_PLACEHOLDER", exp_msg)
-        html = html.replace("RESEARCH_PLACEHOLDER",
-                            self._check_list("research", ResearchAreas, True))
-        html = html.replace("FUNDING_PLACEHOLDER",
-                            self._check_list("funding", FundingSources, False))
-        self.html_view.setHtml(html)
+            status = f"Your copy of ChimeraX is already registered through {expiration:%x}."
+        body.addWidget(QLabel(status))
 
-    def _check_list(self, name, options, cap):
-        lines = []
-        for o in options:
-            if o == "other":
-                line = ('<input type="checkbox" '
-                        'name="%s" value="%s">%s</input>&nbsp;'
-                        '<input style="width:20em;" type="text" '
-                        'name="%s_other"/>'
-                        % (name, o, o.capitalize(), name))
-            else:
-                line = ('<input type="checkbox" name="%s" value="%s">%s</input>'
-                        % (name, o, o if not cap else o.capitalize()))
-            lines.append(line)
-        return '<br/>'.join(lines)
+        form = QFormLayout()
+        body.addLayout(form)
+        self._name = QLineEdit()
+        self._email = QLineEdit()
+        self._organization = QLineEdit()
+        self._comment = QLineEdit()
+        form.addRow("Name (required)", self._name)
+        form.addRow("E-mail (required)", self._email)
+        form.addRow("Organization", self._organization)
+        self._research, self._research_other = self._add_options(
+            form, "Research areas", ResearchAreas, "Other research area", capitalize=True)
+        self._funding, self._funding_other = self._add_options(
+            form, "Funding sources", FundingSources, "Other funding source")
+        form.addRow("Comments", self._comment)
 
-    def handle_scheme(self, url):
-        self.session.ui.thread_safe(self._register, url)
+        self._discussion = self._mailing_list(body, "users", "ChimeraX users mailing list")
+        self._announcements = self._mailing_list(
+            body, "announce", "ChimeraX announcements mailing list", " (~2–3 messages per year)")
+        self._announcements.setChecked(True)
+        body.addStretch()
+        submit = QPushButton("Register")
+        submit.clicked.connect(self._register)
+        layout.addWidget(submit)
+        parent.resize(575, 575)
+        self.tool_window.manage(placement=None)
 
-    def _register(self, url):
-        from urllib.parse import parse_qs
-        query = parse_qs(url.query())
-        fields = {
-            "name": ("Name", None),
-            "email": ("E-mail", None),
-            "org": ("Organization", ""),
-            "research": ("Research areas", []),
-            "research_other": ("Other research area", ""),
-            "funding": ("Funding sources", []),
-            "funding_other": ("Other funding source", ""),
-            "comment": ("Comment", ""),
-            "join_discussion": ("Join discussion mailing list", False),
-            "join_announcements": ("Join announcements mailing list", False),
-        }
-        values = {}
-        errors = []
-        for name, info in fields.items():
-            label, default = info
-            try:
-                value_list = query[name]
-            except KeyError:
-                if default is not None:
-                    values[name] = default
-                else:
-                    errors.append("Field %r is required." % label)
-            else:
-                # We got a list of values (might be only one).
-                # We use the default value type for some further processing.
+    @staticmethod
+    def _add_options(form, title, options, other_label, *, capitalize=False):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        boxes = {}
+        for option in options:
+            text = option[:1].upper() + option[1:] if capitalize or option == "other" else option
+            box = boxes[option] = QCheckBox(text)
+            layout.addWidget(box)
+        other = QLineEdit()
+        other.setAccessibleName(other_label)
+        other.setPlaceholderText(other_label)
+        layout.addWidget(other)
+        form.addRow(title, panel)
+        return boxes, other
 
-                # If the default is boolean, make the value True.
-                if default is False:
-                    values[name] = True
-                # If the default value is a list,  we use the supplied list.
-                elif isinstance(default, list):
-                    values[name] = value_list
-                # If the default value is not a list, we use the last
-                # supplied value.
-                else:
-                    values[name] = value_list[-1]
-        if errors:
-            self.session.logger.error('\n'.join(errors))
-            return
+    @staticmethod
+    def _mailing_list(layout, name, title, suffix=""):
+        row = QHBoxLayout()
+        box = QCheckBox("Add me to the")
+        box.setAccessibleName(f"Add me to the {title}")
+        link = QLabel(
+            f'<a href="https://www.rbvi.ucsf.edu/mailman/listinfo/chimerax-{name}">'
+            f'{title}</a>{suffix}'
+        )
+        link.setOpenExternalLinks(True)
+        link.setWordWrap(True)
+        row.addWidget(box)
+        row.addWidget(link, 1)
+        layout.addLayout(row)
+        return box
+
+    def _register(self):
+        from chimerax.core.errors import UserError
         from .cmd import register
-        register(self.session, values["name"], values["email"],
-                 organization=values["org"],
-                 research=values["research"],
-                 research_other=values["research_other"],
-                 funding=values["funding"],
-                 funding_other=values["funding_other"],
-                 comment=values["comment"],
-                 join_discussion=values["join_discussion"],
-                 join_announcements=values["join_announcements"])
+        try:
+            register(
+                self.session, self._name.text(), self._email.text(),
+                organization=self._organization.text(),
+                research=[name for name, box in self._research.items() if box.isChecked()],
+                research_other=self._research_other.text(),
+                funding=[name for name, box in self._funding.items() if box.isChecked()],
+                funding_other=self._funding_other.text(), comment=self._comment.text(),
+                join_discussion=self._discussion.isChecked(),
+                join_announcements=self._announcements.isChecked(),
+            )
+        except UserError as err:
+            self.session.logger.error(str(err))
+            return
         self.delete()

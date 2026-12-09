@@ -1,0 +1,43 @@
+name: Python lint and repo rules
+
+on:
+  pull_request:
+    branches: [develop, release/*]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Check repository policy rules (commits, # noqa, new bundle format)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 utils/ci/check_repo_rules.py --base "$BASE" --all
+
+      - name: Install pinned linter
+        run: python3 -m pip install -r utils/lint-requirements.txt
+
+      - name: Lint changed Python files with Ruff
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -d '' -t files < <(git diff --name-only --diff-filter=ACMR -z "$BASE...HEAD" -- '*.py')
+          if (( ${#files[@]} > 0 )); then
+            python3 -m ruff check --config pyproject.toml "${files[@]}"
+          fi
+
+      - name: Full-tree Ruff inventory
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 -m ruff check --config pyproject.toml .

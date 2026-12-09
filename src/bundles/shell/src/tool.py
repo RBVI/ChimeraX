@@ -22,6 +22,10 @@ if sys.platform == 'win32':
 import os
 os.environ['PYDEVD_DISABLE_FILE_VALIDATION'] = '1'
 
+# suppress IPython warning about optional pickleshare dependency [#16571]
+import warnings
+warnings.filterwarnings('ignore', message=r'(?s).*\bpickleshare\b', category=UserWarning)
+
 class ShellUI(ToolInstance):
 
     # shell tool does not participate in sessions

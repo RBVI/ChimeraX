@@ -1249,8 +1249,14 @@ def color_by_attr(session, attr_name, atoms=None, what=None, target=None, averag
                     if average != 'residues':
                         # these vars already computed if average == 'residues'...
                         residues = atoms.unique_residues
-                        res_average = { r: sum([getattr(a, attr_name)
-                            for a in r.atoms])/r.num_atoms for r in residues }
+                        # attribute might be missing from some atoms [#21536], so can't just...
+                        #res_average = { r: sum([getattr(a, attr_name)
+                        #    for a in r.atoms])/r.num_atoms for r in residues }
+                        res_average = {}
+                        for r in residues:
+                            attrs = [getattr(a, attr_name, None) for a in r.atoms]
+                            non_none_attrs = [val for val in attrs if val is not None]
+                            res_average[r] = sum(non_none_attrs) if non_none_attrs else None
                     res_attr_vals = [res_average[r] for r in residues]
                 else:
                     residues = atoms.unique_residues

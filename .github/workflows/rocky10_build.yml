@@ -15,10 +15,12 @@ on:
 env:
   # Build the bundles without starting ChimeraX (see src/bundles/Makefile.bundle)
   NO_DOGFOODING: "1"
+  # Recompress ParmEd's templates in clean_app.py (see the Makefile)
+  REPACK_PARMED: "1"
 
 jobs:
   build-rocky10-docker:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/rockylinux/rockylinux:10
     env:

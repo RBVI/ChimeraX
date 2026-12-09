@@ -22,6 +22,10 @@ include $(TOP)/mk/detectOS.make
 all:
 	@echo "'make install' to build everything" && exit 1
 
+# Recompressing ParmEd's templates only shrinks the distributed app and takes
+# a while, so only the CI workflows that build the app set REPACK_PARMED
+CLEAN_APP_FLAGS = $(if $(DEBUG),--keep-debug-info) $(if $(REPACK_PARMED),--repack-parmed)
+
 ifdef WIN32
 install:	vsdefined
 else
@@ -34,7 +38,7 @@ endif
 	$(MAKE) src-install
 	$(MAKE) post-src-install
 	# after the docs, whose imports leave __pycache__ directories behind
-	$(APP_PYTHON_EXE) utils/clean_app.py $(if $(DEBUG),--keep-debug-info)
+	$(APP_PYTHON_EXE) utils/clean_app.py $(CLEAN_APP_FLAGS)
 ifdef FLATPAK_DIST
 	-${APP_PYTHON_EXE} -m compileall -d CHIMERAX ${app_libdir}
 	${APP_EXE} --exit --nogui --silent --cmd 'linux flatpak-files edu.ucsf.rbvi.ChimeraX'
@@ -242,7 +246,7 @@ install-common-wheels:
 # CI builds that assemble the app from cached wheels, rather than with
 # 'make install', run this themselves
 clean-app:
-	$(APP_PYTHON_EXE) utils/clean_app.py $(if $(DEBUG),--keep-debug-info)
+	$(APP_PYTHON_EXE) utils/clean_app.py $(CLEAN_APP_FLAGS)
 
 sync:
 	mkdir -p $(build_prefix)/sync/

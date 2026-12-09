@@ -89,6 +89,9 @@ class AltlocExplorerTool(ToolInstance):
     def _apply_hb_params(self, *, hide=True, residues=None):
         cmd_name, ignore, args = self.hb_gui.get_command()
         structure = self._structure_button.value
+        if structure is None:
+            from chimerax.core.errors import UserError
+            raise UserError("No structure open with alt locs")
         if residues is None:
             residues = [r for r in structure.residues if r.alt_locs]
         if residues:

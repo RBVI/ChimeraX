@@ -199,11 +199,11 @@ Leaf functions frequently are only given one attribute (or none at all).
     A :py:class:`~chimerax.core.logger.Log` instance to log errors to.
 
 ``session.app_dirs``
-    A versioned :py:class:`~appdirs.AppDirs` instance with directories
+    A versioned :py:class:`~platformdirs.PlatformDirs` instance with directories
     to look for application and user files in.
 
 ``session.app_dirs_unversioned``
-    An unversioned :py:class:`~appdirs.AppDirs` instance with directories
+    An unversioned :py:class:`~platformdirs.PlatformDirs` instance with directories
     to look for application and user files in.
 
 ``session.app_data_dir``

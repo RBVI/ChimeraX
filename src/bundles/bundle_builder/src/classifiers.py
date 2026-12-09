@@ -68,26 +68,26 @@ class ChimeraXClassifier:
         return attrs
 
 
-class Tool(ChimeraXClassifier):
-    def __init__(self, tool_name: str, attrs: dict[str:str]):
+class _CategorizedClassifier(ChimeraXClassifier):
+    def __str__(self):
+        categories = self.categories
+        if not isinstance(categories, str):
+            categories = ", ".join(categories)
+        return f"ChimeraX :: {self.kind} :: {self.name} :: {categories} :: {self.description}"
+
+
+class Tool(_CategorizedClassifier):
+    kind = "Tool"
+
+    def __init__(self, tool_name, attrs):
         super().__init__(tool_name, attrs)
 
-    def __str__(self):
-        if isinstance(self.categories, str):
-            return f"ChimeraX :: Tool :: {self.name} :: {self.categories} :: {self.description}"
-        else:
-            return f"ChimeraX :: Tool :: {self.name} :: {', '.join(self.categories)} :: {self.description}"
 
+class Command(_CategorizedClassifier):
+    kind = "Command"
 
-class Command(ChimeraXClassifier):
-    def __init__(self, command_name: str, attrs: dict[str:str]):
+    def __init__(self, command_name, attrs):
         super().__init__(command_name, attrs)
-
-    def __str__(self):
-        if isinstance(self.categories, str):
-            return f"ChimeraX :: Command :: {self.name} :: {self.categories} :: {self.description}"
-        else:
-            return f"ChimeraX :: Command :: {self.name} :: {', '.join(self.categories)} :: {self.description}"
 
 
 class Selector(ChimeraXClassifier):
@@ -129,12 +129,21 @@ class Provider(ChimeraXClassifier):
 
     def __str__(self):
         attrs = self.misc_attrs_to_list()
-        if attrs:
-            return f"ChimeraX :: Provider :: {self.name} :: {self.manager} :: {self.classifier_separator.join(attrs)}"
-        return f"ChimeraX :: Provider :: {self.name} :: {self.manager}"
+        return self.classifier_separator.join(["ChimeraX", "Provider", self.name, self.manager, *attrs])
 
 
-class DataFormat(Provider):
+class _DefaultProvider(Provider):
+    def __init__(self, name, attrs):
+        from copy import deepcopy
+        fields = dict(attrs or {})
+        for key, value in self.default_attrs.items():
+            if key not in fields:
+                fields[key] = deepcopy(value)
+        super().__init__(self.manager_name, name, fields)
+
+
+class DataFormat(_DefaultProvider):
+    manager_name = "data formats"
     default_attrs = {
         "category": "General",
         "encoding": "utf-8",
@@ -147,17 +156,9 @@ class DataFormat(Provider):
         "mime-types": [],
     }
 
-    def __init__(self, name, attrs):
-        if not attrs:
-            attrs = self.default_attrs
-        else:
-            for key, val in self.default_attrs.items():
-                if key not in attrs:
-                    attrs[key] = val
-        super().__init__("data formats", name, attrs)
 
-
-class FormatReader(Provider):
+class FormatReader(_DefaultProvider):
+    manager_name = "open command"
     default_attrs = {
         "batch": False,
         "check-path": True,
@@ -168,29 +169,19 @@ class FormatReader(Provider):
     }
 
     def __init__(self, reader_name, attrs):
-        if not attrs:
-            attrs = self.default_attrs
-        else:
-            for key, val in self.default_attrs.items():
-                if key not in attrs:
-                    attrs[key] = val
-        super().__init__("open command", reader_name, attrs)
+        super().__init__(reader_name, attrs)
 
 
-class FormatSaver(Provider):
+class FormatSaver(_DefaultProvider):
+    manager_name = "save command"
     default_attrs = {"compression-okay": True, "is-default": True}
 
     def __init__(self, saver_name, attrs):
-        if not attrs:
-            attrs = self.default_attrs
-        else:
-            for key, val in self.default_attrs.items():
-                if key not in attrs:
-                    attrs[key] = val
-        super().__init__("save command", saver_name, attrs)
+        super().__init__(saver_name, attrs)
 
 
-class FormatFetcher(Provider):
+class FormatFetcher(_DefaultProvider):
+    manager_name = "open command"
     default_attrs = {
         "batch": False,
         "check-path": False,
@@ -201,27 +192,15 @@ class FormatFetcher(Provider):
     }
 
     def __init__(self, name, attrs):
-        if not attrs:
-            attrs = self.default_attrs
-        else:
+        if attrs:
+            attrs = attrs.copy()
             name, attrs["format_name"] = attrs.pop("name"), name
-            for key, val in self.default_attrs.items():
-                if key not in attrs:
-                    attrs[key] = val
-        super().__init__("open command", name, attrs)
+        super().__init__(name, attrs)
 
 
-class Preset(Provider):
+class Preset(_DefaultProvider):
+    manager_name = "presets"
     default_attrs = {"category": "General"}
-
-    def __init__(self, name, attrs):
-        if not attrs:
-            attrs = self.default_attrs
-        else:
-            for key, val in self.default_attrs.items():
-                if key not in attrs:
-                    attrs[key] = val
-        super().__init__("presets", name, attrs)
 
 
 class ToolbarTab(Provider):
@@ -229,10 +208,6 @@ class ToolbarTab(Provider):
         attrs["tab"] = tab_name
         name = "tab-" + tab_name.lower().replace(" ", "-")
         super().__init__("toolbar", name, attrs)
-
-    def __str__(self):
-        attrs = self.misc_attrs_to_list()
-        return f"ChimeraX :: Provider :: {self.name} :: {self.manager} :: {self.classifier_separator.join(attrs)}"
 
 
 class ToolbarSection(Provider):
@@ -243,10 +218,6 @@ class ToolbarSection(Provider):
         name = "section-" + section_name.lower().replace(" ", "-")
         super().__init__("toolbar", name, attrs)
 
-    def __str__(self):
-        attrs = self.misc_attrs_to_list()
-        return f"ChimeraX :: Provider :: {self.name} :: {self.manager} :: {self.classifier_separator.join(attrs)}"
-
 
 class ToolbarButton(Provider):
     def __init__(self, tab_name, section_name, button_name, attrs):
@@ -254,10 +225,6 @@ class ToolbarButton(Provider):
         attrs["section"] = section_name
         name = "button-" + button_name.lower().replace(" ", "-")
         super().__init__("toolbar", name, attrs)
-
-    def __str__(self):
-        attrs = self.misc_attrs_to_list()
-        return f"ChimeraX :: Provider :: {self.name} :: {self.manager} :: {self.classifier_separator.join(attrs)}"
 
 
 class Initialization:
@@ -290,7 +257,7 @@ class LibraryDirectory:
         return f"ChimeraX :: LibraryDir :: {self.path}"
 
 
-def quote_if_necessary(s, additional_special_map={}):
+def quote_if_necessary(s, additional_special_map=None):
     """quote a string
 
     So :py:class:`StringArg` treats it like a single value"""
@@ -314,7 +281,8 @@ def quote_if_necessary(s, additional_special_map={}):
         ";": ";",
         " ": " ",
     }
-    special_map.update(additional_special_map)
+    if additional_special_map:
+        special_map.update(additional_special_map)
 
     result = []
     for ch in s:

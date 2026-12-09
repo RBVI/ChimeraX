@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 # === UCSF ChimeraX Copyright ===
 # Copyright 2022 Regents of the University of California. All rights reserved.
@@ -22,14 +22,22 @@
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
 
-# Python 2 test making an XMLRPC request to run a ChimeraX command
+"""Example XML-RPC client for a running, local ChimeraX instance."""
 
-xmlrpc_port = 42184
+from xmlrpc.client import ServerProxy
 
-from xmlrpclib import ServerProxy
-s = ServerProxy(uri="http://127.0.0.1:%d/RPC2" % xmlrpc_port)
 
-from sys import argv
-status = s.run_command(argv[1])
+def main():
+    from argparse import ArgumentParser
 
-print('Ran "%s", status %s' % (argv[1], status))
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("command", help="ChimeraX command to run")
+    args = parser.parse_args()
+
+    with ServerProxy("http://127.0.0.1:42184/RPC2") as server:
+        status = server.run_command(args.command)
+    print(f'Ran "{args.command}", status {status}')
+
+
+if __name__ == "__main__":
+    main()

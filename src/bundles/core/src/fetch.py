@@ -45,7 +45,7 @@ TIMEOUT_CACHE_VALID = 600  # 10 minutes in seconds
 def fetch_file(session, url, name, save_name, save_dir, *,
                uncompress=False, transmit_compressed=True,
                ignore_cache=False, check_certificates=True,
-               timeout=60, error_status=True):
+               timeout=60, error_status=True, safe_save = False):
     """fetch file from URL
 
     :param session: a ChimeraX :py:class:`~chimerax.core.session.Session`
@@ -58,6 +58,7 @@ def fetch_file(session, url, name, save_name, save_dir, *,
     :param check_certificates: confirm https certificate (True)
     :param timeout: maximum time to wait for http response
     :param error_status: whether to give a status message if fetching fails
+    :param safe_save: whether to download to a temp file then copy to the desired filename to avoid leaving truncated downloads
     :returns: the filename
     :raises UserError: if unsuccessful
     """
@@ -95,12 +96,27 @@ def fetch_file(session, url, name, save_name, save_dir, *,
         filename = path.join(dirname, save_name)
         makedirs(dirname, exist_ok=True)
 
+    temp_filename = (filename + '.temp') if safe_save else filename
     try:
-        retrieve_url(url, filename, uncompress=uncompress, transmit_compressed=transmit_compressed,
+        retrieve_url(url, temp_filename, uncompress=uncompress, transmit_compressed=transmit_compressed,
                      logger=session.logger, check_certificates=check_certificates, name=name,
                      timeout=timeout, error_status=error_status)
     except (URLError, EOFError) as err:
+        try:
+            from os.path import exists
+            if exists(temp_filename):
+                import os
+                os.remove(temp_filename)
+        except Exception:
+            pass
         raise UserError('Fetching url %s failed:\n%s' % (url, str(err)))
+
+    if safe_save:
+        from os.path import exists
+        if exists(temp_filename):
+            import os
+            os.rename(temp_filename, filename)
+
     return filename
 
 
@@ -280,7 +296,7 @@ def html_user_agent(app_dirs):
 
     Parameters
     ----------
-    app_dirs : a :py:class:`appdirs.AppDirs` instance (chimerax.app_dirs)
+    app_dirs : a :py:class:`platformdirs.PlatformDirs` instance (chimerax.app_dirs)
 
     Notes
     -----
@@ -346,8 +362,13 @@ def html_user_agent(app_dirs):
         u = platform.uname()
         system = f"{system} {u.version} {u.machine}"
     elif system == "Linux":
-        import distro
-        system = f"{system} {distro.name()} {distro.version(best=True)} {platform.machine()}"
+        try:
+            os_rel = platform.freedesktop_os_release()
+        except OSError:
+            os_rel = {}
+        os_name = os_rel.get("NAME", "")
+        os_version = os_rel.get("VERSION_ID") or os_rel.get("VERSION", "")
+        system = f"{system} {os_name} {os_version} {platform.machine()}"
     else:
         system = f"{system} {platform.version()} {platform.machine()}"
     if system:

@@ -37,10 +37,12 @@ endif
 LINUX_RELEASE = $(firstword $(subst ., ,$(DISTRO_VER)))
 AMBERTOOLS_PREBUILT = ambertools-$(VERSION)-$(OS)-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
 ifdef FLATPAK_DIST
+# Freedesktop 26.08 reuses the AmberTools binaries built on 24.08.
+AMBERTOOLS_FLATPAK_RELEASE = $(patsubst 26,24,$(LINUX_RELEASE))
 ifeq ($(OSARCH),LinuxArm64)
-AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-arm-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
+AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-arm-$(LINUX_FLAVOR)-$(AMBERTOOLS_FLATPAK_RELEASE).tar.bz2
 else
-AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
+AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-$(LINUX_FLAVOR)-$(AMBERTOOLS_FLATPAK_RELEASE).tar.bz2
 endif
 endif
 ifndef LINUX_FLAVOR

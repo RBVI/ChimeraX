@@ -520,7 +520,11 @@ of ``mac``.
   - Element text:
 
     - Name of source file in a compiled module.  The path should be
-      relative to **bundle_info.xml**.
+      relative to **bundle_info.xml**.  For a **CLibrary** or **CExecutable**,
+      a bundle-local file ending in ``.cpp.py`` is a build-time generator.
+      The builder runs it with its Python interpreter in isolated mode and
+      compiles its standard output as C++.  Locate inputs relative to
+      ``__file__`` so the generator also works from another build directory.
 
 - **Synopsis**
 

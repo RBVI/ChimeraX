@@ -36,6 +36,7 @@ from chimerax.core.errors import UserError
 
 _builtin_open = open
 _initialized = False
+_initialized_variants = False
 
 _additional_categories = (
     "atom_sites",
@@ -86,6 +87,16 @@ def _initialize(session):
         _mmcif.load_mmCIF_templates(std_residues)
     _mmcif.set_Python_locate_function(
         lambda name, session=session: _get_template(session, name))
+
+
+def _initialize_variants(session):
+    global _initialized
+    _initialized_variants = True
+    from os.path import join, dirname, exists
+    from . import _mmcif
+    variants = join(dirname(__file__), "variants.cif")
+    if exists(variants):
+        _mmcif.load_mmCIF_templates(variants)
 
 
 def open_mmcif(session, path, file_name=None, coordsets=False, atomic=True,
@@ -571,11 +582,11 @@ def _get_template(session, name):
         return None
     filename = '%s.cif' % name
     if '_' in name:
-        url_path = url_quote(f"reports/{name[0]}/{name}/{name}.cif")
-        url = f"http://ligand-expo.rcsb.org/{url_path}"
-    else:
-        url_path = url_quote(f"pub/pdb/refdata/chem_comp/{name[-1]}/{name}/{name}.cif")
-        url = f"https://files.wwpdb.org/{url_path}"
+        if not _initialized_variants:
+            _initialize_variants(session)
+        return None
+    url_path = url_quote(f"pub/pdb/refdata/chem_comp/{name[-1]}/{name}/{name}.cif")
+    url = f"https://files.wwpdb.org/{url_path}"
     try:
         return fetch_file(session, url, 'CCD %s' % name, filename, 'CCD')
     except (UserError, OSError):

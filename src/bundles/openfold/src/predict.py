@@ -25,10 +25,13 @@
 def openfold_predict(session, sequences = [], ligands = None, exclude_ligands = 'HOH',
                   protein = [], dna = [], rna = [],
                   ligand_ccd = [], ligand_smiles = [], for_each_smiles_ligand = [],
-                  name = None, samples = 1, seeds = [42], results_directory = None,
+                  name = None, samples = 1, seeds = [42],
+                  recycles = 3, diffusion_steps = 200,
+                  results_directory = None,
                   device = None, precision = None,
                   use_server = False, server_host = None, server_port = None,
                   msa_only = False, use_msa_cache = True, msa_cache_dir = '~/Downloads/ChimeraX/OpenFoldMSA',
+                  max_msa_sequences = 16384,
                   zip_archive = False, open = True, install_location = None, wait = None):
 
     if install_location is not None:
@@ -69,10 +72,11 @@ def openfold_predict(session, sequences = [], ligands = None, exclude_ligands = 
         predictions = _each_ligand_predictions(for_each_ligand, molecular_components, align_to)
             
     br = OpenFoldRun(session, predictions, name = name, run_directory = results_directory,
-                     samples = samples, seeds = seeds,
+                     samples = samples, seeds = seeds, recycles = recycles, diffusion_steps = diffusion_steps,
                      device = device, precision = precision,
                      use_server = use_server, server_host = server_host, server_port = server_port,
                      msa_only = msa_only, use_msa_cache = use_msa_cache, msa_cache_dir = msa_cache_dir,
+                     max_msa_sequences = max_msa_sequences,
                      zip_archive = zip_archive, open = open, wait = wait)
 
     msa_run = _msa_run(session, name, molecular_components, msa_cache_dir, wait) if for_each_ligand else None
@@ -292,18 +296,18 @@ class OpenFoldPrediction:
         from os.path import join
         msas_dir = _posix_path(join(msa_dir, 'colabfold_msas'))
         templates_dir = _posix_path(join(msa_dir, 'colabfold_templates'))
-        msa_path_yaml = f'''msa_computation_settings:
-  msa_output_directory: {msas_dir}
-  cleanup_msa_dir: False
-  save_mappings: True 
-
-template_preprocessor_settings:
-  output_directory: {templates_dir}
-'''
-        return input, msa_path_yaml
+        msa_path_settings = {'msa_computation_settings':
+                             {'msa_output_directory': msas_dir,
+                              'cleanup_msa_dir': False,
+                              'save_mappings': True},
+                             'template_preprocessor_settings':
+                             {'output_directory': templates_dir}
+                             }
+        return input, msa_path_settings
 
     def alphafold3_json(self):
-        self._make_unique_uppercase_chain_ids()
+        # AlphaFold 3 requires chain ids to be all uppercase letter 
+        _af3_chain_ids(self._molecular_components)
 
         components = []
         for mc in self._molecular_components:
@@ -316,7 +320,7 @@ template_preprocessor_settings:
             if mc.type == 'ligand':
                 component = {'ligand': {"id": mc.chain_ids}}
                 if mc.ccd_code:
-                    component['ligand']['ccd_codes'] = [mc.ccd_code]
+                    component['ligand']['ccdCodes'] = [mc.ccd_code]
                 elif mc.smiles_string:
                     smiles = mc.smiles_string.replace('\\', '\\\\')  # Escape backslashes
                     component['ligand']['smiles'] = smiles
@@ -331,33 +335,6 @@ template_preprocessor_settings:
         }
 
         return input
-
-    def _make_unique_uppercase_chain_ids(self):
-        '''AlphaFold 3 requires chain ids to be upper case letters.'''
-        ids = set()
-        for mc in self._molecular_components:
-            for id in mc.chain_ids:
-                ids.add(id)
-
-        from string import ascii_uppercase
-        suffixes = 'L' + ascii_uppercase	# "LABC...Z"  Try L first as a hint that original was lowercase.
-        for mc in self._molecular_components:
-            cids = []
-            for id in mc.chain_ids:
-                upper_id = id.upper()
-                if upper_id != id and upper_id in ids:
-                    for suffix in suffixes:
-                        if f'{upper_id}{suffix}' not in ids:
-                            break
-                    new_id = f'{upper_id}{suffix}'
-                    if new_id in ids:
-                        raise RuntimeError(f'Could not replace {id} with uppercase {upper_id} with A,B,C... suffix to produce a unique all uppercase chain id as required by AlphaFold 3')
-                    cids.append(new_id)
-                    ids.add(new_id)
-                else:
-                    cids.append(upper_id)
-            if cids != mc.chain_ids:
-                mc.chain_ids = cids
                     
     def _msa_cache_files(self, msa_cache_directory):
         if msa_cache_directory:
@@ -484,16 +461,19 @@ class OpenFoldMolecule:
 #
 class OpenFoldRun:
     def __init__(self, session, structures, name = None, run_directory = None,
-                 samples = 1, seeds = [42],
+                 samples = 1, seeds = [42], recycles = 3, diffusion_steps = 200,
                  device = 'default', precision = None,
                  use_server = False, server_host = None, server_port = None,
                  msa_only = False, use_msa_cache = True, msa_cache_dir = '~/Downloads/ChimeraX/OpenFoldMSA',
+                 max_msa_sequences = 16384,
                  zip_archive = False, open = True, wait = False):
 
         self._session = session
         self._predictions = [structures] if isinstance(structures, OpenFoldPrediction) else structures
         self.name = name
         self._samples = samples		# Number of predicted structures
+        self._recycles = recycles	# Number of pairformer iterations after first one.
+        self._diffusion_steps = diffusion_steps
         self._device = device		# gpu, cpu or default, or None (uses settings value)
         self._use_server = use_server	# True or False
         if use_server:
@@ -533,6 +513,7 @@ class OpenFoldRun:
         self._msa_cache_dir = expanduser(msa_cache_dir)
         self._use_msa_server = True
         self.cached_msa_dir = None
+        self._max_msa_sequences = max_msa_sequences
 
     def start(self, finished_callback = None):
         self._finished_callback = finished_callback
@@ -568,7 +549,7 @@ class OpenFoldRun:
         for i,p in enumerate(self._predictions):
             if p.name is None:
                 p.name = f'query_{i+1}'
-            query, msa_path_yaml = p.input(msa_cache_dir, copy_msa_to_directory)
+            query, msa_path_settings = p.input(msa_cache_dir, copy_msa_to_directory)
             queries.update(query)
         input = {'queries' : queries}
         import json
@@ -578,13 +559,26 @@ class OpenFoldRun:
         with open(json_path, 'w') as f:
             f.write(json_text)
 
-        # TODO: All predictions have to have the same MSA directory.  Verify this.
-        runner_yaml_path = join(dir, 'msa_path.yaml')
-        with open(runner_yaml_path, 'w') as f:
-            f.write(msa_path_yaml)
-                
         self._input_path = json_path
         self._use_msa_server = (self._use_msa_server and self._need_msa_server)
+
+        # TODO: All predictions have to have the same MSA directory.  Verify this.
+        self._write_settings(msa_path_settings)
+
+    def _write_settings(self, msa_path_settings):
+        from copy import deepcopy
+        settings = deepcopy(msa_path_settings)
+        if self._recycles != 3:
+            _add_yaml_setting(settings, ['model_update', 'custom', 'architecture', 'shared', 'num_recycles'], self._recycles)
+        if self._diffusion_steps != 200:
+            _add_yaml_setting(settings, ['model_update', 'custom', 'architecture', 'shared', 'diffusion', 'no_full_rollout_steps'], self._diffusion_steps)
+        if self._max_msa_sequences != 16384:
+            _add_yaml_setting(settings, ['dataset_config_kwargs', 'msa', 'max_rows'], self._max_msa_sequences)
+        from os.path import join
+        runner_yaml_path = join(self._run_directory, 'settings.yaml')
+        with open(runner_yaml_path, 'w') as f:
+            yaml = '\n'.join(_settings_to_yaml_lines(settings))
+            f.write(yaml)
 
     def _write_ligands_file(self, filename = 'ligands'):
         name_and_smiles = [(p.name, p.ligand_smiles_string) for p in self._predictions
@@ -795,9 +789,9 @@ class OpenFoldRun:
         return struct_files
         
     def _prediction_command(self):
-        openfold_venv = self._settings.openfold_install_location
+        openfold_install_dir = self._settings.openfold_install_location
         from .install import find_executable
-        openfold_exe = find_executable(openfold_venv, 'run_openfold')
+        openfold_exe = find_executable(openfold_install_dir, 'run_openfold')
 
         command = [openfold_exe, 'predict']
 
@@ -806,7 +800,7 @@ class OpenFoldRun:
         command.append(f'--query_json={basename(self._input_path)}')
 
         # Save MSAs and templates in the prediction directory or read from cache
-        command.append('--runner_yaml=msa_path.yaml')
+        command.append('--runner_yaml=settings.yaml')
 
         if self._msa_only:
             command.append('--msa_and_templates_only=true')
@@ -1001,6 +995,8 @@ class OpenFoldRun:
                 self._report_multi_prediction_results()
             else:
                 # One prediction
+                self._report_msa_depth(stderr)
+                self._report_templates(stderr)
                 self._report_confidence(self._predictions[0])
                 self._report_runtime()
                 self._cite()
@@ -1162,6 +1158,33 @@ class OpenFoldRun:
         from os.path import join
         return join(self._run_directory, 'colabfold_templates')
 
+    def _report_msa_depth(self, stderr):
+        rest_of_line = _find_line(stderr, 'Number of sequences in MSA: ')
+        try:
+            msa_depth = int(rest_of_line)
+        except Exception:
+            return
+        self._session.logger.info(f'MSA has {msa_depth} sequences')
+
+    def _report_templates(self, stderr):
+        rest_of_lines = _find_lines(stderr, 'Using templates for chain ')
+        if len(rest_of_lines) == 0:
+            return
+
+        # Group chains using the same templates
+        tc = {} # Map template names to chain id
+        for line in rest_of_lines:
+            if ':' in line:
+                chain_id, template_names = line.split(': ', maxsplit=1)
+                if template_names in tc:
+                    tc[template_names].append(chain_id)
+                else:
+                    tc[template_names] = [chain_id]
+        chain_templates = ', '.join(f'{",".join(chain_ids)}: {tname}' for tname, chain_ids in tc.items())
+
+        if chain_templates:
+            self._session.logger.info(f'Using chain templates {chain_templates}')
+                    
     def _report_confidence(self, prediction):
         from os.path import join, exists
         lines = []
@@ -1211,6 +1234,34 @@ class OpenFoldRun:
 
 # ------------------------------------------------------------------------------
 #
+def _find_line(text, prefix):
+    i0 = text.find(prefix)
+    if i0 == -1:
+        return None
+    i1 = text[i0:].find('\n')
+    if i1 == -1:
+        return text[i0:]
+    rest_of_line = text[i0+len(prefix):i0+i1]
+    return rest_of_line
+
+# ------------------------------------------------------------------------------
+#
+def _find_lines(text, prefix):
+    rest_of_lines = []
+    while text:
+        i0 = text.find(prefix)
+        if i0 == -1:
+            break
+        i1 = text[i0:].find('\n')
+        if i1 == -1:
+            rest_of_lines.append(text[i0:])
+            break
+        rest_of_lines.append(text[i0+len(prefix):i0+i1])
+        text = text[i0+i1+1:]
+    return rest_of_lines
+
+# ------------------------------------------------------------------------------
+#
 def _read_json(*path_components):
     from os.path import join, exists
     path = join(*path_components)
@@ -1223,9 +1274,33 @@ def _read_json(*path_components):
 
 # ------------------------------------------------------------------------------
 #
+def _add_yaml_setting(settings, names, value):
+    if len(names) == 1:
+        settings[names[0]] = value
+    else:
+        if names[0] not in settings:
+            settings[names[0]] = {}
+        _add_yaml_setting(settings[names[0]], names[1:], value)
+
+# ------------------------------------------------------------------------------
+#
+def _settings_to_yaml_lines(settings, indent = '  '):
+    '''Convert nested settings dictionaries to yaml string.'''
+    lines = []
+    for key, value in settings.items():
+        if isinstance(value, dict):
+            lines.append(f'{key}:')
+            lines.extend(indent + line for line in _settings_to_yaml_lines(value))
+        else:
+            lines.append(f'{key}: {value}')
+    return lines
+
+# ------------------------------------------------------------------------------
+#
+_chain_id_suffixes = [''] + [str(i) for i in range(1,1000)]
 def _next_chain_id(used_already, chain_id = None):
     letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-    suffixes = ['', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+    suffixes = _chain_id_suffixes
     if chain_id is None:
         for suffix in suffixes:
             for cid in letters:
@@ -1296,7 +1371,8 @@ def _check_venv_valid(session, install_location):
     from os.path import join, exists
     venv_config_path = join(install_location, 'pyvenv.cfg')
     if not exists(venv_config_path):
-        # Maybe the user installed OpenFold themselves.  Don't complain in that case.
+        # ChimeraX 1.13 and newer versions install separate Python instead
+        # of using a virtual environment tied to the ChimeraX Python.
         return True
 
     with open(venv_config_path, 'r') as f:
@@ -1631,7 +1707,7 @@ def af3input(session, sequences = [], ligands = None, exclude_ligands = 'HOH',
     ligand_components, covalent_ligands = _ligand_components(ligands, exclude_ligands.split(','),
                                                              ligand_ccd, ligand_smiles, used_chain_ids)
     molecular_components = polymer_components + ligand_components
-
+    
     if len(molecular_components) == 0 and len(for_each_smiles_ligand) == 0:
         from chimerax.core.errors import UserError
         raise UserError('No molecules specified for AlphaFold 3 input file')
@@ -1662,6 +1738,36 @@ def af3input(session, sequences = [], ligands = None, exclude_ligands = 'HOH',
         path = file if len(predictions) == 1 else f'{file_base}_{p.name}{file_suffix}'
         with open(file, 'w') as f:
             f.write(json_text)
+
+# ------------------------------------------------------------------------------
+#
+def _af3_chain_ids(molecular_components):
+    '''
+    AlphaFold 3 only allows upper case A-Z characters in chain ids.
+    No digits or lower case.
+    Convert lowercase and digits to upper case letters making ids unique.
+    '''
+    used_chain_ids = set(cid for mc in molecular_components for cid in mc.chain_ids)
+    for mc in molecular_components:
+        mc.chain_ids = [_af3_chain_id(chain_id, used_chain_ids) for chain_id in mc.chain_ids]
+
+# ------------------------------------------------------------------------------
+#
+def _af3_chain_id(chain_id, used_chain_ids):
+    if chain_id.isalpha() and chain_id.isupper():
+        return chain_id
+    new_chain_id = ''.join(c for c in chain_id if c.isalpha() and c.isupper())
+    if new_chain_id and new_chain_id not in used_chain_ids:
+        used_chain_ids.add(new_chain_id)
+        return new_chain_id
+    from string import ascii_uppercase
+    suffixes = list(ascii_uppercase) + [c1+c2 for c1 in ascii_uppercase for c2 in ascii_uppercase]
+    for suffix in suffixes:
+        if new_chain_id + suffix not in used_chain_ids:
+            new_chain_id += suffix
+            used_chain_ids.add(new_chain_id)
+            return new_chain_id
+    raise ValueError(f'Ran out of available chain identifiers trying to convert {chain_id} to uppercase letters as required by AlphaFold 3')
 
 # ------------------------------------------------------------------------------
 #
@@ -1736,6 +1842,8 @@ def register_openfold_predict_command(logger):
                    ('name', StringArg),
                    ('samples', IntArg),
                    ('seeds', IntsArg),
+                   ('recycles', IntArg),
+                   ('diffusion_steps', IntArg),
                    ('results_directory', SaveFolderNameArg),
                    ('device', EnumOf(['default', 'cpu', 'gpu'])),
                    ('precision', EnumOf(['32-true', 'bf16-mixed', '16-true', 'bf16-true'])),
@@ -1744,6 +1852,7 @@ def register_openfold_predict_command(logger):
                    ('server_port', IntArg),
                    ('use_msa_cache', BoolArg),
                    ('msa_only', BoolArg),
+                   ('max_msa_sequences', IntArg),
                    ('zip_archive', BoolArg),
                    ('open', BoolArg),
                    ('install_location', SaveFolderNameArg),
@@ -1775,6 +1884,5 @@ def register_openfold_predict_command(logger):
                    ],
         required_arguments = ['file'],
         synopsis = 'Write an AlphaFold 3 JSON input file',
-        url = 'https://www.rbvi.ucsf.edu/chimerax/data/openfold-feb2026/openfold.html'
     )
     register('af3input', desc, af3input, logger=logger)

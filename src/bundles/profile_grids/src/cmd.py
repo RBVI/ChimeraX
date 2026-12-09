@@ -30,6 +30,37 @@ registry = RegisteredCommandInfo()
 # temporarily puts a copy of the Profile Grid instance into
 # the global namespace as '_pg'
 
+res_letters = 'ACDEFGHIKLMNPQRSTVWY'
+res_letter_set = set(res_letters)
+
+def _complete_colors_and_letters(colors_and_letters):
+    seen_letters = set()
+    for color, letters in colors_and_letters:
+        seen_letters.update(letters)
+    if seen_letters != res_letter_set:
+        colors_and_letters.append((None, res_letter_set - seen_letters))
+
+def categorize_define(session, name, colors_and_letters):
+    _complete_colors_and_letters(colors_and_letters)
+    _pg.grid_canvas.define_category(name, colors_and_letters)
+
+def categorize_off(session):
+    _pg.grid_canvas.categorize_residues()
+
+def categorize_preset(session, name):
+    from chimerax.core.errors import UserError
+    from .resprop_tool import get_categories
+    try:
+        cat_info = get_categories(session)[name]
+    except KeyError:
+        raise UserError("No known category named '%s'" % name)
+
+    _pg.grid_canvas.categorize_residues(cat_info)
+
+def categorize_values(session, colors_and_letters):
+    _complete_colors_and_letters(colors_and_letters)
+    _pg.grid_canvas.categorize_residues(colors_and_letters)
+
 def label_cmd(session, residues=None, *, height=1.5, bg_color=(180,180,180,255), offset=(0,0,3),
         on_top=False, palette=None, range_=None):
     from chimerax.core.errors import UserError
@@ -168,10 +199,68 @@ def _label_rgba(res, cell_data, bg_color):
     return rgba
 
 
-from chimerax.core.commands import CmdDesc, register
+from chimerax.core.commands import CmdDesc, register, Annotation, AnnotationError, next_token
 from chimerax.core.commands import Or, EmptyArg, FloatArg, Color8Arg, Float3Arg, BoolArg, ColormapArg
-from chimerax.core.commands import ColormapRangeArg
+from chimerax.core.commands import ColormapRangeArg, RestOfLine, ColorArg, StringArg
 from chimerax.atomic import ResiduesArg
+
+class ColorLettersPairArg(Annotation):
+    name = "color:letters pair"
+
+    allow_repeat = True
+
+    @staticmethod
+    def parse(text, session):
+        if not text:
+            raise AnnotationError("Expected %s" % ColorLettersPairArg.name)
+        token, text, rest = next_token(text)
+
+        # Don't force space-containing color names to be quoted...
+        while ':' not in token:
+            if not rest.lstrip():
+                raise AnnotationError("No ':' found")
+            token2, text2, rest = next_token(rest.lstrip())
+            token += ' ' + token2
+            text += ' ' + text2
+
+        color_token, letters_token = token.split(':', 1)
+        if color_token:
+            color, ignore, color_rest = ColorArg.parse(color_token, session)
+            if color_rest:
+                raise AnnotationError("Trailing text after color '%s'" % color_token)
+        else:
+            color = None
+
+        letters = set()
+        for letter in letters_token:
+            letter = letter.upper()
+            if letter not in res_letter_set:
+                raise AnnotationError("Residue letter '%s' not in allowed set (%s)" % (letter, res_letters))
+            letters.add(letter)
+        return (color, letters), text, rest
+
+register("categorize define",
+    CmdDesc(
+        required=[('name', StringArg), ('colors_and_letters', ColorLettersPairArg)],
+        synopsis='define new residue categorization'),
+    categorize_define, registry=registry)
+
+register("categorize off",
+    CmdDesc(
+        synopsis='order residues normally'),
+    categorize_off, registry=registry)
+
+register("categorize preset",
+    CmdDesc(
+        required=[('name', RestOfLine)],
+        synopsis='order residues by a category preset'),
+    categorize_preset, registry=registry)
+
+register("categorize values",
+    CmdDesc(
+        required=[('colors_and_letters', ColorLettersPairArg)],
+        synopsis='order residues by letter groups'),
+    categorize_values, registry=registry)
 
 register("label",
     CmdDesc(

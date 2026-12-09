@@ -1,0 +1,42 @@
+name: Auto-rebase labeled PRs
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  rebase:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'auto-rebase' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: auto-rebase-develop-${{ github.event.number || 'all' }}
+    steps:
+      - name: Ensure the opt-in label exists
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          label=$(gh api --paginate "repos/$GITHUB_REPOSITORY/labels?per_page=100" --jq '.[] | select(.name == "auto-rebase") | .name')
+          if [[ -z "$label" ]]; then
+            gh label create auto-rebase --repo "$GITHUB_REPOSITORY" --color 1D76DB --description "Keep this PR rebased onto develop"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+          persist-credentials: false
+      - name: Rebase opted-in branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+        run: python3 utils/ci/auto_rebase.py

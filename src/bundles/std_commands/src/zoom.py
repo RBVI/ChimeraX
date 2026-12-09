@@ -80,7 +80,6 @@ def _move_near_far_clip_planes(view, zdist):
     for pname in ('near', 'far'):
         plane = view.clip_planes.find_plane(pname)
         if plane:
-            print ('moved plane', pname, zdist, view.camera.view_direction())
             plane.plane_point -= zdist * view.camera.view_direction()
     
 def register_command(logger):

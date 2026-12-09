@@ -31,25 +31,17 @@
 
 // #include <iostream>			// use std:cerr for debugging
 
-#include "flying_edges.h"		// use FlyingEdgesSurfaceWrapper
+#include "flying_edges.h"		// use Contour_Surface, VIndex, TIndex
 #include <arrays/pythonarray.h>		// use array_from_python()
 #include <arrays/rcarray.h>		// use call_template_function()
 
 // ----------------------------------------------------------------------------
+// Explicit instantiations are split across flying_edges_*.cpp so the 11 scalar
+// types compile in parallel instead of in one translation unit.
 //
 template <class T>
 void flying_edges_surface(const Reference_Counted_Array::Array<T> &data,
-                          float threshold, bool cap_faces, Contour_Surface **cs)
-{
-  // contouring calculation requires contiguous array
-  // put sizes in x, y, z order
-  AIndex size[3] = {static_cast<AIndex>(data.size(2)),
-                    static_cast<AIndex>(data.size(1)),
-                    static_cast<AIndex>(data.size(0))};
-  GIndex stride[3] = {data.stride(2), data.stride(1), data.stride(0)};
-  *cs = new FlyingEdges::FlyingEdgesSurfaceWrapper<T>(data.values(), size, stride,
-                                                      threshold, cap_faces);
-}
+                          float threshold, bool cap_faces, Contour_Surface **cs);
 
 // ----------------------------------------------------------------------------
 //
@@ -69,17 +61,30 @@ static PyObject *surface_py2(PyObject *, PyObject *args, PyObject *keywds)
   if (!array_from_python(py_data, 3, &data))
     return NULL;
 
-  Contour_Surface *cs;
+  Contour_Surface *cs = nullptr;
   Py_BEGIN_ALLOW_THREADS
   call_template_function(flying_edges_surface, data.value_type(),
                          (data, threshold, cap_faces, &cs));
   Py_END_ALLOW_THREADS
 
-  float *vxyz, *nxyz;
-  VIndex *tvi;
+  if (!cs) {
+    PyErr_SetString(PyExc_ValueError, "Unsupported volume array data type");
+    return NULL;
+  }
+
+  float *vxyz = nullptr, *nxyz = nullptr;
+  VIndex *tvi = nullptr;
   PyObject *vertex_xyz = python_float_array(cs->vertex_count(), 3, &vxyz);
   PyObject *normals = (return_normals ? python_float_array(cs->vertex_count(), 3, &nxyz) : NULL);
   PyObject *tv_indices = python_int_array(cs->triangle_count(), 3, &tvi);
+
+  if (!vertex_xyz || !tv_indices || (return_normals && !normals)) {
+    delete cs;
+    Py_XDECREF(vertex_xyz);
+    Py_XDECREF(normals);
+    Py_XDECREF(tv_indices);
+    return NULL;
+  }
 
   Py_BEGIN_ALLOW_THREADS
   if (return_normals)

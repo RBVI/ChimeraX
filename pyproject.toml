@@ -24,9 +24,7 @@ file = "README.md"
 
 [project.optional-dependencies]
 gui = [
-  "maturin", # required to build pynmrstar
-  "puccinialin", # required to build pynmrstar
-  "pynmrstar==3.5.1",
+  "pynmrstar==3.6.2",
   "openvr==2.12.1401",
   "PyOpenGL==3.1.10",
   "PyOpenGL-accelerate==3.1.10",
@@ -36,17 +34,13 @@ gui = [
   "qtshim==1.2.2",
   "superqt==0.8.1",
   "tinyarray==1.2.5",
-  "webcolors==25.10.0",
-  "wheel-filename==2.1.0",
   #
   # Documentation
   #
-  "blockdiag==3.0.0",
   "docutils==0.22",  # Sphinx requires 0.22
   "Jinja2==3.1.6",
   "Pygments==2.20.0",
   "Sphinx==9.1.0",
-  "sphinxcontrib-blockdiag==3.0.0",
   "sphinx_autodoc_typehints==3.13.0",
   "pydata-sphinx-theme",
   #
@@ -55,20 +49,14 @@ gui = [
   "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
-  #
-  # Linux
-  #
-  "distro==1.9.0; sys_platform == 'linux'",
 ]
 wheel = [
-  "aiohttp==3.14.4",
-  "appdirs==1.4.4",
-  "beautifulsoup4==4.15.0",
   "colorama==0.4.6",
   "Cython==3.2.9",
-  "filelock==4.2.4",
+  "filelock==4.3.3",
   "grako==3.16.5",
   "html2text==2025.4.15",
+  "httpx==0.29.0",
   "ihm==2.2",
   "imagecodecs==2026.6.26",
   # if ipython updated, make sure autocompletion still works (e.g. "mi<tab>" becomes min) and if not then
@@ -84,7 +72,7 @@ wheel = [
   "matplotlib==3.11.2",
   "mcp==1.30.0",
   "msgpack==1.2.3",
-  "netCDF4==1.7.4",
+  "netCDF4==1.7.5.1.post1",
   "networkx==3.3",
   "numpy==2.4.6",
   # if the OpenMM version changes, the patches in prereqs/pips need to be updated
@@ -92,41 +80,27 @@ wheel = [
   "openmm-cuda-12==8.4.0 ; ((sys_platform == 'win32') or (sys_platform == 'linux')) and (platform_machine != 'aarch64')",
   "packaging==26.3",
   # as per Tristan's request in ticket #3055"
-  "ParmEd==4.2.2",
-  "pep517==0.13.1",
-  # optional package to prevent warning in Python shell [#16571]
-  "pickleshare==0.7.5",
+  "ParmEd==4.3.1",
   "Pillow==13.0.0",
-  "pkginfo==1.12.1.2",
+  "platformdirs==4.14.9",
   "psutil==7.2.2",
   "pybind11==3.0.4",
   "pycollada==0.8",
   "pyopenxr==1.1.4902",
-  "python-dateutil==2.9.0.post0",
   "requests==2.34.2",
   # Macs download scipy wheels directly, adjust the names in prereqs/pips accordingly
   # if you upgrade this
   "scipy==1.18.0",
-  "six==1.17.0",
   "sortedcontainers==2.4.0",
   "tables==3.11.1",
   "tifffile==2026.7.14",
-  "webcolors==25.10.0",
-  "wheel-filename==2.1.0",
-  "blockdiag==3.0.0",
   "docutils==0.22",
-  "Jinja2==3.1.6",
-  "Pygments==2.20.0",
   #
   # Windows
   #
   "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
-  #
-  # Linux
-  #
-  "distro==1.9.0; sys_platform == 'linux'",
   #
   # Indirect dependencies listed here to pin the version number
   #
@@ -163,14 +137,13 @@ version = { attr = "chimerax.core.__version__" }
 "chimerax.add_charge" = ["amber_name.defattr"]
 "chimerax.atom_search" = ["*.pyx"]
 "chimerax.atomic" = ["*.pyx"]
-"chimerax.basic_actions" = ["*.css", "*.html", "*.js"]
+"chimerax.basic_actions" = ["lib/*show.png", "lib/*hide.png"]
 "chimerax.core" = ["colorbrewer.json"]
 "chimerax.dunbrack_rotamer_lib" = ["*.zip"]
 "chimerax.dynameomics_rotamer_lib" = ["*.zip"]
 "chimerax.graphics" = ["*.txt"]
 "chimerax.looking_glass" = ["*.txt"]
 "chimerax.mmcif" = ["*.cpp", "*.cif"]
-"chimerax.registration" = ["registration_form.html"]
 "chimerax.rest_server" = ["server.pem"]
 "chimerax.richardson_rotamer_lib" = ["*.zip"]
 "chimerax.rna_layout" = ["rna_templates_6pj6.cif"]
@@ -183,6 +156,28 @@ version = { attr = "chimerax.core.__version__" }
 include = ["src"]
 exclude = ["ChimeraX.app/**"]
 ignore = ["src/bundles/**/build"]
+
+[tool.ruff]
+target-version = "py314"
+force-exclude = true
+extend-exclude = [
+  "ChimeraX.app", "wheel", "prereqs", "docs", "src/bundles/core/toolshed/unused",
+  # Colab scripts contain IPython shell syntax and are not Python modules.
+  "src/bundles/alphafold/src/colabfold_predict.py",
+  "src/bundles/alphafold/src/colabfold_predict_test.py",
+  "src/bundles/alphafold/src/alphafold21_predict_colab.py",
+  "src/bundles/alphafold/src/alphafold22_predict_colab.py",
+  "src/bundles/alphafold/src/alphafold_predict_colab.py",
+]
+
+[tool.ruff.lint]
+# Correctness only; formatting remains governed by the existing YAPF settings.
+select = ["E9", "F63", "F7", "F82", "B006", "B023"]
+
+# These are fragments assembled into a script, not standalone modules.
+[tool.ruff.lint.per-file-ignores]
+"src/bundles/modeller/src/script_head.py" = ["F821"]
+"src/bundles/modeller/src/script_tail.py" = ["F821"]
 
 [tool.yapf]
 # All changes must be PEP8 compatible
