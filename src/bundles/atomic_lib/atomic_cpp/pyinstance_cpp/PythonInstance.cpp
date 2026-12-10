@@ -26,19 +26,27 @@
 
 #define PYINSTANCE_EXPORT
 #define PYINSTANCE_MAP_EXPORT
+#include <vector>
+
 #include "PythonInstance.declare.h"
 
 namespace pyinstance {
 
-// RAII for Python GIL
-static PyGILState_STATE gil_state;
+// Per-thread LIFO stack for nested AcquireGIL guards. Storing state here
+// instead of adding a member keeps sizeof(AcquireGIL) ABI-compatible with
+// extensions compiled against ChimeraX-AtomicLibrary 15.0.x headers.
+static thread_local std::vector<PyGILState_STATE> gil_states;
 
 AcquireGIL::AcquireGIL() {
-    gil_state = PyGILState_Ensure();
+    gil_states.push_back(PyGILState_Ensure());
 }
 
 AcquireGIL::~AcquireGIL() {
-    PyGILState_Release(gil_state);
+    if (!gil_states.empty()) {
+        PyGILState_STATE state = gil_states.back();
+        gil_states.pop_back();
+        PyGILState_Release(state);
+    }
 }
 
 PYINSTANCE_IMEX std::map<const void*, PyObject*>  _pyinstance_object_map;
