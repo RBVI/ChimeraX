@@ -136,7 +136,53 @@ def test_main_exits_nonzero_on_missing_bump(repo, monkeypatch, capsys):
     assert check.main(["--base", "base"]) == 0
     repo.commit({"xml/src/cmd.py": ""})
     assert check.main(["--base", "base"]) == 1
-    assert "src/bundles/xml: changed since base" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "src/bundles/xml: changed since base" in out
+    assert "bump in src/bundles/xml/bundle_info.xml" in out
+
+
+def test_staged_mode_checks_index_and_ignores_unstaged(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo.path)
+    # Unstaged edit does not trigger --staged.
+    (repo.path / "src/bundles/dyn/src/cmd.py").write_text("x = 1\n")
+    assert check.unbumped_staged_bundles(cwd=repo.path) == {}
+    assert check.main(["--staged"]) == 0
+
+    # Staged source edit without version bump fails and points to __init__.py.
+    repo.git("add", "src/bundles/dyn/src/cmd.py")
+    assert check.unbumped_staged_bundles(cwd=repo.path) == {"src/bundles/dyn": "2.0"}
+    assert check.main(["--staged"]) == 1
+    out = capsys.readouterr().out
+    assert "bump in src/bundles/dyn/src/__init__.py" in out
+
+    # Staging the version bump passes.
+    (repo.path / "src/bundles/dyn/src/__init__.py").write_text('__version__ = "2.1"\n')
+    repo.git("add", "src/bundles/dyn/src/__init__.py")
+    assert check.unbumped_staged_bundles(cwd=repo.path) == {}
+    assert check.main(["--staged"]) == 0
+
+
+def test_staged_mode_ignores_tests_and_core(repo):
+    (repo.path / "src/bundles/xml/tests").mkdir(parents=True, exist_ok=True)
+    (repo.path / "src/bundles/xml/tests/test_x.py").write_text("")
+    (repo.path / "src/bundles/core/src/x.py").write_text("")
+    repo.git("add", "src/bundles/xml/tests/test_x.py", "src/bundles/core/src/x.py")
+    assert check.unbumped_staged_bundles(cwd=repo.path) == {}
+
+
+def test_working_tree_mode_catches_uncommitted_bundle_edits(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo.path)
+    (repo.path / "src/bundles/static/src/cmd.py").write_text("x = 1\n")
+    assert check.unbumped_worktree_bundles("base", cwd=repo.path) == {
+        "src/bundles/static": "3.0"
+    }
+    assert check.main(["--base", "base", "--working-tree"]) == 1
+    out = capsys.readouterr().out
+    assert "bump in src/bundles/static/pyproject.toml" in out
+
+    (repo.path / "src/bundles/static/pyproject.toml").write_text(STATIC_TOML.format("3.1"))
+    assert check.unbumped_worktree_bundles("base", cwd=repo.path) == {}
+    assert check.main(["--base", "base", "--working-tree"]) == 0
 
 
 def test_every_real_bundle_version_is_readable():

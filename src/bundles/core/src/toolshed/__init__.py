@@ -935,7 +935,8 @@ class Toolshed:
                     self._init_bundle_manager(session, dbi, done, initializing, failed)
             initializing.remove(bi)
         try:
-            for mgr, kw in bi.managers.items():
+            for mgr, orig_kw in bi.managers.items():
+                kw = orig_kw.copy()
                 if not session.ui.is_gui and kw.pop("guiOnly", "false") == "true":
                     _debug("skip non-GUI manager %s for bundle %r" % (mgr, bi.name))
                     continue
@@ -987,7 +988,7 @@ class Toolshed:
         """
         from chimerax.toolshed_utils import _import_bundle
 
-        _import_bundle(self, bundle_name, logger, install, session)
+        return _import_bundle(self, bundle_name, logger, install, session)
 
     def install_bundle(
         self,
@@ -1648,13 +1649,15 @@ class NewerVersionQuery(Task):
             version = platform.version()
             arch = _platforms[platform.machine().lower()]
         elif system == "Linux":
-            import distro
-
-            system = distro.id()
-            like = distro.like()
+            try:
+                os_rel = platform.freedesktop_os_release()
+            except OSError:
+                os_rel = {}
+            system = os_rel.get("ID", "")
+            like = os_rel.get("ID_LIKE", "")
             if like:
                 system = f"{system} {like}"
-            version = distro.version(best=True)
+            version = os_rel.get("VERSION_ID") or os_rel.get("VERSION", "")
             arch = _platforms[platform.machine().lower()]
         params = {
             # use cxservices API names for keys

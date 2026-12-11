@@ -69,9 +69,12 @@ import time
 import weakref
 
 from enum import StrEnum
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 from .state import State, StateManager
+
+if TYPE_CHECKING:
+    from .session import Session
 
 # If any of the *STATE_VERSIONs change, then increase the (maximum) core session
 # number in setup.py.in
@@ -198,9 +201,14 @@ class Task(State):
         self._state = state
         if self.terminated():
             self._cleanup()
-            self.session.triggers.activate_trigger(END_TASK, self)
+            trigger = END_TASK
         else:
-            self.session.triggers.activate_trigger(UPDATE_TASK, self)
+            trigger = UPDATE_TASK
+        ui = getattr(self.session, "ui", None)
+        if ui is not None and threading.current_thread() is not threading.main_thread():
+            ui.thread_safe(self.session.triggers.activate_trigger, trigger, self)
+        else:
+            self.session.triggers.activate_trigger(trigger, self)
 
     # TODO: @session_trigger(END_TASK, self)
     def terminate(self):
@@ -246,10 +254,10 @@ class Task(State):
         self._thread = threading.Thread(
             target=self._run_function, daemon=True, args=(self.run, *args), kwargs=kw
         )
-        self._thread.start()
         self.start_time = datetime.datetime.now()
-        self.state = TaskState.RUNNING
         self._terminate = threading.Event()
+        self.state = TaskState.RUNNING
+        self._thread.start()
         if blocking:
             self._run_blocking_job(blocking)
 
@@ -281,10 +289,10 @@ class Task(State):
             args=(self._relaunch, *args),
             kwargs=kw,
         )
-        self._thread.start()
         self.start_time = datetime.datetime.now()
-        self.state = TaskState.RUNNING
         self._terminate = threading.Event()
+        self.state = TaskState.RUNNING
+        self._thread.start()
         if blocking:
             self._run_blocking_job(blocking)
 
@@ -303,14 +311,19 @@ class Task(State):
         while True:
             # Since boolean operations can return things other than True or False
             # (e.g. session.in_script [In_Script object]), avoid using an 'is True' test.
-            timeout = blocking if isinstance(blocking, Real) else None
+            # bool is a subclass of numbers.Real, so exclude it explicitly.
+            timeout = (
+                blocking
+                if isinstance(blocking, Real) and not isinstance(blocking, bool)
+                else None
+            )
             if self._thread is not None:
                 self._thread.join(timeout=timeout)
             if timeout is None or self._thread is None or not self._thread.is_alive():
                 self.state = TaskState.FINISHED
                 # the non-blocking code path also has an on_finish()
                 # call that executes asynchronously
-                if self.launched_successfully:
+                if self.launched_successfully():
                     self.session.ui.thread_safe(self.on_finish)
                 break
             else:
@@ -330,7 +343,7 @@ class Task(State):
             self.state = TaskState.FINISHED
         if (
             not blocking
-            and self.launched_successfully
+            and self.launched_successfully()
             and not self.state
             in [
                 TaskState.CANCELED,
@@ -490,7 +503,7 @@ class Job(Task):
 
     def next_check(self):
         t = self._local_timing_step
-        t += 1
+        self._local_timing_step = t + 1
         try:
             return self.local_timing_intervals[t]
         except IndexError:

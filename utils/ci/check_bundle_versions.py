@@ -31,10 +31,20 @@ def git(*args, cwd=None):
 
 
 def bundle_configs(rev, cwd=None):
-    """Map each bundle root at rev to the config file names it tracks."""
+    """Map each bundle root at rev (None=staged index, 'WORKTREE'=disk) to config names."""
     roots = {}
-    listing = git("ls-tree", "-r", "--name-only", "-z", rev, "--", BUNDLES_DIR, cwd=cwd)
+    if rev is None:
+        listing = git("ls-files", "--cached", "-z", "--", BUNDLES_DIR, cwd=cwd)
+    elif rev == "WORKTREE":
+        listing = git(
+            "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+            cwd=cwd,
+        )
+    else:
+        listing = git("ls-tree", "-r", "--name-only", "-z", rev, "--", BUNDLES_DIR, cwd=cwd)
     for name in listing.split("\0"):
+        if not name:
+            continue
         path = PurePosixPath(name)
         if path.name not in CONFIG_NAMES:
             continue
@@ -53,43 +63,50 @@ def owning_bundle(path, roots):
     return None
 
 
-def read_version(rev, root, config_names, cwd=None):
+def read_version_info(rev, root, config_names, cwd=None):
+    """Return (version, relative_path) for a bundle at rev (None=index, 'WORKTREE'=disk)."""
+    from pathlib import Path
+
+    prefix = "" if rev is None else rev
+    base_dir = Path(cwd) if cwd is not None else Path.cwd()
+
     def show(name):
-        return git("show", f"{rev}:{root}/{name}", cwd=cwd)
+        if rev == "WORKTREE":
+            return (base_dir / root / name).read_text(encoding="utf-8")
+        return git("show", f"{prefix}:{root}/{name}", cwd=cwd)
 
     if "pyproject.toml" in config_names:
         config = tomllib.loads(show("pyproject.toml"))
         version = config.get("project", {}).get("version")
         if version:
-            return version
+            return version, f"{root}/pyproject.toml"
         attr = (
             config.get("tool", {}).get("setuptools", {}).get("dynamic", {})
             .get("version", {}).get("attr")
         )
         if attr:
             module = attr.rpartition(".")[0].replace(".", "/")
-            match = INIT_VERSION.search(show(f"{module}/__init__.py"))
+            init_rel = f"{module}/__init__.py"
+            match = INIT_VERSION.search(show(init_rel))
             if match:
-                return match.group(1)
+                return match.group(1), f"{root}/{init_rel}"
     for name in CONFIG_NAMES[1:]:
         if name in config_names:
             match = XML_VERSION.search(show(name))
             if match:
-                return match.group(1)
-    return None
+                return match.group(1), f"{root}/{name}"
+    return None, None
 
 
-def unbumped_bundles(base, head="HEAD", cwd=None):
-    """Return {bundle root: version} for changed bundles whose version did not."""
-    base = git("merge-base", base, head, cwd=cwd).strip()
-    old_roots = bundle_configs(base, cwd)
-    new_roots = bundle_configs(head, cwd)
-    changed = git(
-        "diff", "--name-only", "--no-renames", "-z", base, head, "--", BUNDLES_DIR,
-        cwd=cwd,
-    )
+def read_version(rev, root, config_names, cwd=None):
+    return read_version_info(rev, root, config_names, cwd=cwd)[0]
+
+
+def _find_unbumped(base_rev, new_rev, changed_listing, cwd=None):
+    old_roots = bundle_configs(base_rev, cwd)
+    new_roots = bundle_configs(new_rev, cwd)
     bundles = set()
-    for name in filter(None, changed.split("\0")):
+    for name in filter(None, changed_listing.split("\0")):
         root = owning_bundle(name, new_roots)
         if root is None or root in EXEMPT_BUNDLES or root not in old_roots:
             continue
@@ -97,11 +114,50 @@ def unbumped_bundles(base, head="HEAD", cwd=None):
             continue
         bundles.add(root)
     failures = {}
+    locations = {}
     for root in sorted(bundles):
-        old = read_version(base, root, old_roots[root], cwd)
-        new = read_version(head, root, new_roots[root], cwd)
+        old, _ = read_version_info(base_rev, root, old_roots[root], cwd)
+        new, loc = read_version_info(new_rev, root, new_roots[root], cwd)
         if new is None or new == old:
             failures[root] = new
+            if loc:
+                locations[root] = loc
+    return failures, locations
+
+
+def unbumped_bundles(base, head="HEAD", cwd=None):
+    """Return {bundle root: version} for changed bundles whose version did not."""
+    base = git("merge-base", base, head, cwd=cwd).strip()
+    changed = git(
+        "diff", "--name-only", "--no-renames", "-z", base, head, "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    failures, _ = _find_unbumped(base, head, changed, cwd=cwd)
+    return failures
+
+
+def unbumped_staged_bundles(cwd=None):
+    """Return {bundle root: version} for staged bundle changes without a version bump."""
+    changed = git(
+        "diff", "--cached", "--name-only", "--no-renames", "-z", "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    failures, _ = _find_unbumped("HEAD", None, changed, cwd=cwd)
+    return failures
+
+
+def unbumped_worktree_bundles(base="origin/develop", cwd=None):
+    """Return {bundle root: version} for uncommitted + committed bundle edits vs base."""
+    merge_base = git("merge-base", base, "HEAD", cwd=cwd).strip()
+    changed = git(
+        "diff", "--name-only", "--no-renames", "-z", merge_base, "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    untracked = git(
+        "ls-files", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+        cwd=cwd,
+    )
+    failures, _ = _find_unbumped(merge_base, "WORKTREE", changed + untracked, cwd=cwd)
     return failures
 
 
@@ -111,13 +167,40 @@ def main(argv=None):
                         help="revision to compare against (default: %(default)s)")
     parser.add_argument("--head", default="HEAD",
                         help="revision to check (default: %(default)s)")
+    parser.add_argument("--staged", action="store_true",
+                        help="check staged index changes against HEAD")
+    parser.add_argument("--working-tree", action="store_true",
+                        help="check working-tree and committed changes against --base")
     args = parser.parse_args(argv)
-    failures = unbumped_bundles(args.base, args.head)
+    if args.staged:
+        changed = git(
+            "diff", "--cached", "--name-only", "--no-renames", "-z", "--", BUNDLES_DIR,
+        )
+        failures, locations = _find_unbumped("HEAD", None, changed)
+        label = "HEAD"
+    elif args.working_tree:
+        base = git("merge-base", args.base, "HEAD").strip()
+        changed = git(
+            "diff", "--name-only", "--no-renames", "-z", base, "--", BUNDLES_DIR,
+        )
+        untracked = git(
+            "ls-files", "--others", "--exclude-standard", "-z", "--", BUNDLES_DIR,
+        )
+        failures, locations = _find_unbumped(base, "WORKTREE", changed + untracked)
+        label = args.base
+    else:
+        base = git("merge-base", args.base, args.head).strip()
+        changed = git(
+            "diff", "--name-only", "--no-renames", "-z", base, args.head, "--", BUNDLES_DIR,
+        )
+        failures, locations = _find_unbumped(base, args.head, changed)
+        label = args.base
     for root, version in failures.items():
         if version is None:
             print(f"{root}: could not determine the bundle version")
         else:
-            print(f"{root}: changed since {args.base} but the version is still {version}")
+            where = f" (bump in {locations[root]})" if root in locations else ""
+            print(f"{root}: changed since {label} but the version is still {version}{where}")
     if failures:
         print("Bump the version of each bundle listed above.")
     return 1 if failures else 0

@@ -16,7 +16,7 @@ from chimerax.core.models import Surface
 class SegmentationSphere(Surface):
     SESSION_SAVE = False
 
-    def __init__(self, name, session, center=[0, 0, 0], radius=10):
+    def __init__(self, name, session, center=(0, 0, 0), radius=10):
         self._num_triangles = 1000
         Surface.__init__(self, name, session)
         from chimerax.surface import sphere_geometry2

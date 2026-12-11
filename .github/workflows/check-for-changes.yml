@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-and-test-rocky9-docker:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     container:
       image: rockylinux:9
     env:
@@ -61,19 +61,26 @@ jobs:
       PATH: /usr/bin:/usr/sbin:/bin:/sbin
       PYOPENGL_PLATFORM: egl
     container:
-      image: fedora:latest
+      image: rockylinux:9
       options: --privileged
     steps:
       - name: Update system packages
         run: |
+          printf 'max_parallel_downloads=10\nfastestmirror=True\n' >> /etc/dnf/dnf.conf
+          dnf install -y epel-release 'dnf-command(config-manager)'
+          /usr/bin/crb enable
           dnf update -y
-          dnf install -y dbus-daemon flatpak flatpak-builder git-lfs python3-aiohttp python3-tenacity python3-gobject xorg-x11-server-Xvfb ccache zstd libappstream-glib
+          dnf install -y dbus-daemon flatpak flatpak-builder git git-lfs python3-aiohttp python3-tenacity python3-gobject xorg-x11-server-Xvfb ccache zstd libappstream-glib tar bzip2 xz
           dnf clean all
           flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak remote-add --if-not-exists flathub-beta https://flathub.org/beta-repo/flathub-beta.flatpakrepo
           flatpak install -y flathub org.flatpak.Builder
           flatpak install -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
       - uses: actions/checkout@v7
+      # buildinfo.py breaks without this
+      - run: chown -R $(id -u):$(id -g) $PWD
+      - name: Install flatpak-builder with appstreamcli compose support
+        run: ${PWD}/utils/ci/install_flatpak_builder.sh
       - name: Fetch Plato prerequisites
         uses: ./utils/ci/consolidated_cache
         with:
@@ -113,7 +120,7 @@ jobs:
     steps:
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022
       - uses: actions/checkout@v7
       - run: ${PWD}/utils/set_up_macos.sh
       - name: Fetch Plato prerequisites

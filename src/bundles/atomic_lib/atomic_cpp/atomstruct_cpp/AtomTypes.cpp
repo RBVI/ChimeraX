@@ -1427,7 +1427,7 @@ t0 = t1;
                     if (gi == info_map.end())
                         continue;
                     int n2geom = (*gi).second.geometry;
-                    if (n2geom != 3)
+                    if (n2geom != 3 || n2->idatm_type() == "Car" || n2->idatm_type() == "Npl")
                         continue;
                     bool all_single = true;
                     for (auto n3: n2->neighbors()) {
@@ -1437,7 +1437,7 @@ t0 = t1;
                         if (gi == info_map.end())
                             continue;
                         int n3geom = (*gi).second.geometry;
-                        if (n3geom != 3)
+                        if (n3geom != 3 || n3->idatm_type() == "Car" || n3->idatm_type() == "Npl")
                             continue;
                         if (n3->neighbors().size() == 1) {
                             all_single = false;
@@ -1571,7 +1571,22 @@ t0 = t1;
                 if (redo.find(rna) != redo.end() && redo[rna] != 0) {
                     uncertain.push_back(rna);
                     uncertain2bond[rna] = rnb;
+                } else {
+                    // adjacent N2s could also be uncertain if the outside bond is single
+                    if (rna->idatm_type() != "N2")
+                        continue;
+                    for (auto nna: rna->neighbors()) {
+                        if (nna == rnb->other_atom(rna))
+                            continue;
+                        auto type_ptr = info_map.find(nna->idatm_type());
+                        if (type_ptr == info_map.end() || (*type_ptr).second.geometry != 3) {
+                            uncertain.push_back(rna);
+                            uncertain2bond[rna] = rnb;
+                        }
+                        break;
+                    }
                 }
+
             }
             if (uncertain.size() > 0) {
                 uncertain_assign(uncertain, uncertain2bond, bonds, connected,
@@ -2413,8 +2428,9 @@ std::cerr << "pass 12 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n
 t0 = t1;
 #endif
 
-    // "pass 13":  yet another non-IDATM pass. Simple correction: N2 atoms connected to
-    // two Car atoms must be Npl instead
+    // "pass 13":  yet another non-IDATM pass. Simple corrections: N2 atoms connected to
+    // two Car atoms must be Npl instead; N2s both connected to the same C2 and no other
+    // sp2 atoms must be one N2 and one Npl
     for (auto a: untyped_atoms) {
 
         if (a->idatm_type() != "N2")
@@ -2432,6 +2448,50 @@ t0 = t1;
 
         if (all_Car)
             a->set_computed_idatm_type("Npl");
+        else {
+            Atom* c2 = nullptr;
+            for (auto nb: a->neighbors()) {
+                if (c2 == nullptr && nb->idatm_type() == "C2")
+                    c2 = nb;
+                else {
+                    Atom::IdatmInfoMap::const_iterator nbi = info_map.find(nb->idatm_type());
+                    if (nbi == info_map.end() || (*nbi).second.geometry != 3 || nb->idatm_type() == "Car"
+                    || nb->idatm_type() == "Npl")
+                        continue;
+                    c2 = nullptr;
+                    break;
+                }
+            }
+            if (c2 != nullptr) {
+                Atom *other_n2 = nullptr;
+                for (auto c2nb: c2->neighbors()) {
+                    if (c2nb == a)
+                        continue;
+                    if (c2nb->idatm_type() == "N2") {
+                        other_n2 = c2nb;
+                        for (auto n2nb: c2nb->neighbors()) {
+                            if (n2nb == c2)
+                                continue;
+                            Atom::IdatmInfoMap::const_iterator nbi = info_map.find(n2nb->idatm_type());
+                            if (nbi != info_map.end() && (*nbi).second.geometry == 3
+                            && n2nb->idatm_type() != "Car" && n2nb->idatm_type() != "Npl") {
+                                other_n2 = nullptr;
+                                break;
+                            }
+                        }
+                    }
+                    if (other_n2 != nullptr)
+                        break;
+                }
+                // shorter bond length stays N2; other becomes Npl
+                if (other_n2 != nullptr) {
+                    if (c2->coord().sqdistance(a->coord()) > c2->coord().sqdistance(other_n2->coord()))
+                        a->set_computed_idatm_type("Npl");
+                    else
+                        other_n2->set_computed_idatm_type("Npl");
+                }
+            }
+        }
     }
 #ifdef TIME_PASSES
 t1 = clock();

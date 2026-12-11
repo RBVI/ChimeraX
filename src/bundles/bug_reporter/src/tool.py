@@ -751,7 +751,6 @@ OSLanguage: {lang}
 
 def _linux_info():
     import os
-    import distro
     import platform
     import subprocess
     count = 0
@@ -846,6 +845,13 @@ def _linux_info():
     except Exception:
         product = "unknown"
 
+    try:
+        os_rel = platform.freedesktop_os_release()
+    except OSError:
+        os_rel = {}
+    os_name = os_rel.get("NAME", "")
+    os_version = os_rel.get("VERSION_ID") or os_rel.get("VERSION", "")
+
     newline = "\n"
     displays = [f"{k}={v}" for k, v in os.environ.items() if k.endswith("DISPLAY")]
     info = f"""
@@ -856,7 +862,7 @@ XDG_CURRENT_DESKTOP={os.environ.get("XDG_CURRENT_DESKTOP", "")}
 {newline.join(displays)}
 Manufacturer: {vendor}
 Model: {product}
-OS: {distro.name()} {distro.version()}
+OS: {os_name} {os_version}
 Architecture: {' '.join(platform.architecture())}
 Virtual Machine: {virtual_machine}
 CPU: {count} {model_name}

@@ -71,6 +71,8 @@ class MarkerMouseMode(MouseMode):
 
     def place_on_surface(self, event):
         xyz1, xyz2 = self._view_line(event)
+        if xyz1 is None or xyz2 is None:
+            return
         s = self.session
         log = s.logger
         p = s.main_view.picked_object_on_segment(xyz1, xyz2, max_transparent_layers = 0)
@@ -92,6 +94,8 @@ class MarkerMouseMode(MouseMode):
         from chimerax.map import Volume
         vlist = self.session.models.list(type = Volume)
         xyz1, xyz2 = self._view_line(event)
+        if xyz1 is None or xyz2 is None:
+            return
         sxyz, v = first_volume_maxima(xyz1, xyz2, vlist)
         if sxyz is not None:
             self._set_sizes(v)
@@ -110,6 +114,8 @@ class MarkerMouseMode(MouseMode):
         from chimerax.map import Volume
         vlist = self.session.models.list(type = Volume)
         xyz1, xyz2 = self._view_line(event)
+        if xyz1 is None or xyz2 is None:
+            return
         sxyz, v = volume_plane_intercept(xyz1, xyz2, vlist)
         if sxyz is not None:
             self._set_sizes(v)
@@ -120,6 +126,8 @@ class MarkerMouseMode(MouseMode):
             xyz = event.xyz1
         else:
             xyz1, xyz2 = self._view_line(event)
+            if xyz1 is None or xyz2 is None:
+                return
             xyz = .5 * (xyz1 + xyz2)
         _mouse_place_marker(self.session, xyz, link_to_selected = self.link_new)
 
@@ -151,6 +159,8 @@ class MarkerMouseMode(MouseMode):
     
     def picked_marker_or_link(self, event, select = False):
         xyz1, xyz2 = self._view_line(event)
+        if xyz1 is None or xyz2 is None:
+            return
         view = self.session.main_view
         pick = view.picked_object_on_segment(xyz1, xyz2, exclude = _exclude_transparent_surfaces)
         m = l = None

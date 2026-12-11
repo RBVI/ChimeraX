@@ -198,8 +198,7 @@ cdef object _decode_numpy_number(dict data):
 
 
 cdef _decode_datetime(str data):
-    from dateutil.parser import parse
-    return parse(data)
+    return datetime.fromisoformat(data)
 
 
 cdef bytes _pack_as_array(object obj):

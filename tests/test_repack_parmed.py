@@ -1,5 +1,5 @@
-"""repack_parmed.py recompresses ParmEd's nonstandard CCD residue templates
-with xz and changes ParmEd's loader to read them."""
+"""repack_parmed.py recompresses ParmEd's standard and nonstandard CCD residue
+templates with xz and changes ParmEd's loaders to read them."""
 
 from pathlib import Path
 import base64
@@ -15,6 +15,7 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[1] / "prereqs/pips/repack_parmed.py"
 
 TEMPLATES = {"ABC": {"atoms": ["C1", "C2"] * 50}, "XYZ": {"atoms": ["N1"]}}
+STD_TEMPLATES = {"ALA": {"atoms": ["N", "CA", "C"] * 30}, "GLY": {"atoms": ["N"]}}
 
 
 @pytest.fixture(scope="module")
@@ -25,15 +26,20 @@ def repack_parmed():
     return module
 
 
-def _loader_source(body):
+def _loader_source(nonstd_body, std_body):
     return (
         "import json\n"
         "from io import TextIOWrapper\n"
         "from pathlib import Path\n"
         "\n"
         "\n"
+        "def get_standard_residue_template_library():\n"
+        + std_body +
+        "        return json.load(ifh)\n"
+        "\n"
+        "\n"
         "def get_nonstandard_ccd_residues():\n"
-        + body +
+        + nonstd_body +
         "        return json.load(ifh)\n"
     )
 
@@ -43,32 +49,39 @@ def _record_hash(data):
     return digest.rstrip(b"=").decode()
 
 
-def _parmed(repack_parmed, site_packages, body=None):
-    """A ParmEd with the templates gzipped, as its wheel installs them"""
+def _parmed(repack_parmed, site_packages, body=None, std_body=None):
+    """A ParmEd with templates as its wheel installs them"""
     modeller = site_packages / "parmed/modeller"
     (modeller / "data").mkdir(parents=True)
     loader = modeller / "standardtemplates.py"
-    loader.write_text(_loader_source(body or repack_parmed.LOADER_GZIP))
+    loader.write_text(_loader_source(
+        body or repack_parmed.LOADER_GZIP,
+        std_body or repack_parmed.STD_LOADER_JSON,
+    ))
     gz = modeller / "data/nonstandard_ccd_residue_templates.json.gz"
     with gzip.open(gz, "wt") as f:
         json.dump(TEMPLATES, f)
+    std = modeller / "data/ccd_residue_templates.json"
+    std.write_text(json.dumps(STD_TEMPLATES))
     dist_info = site_packages / "ParmEd-4.2.2.dist-info"
     dist_info.mkdir()
     (dist_info / "RECORD").write_text(
         "parmed/__init__.py,sha256=abc,10\n"
+        "parmed/modeller/data/ccd_residue_templates.json,"
+        "sha256=old,%d\n"
         "parmed/modeller/data/nonstandard_ccd_residue_templates.json.gz,"
         "sha256=old,%d\n"
         "parmed/modeller/standardtemplates.py,sha256=old,%d\n"
         "ParmEd-4.2.2.dist-info/RECORD,,\n"
-        % (gz.stat().st_size, loader.stat().st_size))
+        % (std.stat().st_size, gz.stat().st_size, loader.stat().st_size))
     return modeller
 
 
-def _load(modeller):
+def _load(modeller, fn="get_nonstandard_ccd_residues"):
     """Run the loader the way ParmEd would"""
     namespace = {"__file__": str(modeller / "standardtemplates.py")}
     exec((modeller / "standardtemplates.py").read_text(), namespace)
-    return namespace["get_nonstandard_ccd_residues"]()
+    return namespace[fn]()
 
 
 def test_repack(repack_parmed, tmp_path):
@@ -79,15 +92,23 @@ def test_repack(repack_parmed, tmp_path):
     data = modeller / "data"
     assert not (data / "nonstandard_ccd_residue_templates.json.gz").exists()
     assert not (data / "nonstandard_ccd_residue_templates.json.xz.tmp").exists()
+    assert not (data / "ccd_residue_templates.json").exists()
+    assert not (data / "ccd_residue_templates.json.xz.tmp").exists()
     xz = data / "nonstandard_ccd_residue_templates.json.xz"
+    std_xz = data / "ccd_residue_templates.json.xz"
     with lzma.open(xz, "rt") as f:
         assert json.load(f) == TEMPLATES
-    assert _load(modeller) == TEMPLATES
+    with lzma.open(std_xz, "rt") as f:
+        assert json.load(f) == STD_TEMPLATES
+    assert _load(modeller, "get_nonstandard_ccd_residues") == TEMPLATES
+    assert _load(modeller, "get_standard_residue_template_library") == STD_TEMPLATES
 
     record = (tmp_path / "ParmEd-4.2.2.dist-info/RECORD").read_text().splitlines()
     loader = modeller / "standardtemplates.py"
     assert record == [
         "parmed/__init__.py,sha256=abc,10",
+        "parmed/modeller/data/ccd_residue_templates.json.xz,"
+        "sha256=%s,%d" % (_record_hash(std_xz.read_bytes()), std_xz.stat().st_size),
         "parmed/modeller/data/nonstandard_ccd_residue_templates.json.xz,"
         "sha256=%s,%d" % (_record_hash(xz.read_bytes()), xz.stat().st_size),
         "parmed/modeller/standardtemplates.py,sha256=%s,%d"
@@ -100,11 +121,20 @@ def test_repack_twice(repack_parmed, tmp_path):
     modeller = _parmed(repack_parmed, tmp_path)
     assert repack_parmed.repack(str(tmp_path))
     xz = modeller / "data/nonstandard_ccd_residue_templates.json.xz"
-    before = xz.read_bytes(), (modeller / "standardtemplates.py").read_text()
+    std_xz = modeller / "data/ccd_residue_templates.json.xz"
+    before = (
+        xz.read_bytes(),
+        std_xz.read_bytes(),
+        (modeller / "standardtemplates.py").read_text(),
+    )
 
     assert repack_parmed.repack(str(tmp_path))
 
-    assert (xz.read_bytes(), (modeller / "standardtemplates.py").read_text()) == before
+    assert (
+        xz.read_bytes(),
+        std_xz.read_bytes(),
+        (modeller / "standardtemplates.py").read_text(),
+    ) == before
 
 
 @pytest.mark.parametrize("loader_already_patched", [False, True])
@@ -112,7 +142,8 @@ def test_repack_with_hardlinked_wheel_files(repack_parmed, tmp_path,
                                             loader_already_patched):
     site = tmp_path / "site"
     body = repack_parmed.LOADER_XZ if loader_already_patched else None
-    modeller = _parmed(repack_parmed, site, body)
+    std_body = repack_parmed.STD_LOADER_XZ if loader_already_patched else None
+    modeller = _parmed(repack_parmed, site, body, std_body)
     loader = modeller / "standardtemplates.py"
     record = site / "ParmEd-4.2.2.dist-info/RECORD"
     linked_files = []
@@ -123,27 +154,36 @@ def test_repack_with_hardlinked_wheel_files(repack_parmed, tmp_path,
 
     assert repack_parmed.repack(str(site))
 
-    assert _load(modeller) == TEMPLATES
-    assert ".json.xz,sha256=" in record.read_text()
+    assert _load(modeller, "get_nonstandard_ccd_residues") == TEMPLATES
+    assert _load(modeller, "get_standard_residue_template_library") == STD_TEMPLATES
+    record_text = record.read_text()
+    assert "nonstandard_ccd_residue_templates.json.xz,sha256=" in record_text
+    assert "ccd_residue_templates.json.xz,sha256=" in record_text
     for cached, contents in linked_files:
         assert cached.read_bytes() == contents
 
 
 def test_finishes_interrupted_repack(repack_parmed, tmp_path):
-    """The loader was changed but the gzipped file was not removed yet"""
+    """The loaders were changed but the original files were not removed yet"""
     modeller = _parmed(repack_parmed, tmp_path)
     data = modeller / "data"
     gz = data / "nonstandard_ccd_residue_templates.json.gz"
+    std = data / "ccd_residue_templates.json"
     repack_parmed.recompress(str(gz), str(data / "nonstandard_ccd_residue_templates.json.xz"))
+    repack_parmed.recompress(str(std), str(data / "ccd_residue_templates.json.xz"))
     loader = modeller / "standardtemplates.py"
-    loader.write_text(_loader_source(repack_parmed.LOADER_XZ))
+    loader.write_text(_loader_source(
+        repack_parmed.LOADER_XZ, repack_parmed.STD_LOADER_XZ))
 
     assert repack_parmed.repack(str(tmp_path))
 
     assert not gz.exists()
-    assert _load(modeller) == TEMPLATES
-    assert ".json.xz,sha256=" in (
-        tmp_path / "ParmEd-4.2.2.dist-info/RECORD").read_text()
+    assert not std.exists()
+    assert _load(modeller, "get_nonstandard_ccd_residues") == TEMPLATES
+    assert _load(modeller, "get_standard_residue_template_library") == STD_TEMPLATES
+    record_text = (tmp_path / "ParmEd-4.2.2.dist-info/RECORD").read_text()
+    assert "nonstandard_ccd_residue_templates.json.xz,sha256=" in record_text
+    assert "ccd_residue_templates.json.xz,sha256=" in record_text
 
 
 def test_changed_loader_is_left_alone(repack_parmed, tmp_path, capsys):
@@ -160,6 +200,25 @@ def test_changed_loader_is_left_alone(repack_parmed, tmp_path, capsys):
     assert loader.read_text() == before
     assert (modeller / "data/nonstandard_ccd_residue_templates.json.gz").exists()
     assert not (modeller / "data/nonstandard_ccd_residue_templates.json.xz").exists()
+    assert (modeller / "data/ccd_residue_templates.json").exists()
+    assert not (modeller / "data/ccd_residue_templates.json.xz").exists()
+
+
+def test_changed_std_loader_is_left_alone(repack_parmed, tmp_path, capsys):
+    std_body = ('    path = Path(__file__).parent / "data" / "other.json"\n'
+                '    with path.open("r") as ifh:\n')
+    modeller = _parmed(repack_parmed, tmp_path, std_body=std_body)
+    loader = modeller / "standardtemplates.py"
+    before = loader.read_text()
+
+    assert not repack_parmed.repack(str(tmp_path))
+
+    assert "update STD_LOADER_JSON" in capsys.readouterr().err
+    assert loader.read_text() == before
+    assert (modeller / "data/nonstandard_ccd_residue_templates.json.gz").exists()
+    assert not (modeller / "data/nonstandard_ccd_residue_templates.json.xz").exists()
+    assert (modeller / "data/ccd_residue_templates.json").exists()
+    assert not (modeller / "data/ccd_residue_templates.json.xz").exists()
 
 
 def test_recompress_checks_contents(repack_parmed, tmp_path, monkeypatch):

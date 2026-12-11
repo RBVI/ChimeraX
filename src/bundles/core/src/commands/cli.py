@@ -1868,10 +1868,12 @@ def quote_path_if_necessary(path):
     return path
 
 
-def quote_if_necessary(s, additional_special_map={}):
+def quote_if_necessary(s, additional_special_map=None):
     """quote a string
 
     So :py:class:`StringArg` treats it like a single value"""
+    if additional_special_map is None:
+        additional_special_map = {}
     if not s:
         return '""'
     import unicodedata
@@ -2205,25 +2207,25 @@ class Limited(Postcondition):
         if arg is None:
             # argument not present, must be optional
             return True
-        if self.min and self.max:
+        if self.min is not None and self.max is not None:
             return self.min <= arg <= self.max
-        elif self.min:
+        elif self.min is not None:
             return arg >= self.min
-        elif self.max:
+        elif self.max is not None:
             return arg <= self.max
         else:
             return True
 
     def error_message(self):
         message = "Invalid argument %s: " % dq_repr(self.arg_name)
-        if self.min and self.max:
+        if self.min is not None and self.max is not None:
             return message + (
                 "Must be greater than or equal to %s and less"
                 " than or equal to %s" % (self.min, self.max)
             )
-        elif self.min:
+        elif self.min is not None:
             return message + "Must be greater than or equal to %s" % self.min
-        elif self.max:
+        elif self.max is not None:
             return message + "Must be less than or equal to %s" % self.max
 
 
@@ -4140,7 +4142,9 @@ if __name__ == "__main__":
     )
 
     @register("test8", test8_desc)
-    def test8(session, always=True, target="all", names=[None]):
+    def test8(session, always=True, target="all", names=None):
+        if names is None:
+            names = [None]
         print("test8 always, target, names:", always, target, names)
 
     test9_desc = CmdDesc(
@@ -4150,7 +4154,9 @@ if __name__ == "__main__":
     )
 
     @register("test9", test9_desc)
-    def test9(session, target="all", names=[None], full=False):
+    def test9(session, target="all", names=None, full=False):
+        if names is None:
+            names = [None]
         print("test9 full, target, names: %r, %r, %r" % (full, target, names))
 
     test10_desc = CmdDesc(
@@ -4164,7 +4170,11 @@ if __name__ == "__main__":
     )
 
     @register("test10", test10_desc)
-    def test10(session, colors=[], offsets=[]):
+    def test10(session, colors=None, offsets=None):
+        if colors is None:
+            colors = []
+        if offsets is None:
+            offsets = []
         print("test10 colors, offsets:", colors, offsets)
 
     def lazy_reg():

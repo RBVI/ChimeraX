@@ -296,7 +296,7 @@ def html_user_agent(app_dirs):
 
     Parameters
     ----------
-    app_dirs : a :py:class:`appdirs.AppDirs` instance (chimerax.app_dirs)
+    app_dirs : a :py:class:`platformdirs.PlatformDirs` instance (chimerax.app_dirs)
 
     Notes
     -----
@@ -362,8 +362,13 @@ def html_user_agent(app_dirs):
         u = platform.uname()
         system = f"{system} {u.version} {u.machine}"
     elif system == "Linux":
-        import distro
-        system = f"{system} {distro.name()} {distro.version(best=True)} {platform.machine()}"
+        try:
+            os_rel = platform.freedesktop_os_release()
+        except OSError:
+            os_rel = {}
+        os_name = os_rel.get("NAME", "")
+        os_version = os_rel.get("VERSION_ID") or os_rel.get("VERSION", "")
+        system = f"{system} {os_name} {os_version} {platform.machine()}"
     else:
         system = f"{system} {platform.version()} {platform.machine()}"
     if system:
