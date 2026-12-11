@@ -62,9 +62,54 @@ def cmd_cluster(session, atoms=None, *, start=None, step=None, end=None, exclude
                     show_cluster_results(tool.tool_window, traj, clusterings)
     return results
 
+OCC_AT_POINTS = "points"
+OCC_AT_UNIFORM = "uniform"
+OCC_AT_WEIGHTED = "weighted"
+def cmd_occupancy(session, atoms=None, *, start=None, step=None, end=None, by_type=True,
+        cutoff_distance=None, grid_spacing=1.0, treatment=OCC_AT_POINTS, volume_name=None):
+    '''
+    Compute/display "occupancy" volume(s) for trajectory
+    '''
+    from chimerax.core.errors import LimitationError
+    if not session.ui.is_gui:
+        raise LimitationError("'md occupancy' command only available in GUI mode")
+    if atoms is None:
+        from chimerax.atomic import all_atoms
+        atoms = all_atoms(session)
+    atoms = atoms.filter(atoms.structures.num_coordsets > 1)
+    from chimerax.core.errors import UserError
+    if not atoms:
+        raise UserError("No trajectory atoms specified")
+
+    from chimerax.std_commands.coordset_gui import CoordinateSetSlider
+    sliders = CoordinateSetSlider.coordset_sliders(session)
+    for traj, traj_atoms in atoms.by_structure:
+        from .util import analysis_frames
+        frames = analysis_frames(traj, start, end, step)
+        if not frames:
+            raise UserError("No frames match start/step/end for %s" % traj)
+        #TODO: first off, holding steady not required; second, need to 
+        # rework holding steady so that it works via a command and can
+        # happen in nogui mode
+        '''
+        for slider in sliders:
+            if slider.structure == traj:
+                held_steady = slider.steady_atoms
+                break
+        else:
+            raise UserError("No coordinate-set slider for %s and therefore no atoms being held steady" % traj)
+        if not held_steady:
+            raise UserError("No atoms being held steady for %s" % traj)
+        '''
+        atom_types = {}
+        if by_type:
+            for a in traj_atoms:
+                atom_types.setdefault(a.idatm_type, []).append(a)
+    raise NotImplementedError("computing occupancy not completely implemented")
+
 def register_command(logger):
-    from chimerax.core.commands import CmdDesc, register, BoolArg
-    from chimerax.core.commands import IntArg, PositiveIntArg, EnumOf
+    from chimerax.core.commands import CmdDesc, register, BoolArg, StringArg
+    from chimerax.core.commands import IntArg, PositiveIntArg, EnumOf, PositiveFloatArg
     from chimerax.core.commands import Or, EmptyArg, SaveFileNameArg
     from chimerax.atomic import AtomsArg
     desc = CmdDesc(
@@ -78,3 +123,15 @@ def register_command(logger):
         synopsis = 'Cluster trajectory frames'
     )
     register('md cluster', desc, cmd_cluster, logger=logger)
+
+    desc = CmdDesc(
+        required = [('atoms', Or(AtomsArg, EmptyArg))],
+        keyword = [
+            ('start', IntArg), ('step', PositiveIntArg), ('end', IntArg),
+            ('by_type', BoolArg), ('cutoff_distance', PositiveFloatArg), ('grid_spacing', PositiveFloatArg),
+            ('treatment', EnumOf([ OCC_AT_POINTS, OCC_AT_UNIFORM, OCC_AT_WEIGHTED ])),
+            ('volume_name', StringArg),
+        ],
+        synopsis = 'Compute occupancy volume for trajectory atoms'
+    )
+    register('md occupancy', desc, cmd_occupancy, logger=logger)

@@ -18,11 +18,9 @@ from Qt.QtCore import Qt
 from chimerax.core.commands import plural_of
 
 from .gui import _md_tool_windows
+from .cmd import OCC_AT_POINTS, OCC_AT_UNIFORM, OCC_AT_WEIGHTED
 
 class OccupancyLauncher:
-    AT_POINTS = "points"
-    AT_UNIFORM = "uniform VDW spheres"
-    AT_WEIGHTED = "center-weighted VDW spheres"
 
     def __init__(self, main_tool_window, launcher_window, structure):
         self.main_tool_window = main_tool_window
@@ -49,8 +47,8 @@ class OccupancyLauncher:
         layout.addWidget(title)
 
         self.settings = settings = OccupancySettings(self.session, "MD occupancy")
-        from chimerax.ui.options import OptionsPanel, IntOption, BooleanOption, EnumOption, FloatOption
-        from chimerax.ui.options import StringOption
+        from chimerax.ui.options import OptionsPanel, IntOption, BooleanOption, FloatOption
+        from chimerax.ui.options import SymbolicEnumOption, StringOption
         options_panel = OptionsPanel(sorting=False, scrolled=False, contents_margins=(2,2,2,2))
         cs_ids = structure.coordset_ids
         min_cs = min(cs_ids)
@@ -77,8 +75,15 @@ class OccupancyLauncher:
             balloon="Create a volume data set for each type of atom type\n"
             "(sp2 oxygen, aromatic carbon, etc.) in current selection")
         options_panel.add_option(self.separate_opt)
-        self.treatment_opt = EnumOption("Treat atoms as:", settings.atom_treatment, None,
-            values=[self.AT_POINTS, self.AT_UNIFORM, self.AT_WEIGHTED])
+        treatment_values = [OCC_AT_POINTS, OCC_AT_UNIFORM, OCC_AT_WEIGHTED]
+        labeling = {
+            OCC_AT_POINTS: "points",
+            OCC_AT_UNIFORM: "uniform VDW spheres",
+            OCC_AT_WEIGHTED: "center-weighted VDW spheres"
+        }
+        treatment_labels = [labeling[val] for val in treatment_values]
+        self.treatment_opt = SymbolicEnumOption("Treat atoms as:", settings.atom_treatment, None,
+            values=treatment_values, labels=treatment_labels)
         options_panel.add_option(self.treatment_opt)
         layout.addWidget(options_panel)
 
@@ -126,18 +131,24 @@ class OccupancyLauncher:
 
         bound = cutoff if do_cutoff else None
 
-        atom_types = {}
-        if separate:
-            for a in sel_atoms:
-                atom_types.setdefault(a.idatm_type, []).append(a)
-
-        self.tool_window.destroy()
-        #TODO: instead of 'self.compute_volume', this needs to be an "md occupancy" command call
-        if len(atom_types) > 1:
-            for atom_type, at_atoms in atom_types.items():
-                self.compute_volume(self.structure, at_atoms, start, end, step, bound, res, name, treatment)
-        else:
-            self.compute_volume(self.structure, atoms, start, end, step, bound, res, name, treatment)
+        from chimerax.core.commands import IntArg, FloatArg, StringArg, BoolArg, run
+        args = ["%s & sel" % self.structure.atomspec]
+        for kw_name, val in [('start', start), ('step', step), ('end', end)]:
+            args.append(kw_name)
+            args.append(IntArg.unparse(val))
+        if bound:
+            args.append('cutoffDistance')
+            args.append(FloatArg.unparse(bound))
+        args.append('gridSpacing')
+        args.append(FloatArg.unparse(res))
+        args.append('treatment')
+        args.append(StringArg.unparse(treatment))
+        if name:
+            args.append('volumeName')
+            args.append(StringArg.unparse(name))
+        args.append('byType')
+        args.append(BoolArg.unparse(separate))
+        run(self.session, 'md occupancy ' + ' '.join(args))
 
 from chimerax.core.settings import Settings
 class OccupancySettings(Settings):
@@ -146,7 +157,7 @@ class OccupancySettings(Settings):
         "distance_cutoff": 10.0,
         "grid_spacing": 1.0,
         "separate_collection": True,
-        "atom_treatment": OccupancyLauncher.AT_POINTS
+        "atom_treatment": OCC_AT_POINTS
     }
 
 def show_occupancy_launcher(main_tool_window, structure):
