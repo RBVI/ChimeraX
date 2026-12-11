@@ -1427,7 +1427,7 @@ t0 = t1;
                     if (gi == info_map.end())
                         continue;
                     int n2geom = (*gi).second.geometry;
-                    if (n2geom != 3 || n2->idatm_type() == "Car")
+                    if (n2geom != 3 || n2->idatm_type() == "Car" || n2->idatm_type() == "Npl")
                         continue;
                     bool all_single = true;
                     for (auto n3: n2->neighbors()) {
@@ -1437,7 +1437,7 @@ t0 = t1;
                         if (gi == info_map.end())
                             continue;
                         int n3geom = (*gi).second.geometry;
-                        if (n3geom != 3 || n3->idatm_type() == "Car")
+                        if (n3geom != 3 || n3->idatm_type() == "Car" || n3->idatm_type() == "Npl")
                             continue;
                         if (n3->neighbors().size() == 1) {
                             all_single = false;
@@ -2455,7 +2455,8 @@ t0 = t1;
                     c2 = nb;
                 else {
                     Atom::IdatmInfoMap::const_iterator nbi = info_map.find(nb->idatm_type());
-                    if (nbi == info_map.end() || (*nbi).second.geometry != 3 || nb->idatm_type() == "Car")
+                    if (nbi == info_map.end() || (*nbi).second.geometry != 3 || nb->idatm_type() == "Car"
+                    || nb->idatm_type() == "Npl")
                         continue;
                     c2 = nullptr;
                     break;
@@ -2473,7 +2474,7 @@ t0 = t1;
                                 continue;
                             Atom::IdatmInfoMap::const_iterator nbi = info_map.find(n2nb->idatm_type());
                             if (nbi != info_map.end() && (*nbi).second.geometry == 3
-                            && n2nb->idatm_type() != "Car") {
+                            && n2nb->idatm_type() != "Car" && n2nb->idatm_type() != "Npl") {
                                 other_n2 = nullptr;
                                 break;
                             }
