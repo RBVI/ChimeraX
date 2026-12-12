@@ -721,32 +721,106 @@ def system_summary():
 
 
 def _win32_info():
+    import ctypes
+    from ctypes import wintypes
+    import os
+    import sys
+    import winreg
+
+    def _reg_value(subkey, *names, default="unknown"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as key:
+                for name in names:
+                    try:
+                        val = winreg.QueryValueEx(key, name)[0]
+                        if val is not None and str(val).strip():
+                            return str(val).strip()
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return default
+
+    cv_key = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    update_build_revision = ""
+    build_number = ""
+    product_name = "Windows"
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows NT\CurrentVersion') as key:
-            update_build_revision = f".{winreg.QueryValueEx(key, 'UBR')[0]}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cv_key) as key:
+            try:
+                update_build_revision = f".{winreg.QueryValueEx(key, 'UBR')[0]}"
+            except OSError:
+                pass
+            try:
+                build_number = str(winreg.QueryValueEx(key, 'CurrentBuildNumber')[0])
+            except OSError:
+                pass
+            try:
+                product_name = str(winreg.QueryValueEx(key, 'ProductName')[0]).strip()
+            except OSError:
+                pass
+    except OSError:
+        pass
+    if not build_number:
+        build_number = str(sys.getwindowsversion().build)
+    try:
+        if int(build_number) >= 22000 and product_name.startswith("Windows 10"):
+            product_name = "Windows 11" + product_name[len("Windows 10"):]
+    except ValueError:
+        pass
+    os_name = product_name if product_name.startswith("Microsoft ") else f"Microsoft {product_name}"
+
+    bios_key = r'HARDWARE\DESCRIPTION\System\BIOS'
+    manufacturer = _reg_value(bios_key, 'SystemManufacturer', 'BaseBoardManufacturer')
+    model = _reg_value(bios_key, 'SystemProductName', 'BaseBoardProduct')
+    cpu_name = _reg_value(r'HARDWARE\DESCRIPTION\System\CentralProcessor\0', 'ProcessorNameString')
+    cpu_count = os.cpu_count() or 0
+
+    class _MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            ("ullTotalPhys", ctypes.c_uint64),
+            ("ullAvailPhys", ctypes.c_uint64),
+            ("ullTotalPageFile", ctypes.c_uint64),
+            ("ullAvailPageFile", ctypes.c_uint64),
+            ("ullTotalVirtual", ctypes.c_uint64),
+            ("ullAvailVirtual", ctypes.c_uint64),
+            ("ullAvailExtendedVirtual", ctypes.c_uint64),
+        ]
+
+    total_phys = 0
+    max_proc_mem = 0
+    lang = "unknown"
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        stat = _MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(stat)
+        global_mem = kernel32.GlobalMemoryStatusEx
+        global_mem.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
+        global_mem.restype = wintypes.BOOL
+        if global_mem(ctypes.byref(stat)):
+            total_phys = stat.ullTotalPhys
+            max_proc_mem = stat.ullTotalVirtual // 1024
+
+        get_ui_lang = kernel32.GetSystemDefaultUILanguage
+        get_ui_lang.argtypes = []
+        get_ui_lang.restype = wintypes.WORD
+        lang_id = get_ui_lang()
+        lang = OS_LANGUAGES.get(lang_id, lang_id)
     except Exception:
-        update_build_revision = ""
-    try:
-        import wmi
-        w = wmi.WMI()
-        pi = w.CIM_Processor()[0]
-        osi = w.CIM_OperatingSystem()[0]
-        os_name = osi.Name.split('|', 1)[0]
-        csi = w.Win32_ComputerSystem()[0]
-        lang = OS_LANGUAGES.get(osi.OSLanguage, osi.OSLanguage)
-        info = f"""
-Manufacturer: {csi.Manufacturer}
-Model: {csi.Model}
-OS: {os_name} (Build {osi.BuildNumber}{update_build_revision})
-Memory: {int(csi.TotalPhysicalMemory):,}
-MaxProcessMemory: {int(osi.MaxProcessMemorySize):,}
-CPU: {pi.NumberOfLogicalProcessors} {pi.Name}
+        pass
+
+    return f"""
+Manufacturer: {manufacturer}
+Model: {model}
+OS: {os_name} (Build {build_number}{update_build_revision})
+Memory: {total_phys:,}
+MaxProcessMemory: {max_proc_mem:,}
+CPU: {cpu_count} {cpu_name}
 OSLanguage: {lang}
 """
-        return info
-    except Exception:
-        return ""
 
 
 def _linux_info():
