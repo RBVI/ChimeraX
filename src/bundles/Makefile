@@ -35,7 +35,7 @@ REST_SUBDIRS = add_charge addh alignment_algs alignment_headers \
 	  kvfinder lighting_gui list_info log looking_glass maestro \
 	  map map_data map_eraser map_filter map_fit map_series \
 	  markers mask match_align match_maker mcopy mcp_server md_crds \
-	  meeting minimize mlp model_series \
+	  meeting metal_geom minimize mlp model_series \
 	  mmcif model_archive model_panel modeller \
 	  mol2 mole morph mouse_modes movie mutation_scores nmrstar \
 	  neuron nucleotides open_command openfold orthopick \
