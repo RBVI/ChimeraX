@@ -38,7 +38,7 @@ class MetalGeomSettings(Settings):
 
 class MetalGeomTool(ToolInstance):
 
-    #TODO: help = "help:user/tools/thermalellipsoids.html"
+    help = "help:user/tools/metalgeometry.html"
     SESSION_SAVE = True
     coord_limit = 4.0
 
