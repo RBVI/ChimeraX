@@ -53,8 +53,15 @@ class ProfileGridsTool(ToolInstance):
         #    self._seq_rename_handlers[seq] = seq.triggers.add_handler("rename",
         #        self.region_browser._seq_renamed_cb)
 
-        from Qt.QtCore import Qt
+        from Qt.QtCore import Qt, QTimer
         self.tool_window.manage(None, allowed_areas=Qt.DockWidgetArea.AllDockWidgetAreas)
+
+        if not alignment.auto_associate:
+            # use time of 100 instead of 0, because some code somewhere blanks the status
+            # line near startup
+            QTimer.singleShot(100, lambda *args, status=self.status: status(
+                "Chains can be associated to alignment sequences with the"
+                " Structure\N{RIGHTWARDS ARROW}Associations context menu entry"))
 
     def alignment_notification(self, note_name, note_data):
         alignment = self.alignment
@@ -104,9 +111,33 @@ class ProfileGridsTool(ToolInstance):
             alignment_menu.addAction(viewer.title())
         alignment_menu.triggered.connect(
             lambda action, f=self.grid_canvas.alignment_from_cells: f(action.text().lower()))
+        subalign_menu = cell_menu.addMenu("Save Subalignment")
+        fmts = [fmt for fmt in self.session.save_command.save_data_formats if fmt.category == "Sequence"]
+        fmts.sort(key=lambda fmt: fmt.synopsis.casefold())
+        for fmt in fmts:
+            action = QAction(fmt.synopsis, subalign_menu)
+            action.triggered.connect(lambda *args, fmt=fmt, f=self.grid_canvas.save_from_cells: f(fmt))
+            subalign_menu.addAction(action)
         cell_menu.setEnabled(bool(self.grid_canvas.chosen_cells))
 
+        file_menu = menu.addMenu("File")
+        action = QAction("Save CSV or TSV File...", file_menu)
+        action.triggered.connect(lambda: self.grid_canvas.save_csv_file())
+        file_menu.addAction(action)
+        action = QAction("Save Image...", file_menu)
+        action.triggered.connect(lambda: self.grid_canvas.save_image())
+        file_menu.addAction(action)
+
+        action = QAction("Find Cell Pattern...", cell_menu)
+        action.triggered.connect(lambda *args, f=self.grid_canvas.find_cell_pattern: f())
+        menu.addAction(action)
+
         headers_menu = self.alignment.add_headers_menu_entry(menu)
+        if "Numbering" not in [hdr.name for hdr in self.alignment.headers]:
+            action = headers_menu.addAction("Show Alignment Numbering")
+            action.triggered.connect(lambda *, l=len(self.alignment.seqs[0]), aln=self.alignment:
+                aln.add_fixed_header("Numbering", [("1" if i == 0 else (str(i+1) if i % 10 == 9
+                else (str(i+1) if i == l-1 else ' '))) for i in range(l)]))
         hdr_seq_menu = headers_menu.addMenu("Individual Sequence As Header")
         hdr_seq_menu.aboutToShow.connect(lambda *, s=self, m=hdr_seq_menu:
             s._menu_of_seqs(m, "", s.alignment.seqs,
@@ -119,9 +150,23 @@ class ProfileGridsTool(ToolInstance):
             setattr(settings, "scroll_to_sel", checked))
         menu.addAction(action)
 
-        action = QAction("Label Residues...", cell_menu)
+        settings_action = QAction("Settings...", menu)
+        settings_action.triggered.connect(self.show_settings)
+        menu.addAction(settings_action)
+
+        structure_menu = menu.addMenu("Structure")
+        from chimerax.atomic import all_atomic_structures
+        any_structures = bool(all_atomic_structures(self.session))
+
+        action = QAction("Associations...", structure_menu)
+        action.triggered.connect(lambda *args, f=self.grid_canvas.manage_associations: f())
+        action.setEnabled(any_structures)
+        structure_menu.addAction(action)
+
+        action = QAction("Label Residues...", structure_menu)
         action.triggered.connect(lambda *args, f=self.grid_canvas.label_residues: f())
-        menu.addAction(action)
+        action.setEnabled(bool(self.alignment.associations))
+        structure_menu.addAction(action)
 
         import sys
         if sys.platform == "darwin":
@@ -131,9 +176,6 @@ class ProfileGridsTool(ToolInstance):
             action.toggled.connect(lambda checked, *args, canvas=self.grid_canvas:
                 canvas.show_hscrollbar(not checked))
         menu.addAction(action)
-        settings_action = QAction("Settings...", menu)
-        settings_action.triggered.connect(self.show_settings)
-        menu.addAction(settings_action)
 
     def show_settings(self):
         if not hasattr(self, "settings_tool"):
@@ -162,8 +204,10 @@ class ProfileGridsTool(ToolInstance):
         }
         return data
 
-    def _menu_of_seqs(self, menu, prefix, seqs, seq_func):
+    def _menu_of_seqs(self, menu, prefix, seqs, seq_func, *, initialize_menu_func=None):
         menu.clear()
+        if initialize_menu_func is not None:
+            recurse = initialize_menu_func(menu)
         target_menu_size = 10
         if len(seqs) <= 1.5 * target_menu_size:
             for seq in sorted(seqs, key=lambda seq: seq.name.lower()):
@@ -195,5 +239,9 @@ class ProfileGridsTool(ToolInstance):
                 action.triggered.connect(lambda *args, f=seq_func, seq=seq: f(seq))
             else:
                 submenu = menu.addMenu(prefix + addition + '...')
-                submenu.aboutToShow.connect(lambda *, s=self, m=submenu, prefix=prefix+addition, seqs=box:
-                    s._menu_of_seqs(m, prefix, seqs, seq_func))
+                if initialize_menu_func is not None and recurse:
+                    kw = { 'initialize_menu_func': initialize_menu_func }
+                else:
+                    kw = {}
+                submenu.aboutToShow.connect(lambda *, s=self, m=submenu, prefix=prefix+addition, seqs=box,
+                    kw=kw: s._menu_of_seqs(m, prefix, seqs, seq_func, **kw))

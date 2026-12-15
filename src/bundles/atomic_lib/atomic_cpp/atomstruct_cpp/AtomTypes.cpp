@@ -1090,7 +1090,24 @@ t0 = t1;
             if (redo[a] == 1) {
                 if ((sqlen <= p4c2c && bondee_element == Element::C)
                 || (sqlen <= p4c2n && bondee_element == Element::N)) {
-                    a->set_computed_idatm_type("C2");
+                    // redo 1's are currently C3; if there is a neighbor of the bondee
+                    // that is also C2 and has no bonds, only one of them can be C2 --
+                    // shortest bond length wins
+                    bool redone = false;
+                    for (auto gnb: bondee->neighbors()) {
+                        if (gnb == a)
+                            continue;
+                        if (gnb->bonds().size() == 1 && gnb->idatm_type() == "C2") {
+                            if (gnb->bonds()[0]->sqlength() > sqlen) {
+                                gnb->set_computed_idatm_type("C3");
+                            } else {
+                                // Other atom should remain C2 and this one C3
+                                redone = true;
+                            }
+                        }
+                    }
+                    if (!redone)
+                        a->set_computed_idatm_type("C2");
                     break;
                 }
                 if ((sqlen > p4c3c && bondee_element == Element::C)
@@ -1714,15 +1731,17 @@ t0 = t1;
                         protonatable_Ns.insert(a);
                     else if (best_assignment != NULL) {
                         // distinguish N2+/Npl
-                        if (aro && is_N2plus(best_assignment, a->bonds())) {
-                            // non-ring bond == 0
+                        if (is_N2plus(best_assignment, a->bonds())) {
                             a->set_computed_idatm_type("N2+");
-                            // type bonded isolated O as O3-
-                            if (a->bonds().size() == 3) {
-                                for (auto nb: a->neighbors()) {
-                                    if (nb->element() == Element::O
-                                    && nb->bonds().size() == 1)
-                                        nb->set_computed_idatm_type("O3-");
+                            if (aro)  {
+                                // non-ring bond is single
+                                // type bonded isolated O as O3-
+                                if (a->bonds().size() == 3) {
+                                    for (auto nb: a->neighbors()) {
+                                        if (nb->element() == Element::O
+                                        && nb->bonds().size() == 1)
+                                            nb->set_computed_idatm_type("O3-");
+                                    }
                                 }
                             }
                         }
@@ -1923,7 +1942,9 @@ t0 = t1;
 
         bool c2_possible = false;
         std::vector<Atom *> nb_valence1;
+#ifdef P5N
         int num_bonded_Npls = 0;
+#endif
         for (auto bondee: a->neighbors()) {
             auto bondee_type = bondee->idatm_type();
 
@@ -1931,22 +1952,34 @@ t0 = t1;
             if (i == info_map.end())
                 continue;
             if ((*i).second.geometry == 3 && bondee_type != "Cac"
+// Not sure why I thought this P5N code was needed.  It prevents the Npl-C2 moiety in COD 2214833
+// from begin recognized and is not needed for guanidinium recognition.  Leaving it here in case
+// there are other situations I'm missing where some modified version of it might be necessary.
+// Possibly something to do with rings?
+#ifdef P5N
                     && bondee_type != "N2+"
                     // Npl with two bonds or less may be N2
                     && !(bondee_type == "Npl"
                     && bondee->neighbors().size() > 2
                     // because Ng+ isn't assigned until next pass
                     && heavys[bondee] > 1)) {
+#else
+                    ) {
+#endif
                 c2_possible = true;
                 break;
             } else if (bondee->neighbors().size() == 1)
                 nb_valence1.push_back(bondee);
+#ifdef P5N
             if (bondee_type == "Npl")
                 ++num_bonded_Npls;
+#endif
         }
+#ifdef P5N
         if (num_bonded_Npls == 3)
-            // guanidium
+            // guanidinium
             c2_possible = true;
+#endif
 
         if (!c2_possible) {
             if (a->neighbors().size() == 3 && nb_valence1.size() > 0) {
@@ -2033,8 +2066,8 @@ t0 = t1;
                         my_d2 -= bondee->coord().sqdistance(grand_bondee->coord());
                         break;
                     }
-                    if (my_d2 > 0.0) {
-                        // N2 bond longer on C2 side -- looks like single bond
+                    if (my_d2 < 0.0) {
+                        // N2 bond shorter on C2 side -- looks like a double bond
                         Ng_plus_candidates.clear();
                         break;
                     }
@@ -2310,6 +2343,73 @@ t0 = t1;
 #ifdef TIME_PASSES
 t1 = clock();
 std::cerr << "pass 11 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n";
+t0 = t1;
+#endif
+
+    // "pass 12":  yet another non-IDATM pass. Check that "uncertain" Npl atoms
+    // (not templated, not in a planar ring, not hand assigned) are not in fact N2/N2+
+    for (auto a: untyped_atoms) {
+
+        if (a->idatm_type() != "Npl")
+            continue;
+        
+        if (planar_ring_atoms.find(a) != planar_ring_atoms.end())
+            continue;
+
+        if (a->idatm_is_explicit())
+            continue;
+
+        // I don't think 2-hydrogen Npls can be N2+, but even if they can they should
+        // be done in a later pass since there is too much of a chance of a race 
+        // condition where the 2-hydrogen Npls get turned into N2+ rather than the
+        // 2+ heavy-atom neighbor Npls, which are the ones likely to actually be N2+
+        if (heavys[a] < 2)
+            continue;
+
+        const int search_limit = 4;
+        for (auto anb: a->neighbors()) {
+            Atom::IdatmInfoMap::const_iterator anbi = info_map.find(anb->idatm_type());
+            if (anbi == info_map.end() || (*anbi).second.geometry != 3)
+                continue;
+            if (anb->idatm_type() == "Npl" || anb->idatm_type() == "Car")
+                continue;
+            int wave = 0;
+            std::set<Atom*> seen = { a, anb };
+            std::set<Atom*> current_wave = { anb };
+            bool branch_ended = false;
+            while (wave++ < search_limit) {
+                std::set<Atom*> next_wave;
+                for (auto cur: current_wave) {
+                    int wave_size = next_wave.size();
+                    for (auto nb: cur->neighbors()) {
+                        Atom::IdatmInfoMap::const_iterator nbi = info_map.find(nb->idatm_type());
+                        if (nbi == info_map.end() || (*nbi).second.geometry != 3)
+                            continue;
+                        if (nb->idatm_type() == "Npl" || nb->idatm_type() == "Car")
+                            continue;
+                        if (seen.find(nb) != seen.end())
+                            continue;
+                        next_wave.insert(nb);
+                    }
+                    if (next_wave.size() == wave_size) {
+                        if (wave % 2 == 1) {
+                            a->set_computed_idatm_type(a->neighbors().size() > 2 ? "N2+" : "N2");
+                        }
+                        branch_ended = true;
+                        break;
+                    }
+                }
+                if (branch_ended)
+                    break;
+                current_wave = next_wave;
+            }
+            if (a->idatm_type() != "Npl")
+                break;
+        }
+    }
+#ifdef TIME_PASSES
+t1 = clock();
+std::cerr << "pass 12 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n";
 t0 = t1;
 #endif
 

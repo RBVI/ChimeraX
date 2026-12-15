@@ -104,7 +104,14 @@ def material(session, preset = None, reflectivity = None,
     v.material = m	# Let's viewer know the material has been changed.
 
     from chimerax.core.core_triggers import LIGHTING_CHANGED
-    session.triggers.activate_trigger(LIGHTING_CHANGED, None)
+    overrides = (reflectivity, specular_reflectivity, exponent,
+                 ambient_reflectivity, transparent_cast_shadows, meshes_cast_shadows)
+    trigger_data = (
+        ("material", preset)
+        if preset is not None and all(opt is None for opt in overrides)
+        else None
+    )
+    session.triggers.activate_trigger(LIGHTING_CHANGED, trigger_data)
 
 def register_command(logger):
     from chimerax.core.commands import CmdDesc, EnumOf, FloatArg, BoolArg, register

@@ -4,9 +4,9 @@ include $(TOP)/mk/config.make
 
 # Using AmberTools distribution from https://ambermd.org
 
-#ifeq ($(OS),Darwin)
-#VERSION = 24
-#SRC_VERSION = 24
+#ifeq ($(OS),Windows)
+#VERSION = 26
+#SRC_VERSION = 26
 #else
 VERSION = 20
 SRC_VERSION = 20
@@ -22,20 +22,30 @@ USE_PREBUILT=true
 UPLOAD_PREBUILT=false
 #endif
 ifeq ($(OS),Linux)
-SUPPORTED_DISTROS := Ubuntu CentOS Debian Rocky Freedesktop
-# CentOS uses "CentOS Linux", hence the second awk in the following line
-LINUX_FLAVOR = $(shell grep '^NAME=' /etc/os-release | sed -e 's/.*="//' -e 's/\( .*\)*"//')
-LINUX_RELEASE = $(shell grep '^VERSION_ID=' /etc/os-release | sed -e 's/.*="*//' -e 's/\..*//')
+# From the distribution detectOS.make found; the Red Hat family besides CentOS runs Rocky's build
+ifdef FLATPAK_DIST
+LINUX_FLAVOR = Freedesktop
+else ifeq ($(DISTRO_NAME),centos)
+LINUX_FLAVOR = CentOS
+else ifdef CENTOS_DIST
+LINUX_FLAVOR = Rocky
+else ifdef UBUNTU_DIST
+LINUX_FLAVOR = Ubuntu
+else ifdef DEBIAN_DIST
+LINUX_FLAVOR = Debian
+endif
+LINUX_RELEASE = $(firstword $(subst ., ,$(DISTRO_VER)))
 AMBERTOOLS_PREBUILT = ambertools-$(VERSION)-$(OS)-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
 ifdef FLATPAK_DIST
+# Freedesktop 26.08 reuses the AmberTools binaries built on 24.08.
+AMBERTOOLS_FLATPAK_RELEASE = $(patsubst 26,24,$(LINUX_RELEASE))
 ifeq ($(OSARCH),LinuxArm64)
-AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-arm-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
+AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-arm-$(LINUX_FLAVOR)-$(AMBERTOOLS_FLATPAK_RELEASE).tar.bz2
 else
-AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-$(LINUX_FLAVOR)-$(LINUX_RELEASE).tar.bz2
+AMBERTOOLS_PREBUILT = ambertools-24-$(OS)-$(LINUX_FLAVOR)-$(AMBERTOOLS_FLATPAK_RELEASE).tar.bz2
 endif
 endif
-ifneq ($(filter $(LINUX_FLAVOR),$(SUPPORTED_DISTROS)),)
-else
+ifndef LINUX_FLAVOR
 USE_PREBUILT=false
 endif
 else
@@ -106,7 +116,12 @@ endif
 ifeq ($(USE_PREBUILT),true)
 install:
 
-app-install: $(AMBERTOOLS_PREBUILT)
+# Unpack once into each app, since one build may reach app-install more than
+# once (on macOS, Python.app-install depends on it; see prereqs/Makefile)
+AMBERTOOLS_STAMP = $(AMBERBIN_DST_HOME)/.installed-$(AMBERTOOLS_PREBUILT)
+app-install: $(AMBERTOOLS_STAMP)
+
+$(AMBERTOOLS_STAMP): $(AMBERTOOLS_PREBUILT)
 	-mkdir -p $(AMBERBIN_DST_HOME)
 ifeq ($(OS),Windows)
 	# Antechamber complains bitterly about a missing tmp directory otherwise
@@ -116,12 +131,14 @@ endif
 ifeq ($(OS),Darwin)
 	tar xf $(AMBERTOOLS_FLIBS_PREBUILT) -C $(app_libdir)
 endif
+	touch $@
 
+# The flibs archive first, so this one existing means both are complete
 $(AMBERTOOLS_PREBUILT):
-	$(FETCH_PREREQ) $(PREREQS_ARCHIVE)/ambertools/$(AMBERTOOLS_PREBUILT)
 ifeq ($(OS),Darwin)
-	$(FETCH_PREREQ) $(PREREQS_ARCHIVE)/ambertools/$(AMBERTOOLS_FLIBS_PREBUILT)
+	$(call FETCH_PREREQ_TO,$(AMBERTOOLS_FLIBS_PREBUILT),$(PREREQS_ARCHIVE)/ambertools/$(AMBERTOOLS_FLIBS_PREBUILT))
 endif
+	$(call FETCH_PREREQ_TO,$@,$(PREREQS_ARCHIVE)/ambertools/$(AMBERTOOLS_PREBUILT))
 
 else
 install: $(SOURCE)
@@ -209,7 +226,7 @@ endif
 endif
 
 $(DISTRIBUTION):
-	$(FETCH_PREREQ) $(PREREQS_ARCHIVE)/ambertools/$(DISTRIBUTION)
+	$(call FETCH_PREREQ_TO,$@,$(PREREQS_ARCHIVE)/ambertools/$(DISTRIBUTION))
 
 upload-new-source-version:
 	$(RSYNC) $(DISTRIBUTION) $(PREREQS_UPLOAD)/ambertools

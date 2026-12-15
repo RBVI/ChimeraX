@@ -12,20 +12,33 @@ on:
       PREBUILT_CACHE_SECRET:
         required: true
 
+env:
+  # Build the bundles without starting ChimeraX (see src/bundles/Makefile.bundle)
+  NO_DOGFOODING: "1"
+
 jobs:
   build-rocky10-docker:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/rockylinux/rockylinux:10
     env:
       SHELL: /bin/bash
       PATH: /usr/bin:/usr/sbin:/bin:/sbin
       PYOPENGL_PLATFORM: egl
+      # The system strip mangles libraries that patchelf has rewritten, like
+      # numpy's OpenBLAS; binutils 2.43 and later don't (see clean_app.py)
+      STRIP: /opt/rh/gcc-toolset-15/root/usr/bin/strip
     steps:
       - run: export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
-      - run: dnf update -y
-      - run: dnf install -y git-all
-      - uses: actions/checkout@v6
+      # Mirror speed varies wildly between runs; download in parallel from the
+      # fastest mirror. set_up_centos.sh already runs dnf update, so don't do it
+      # twice, and git-all drags in Perl, Tk and Subversion that we don't need.
+      - name: Configure dnf and install git and a newer strip
+        run: |
+          printf 'max_parallel_downloads=10\nfastestmirror=True\ninstall_weak_deps=False\n' >> /etc/dnf/dnf.conf
+          dnf install -y git gcc-toolset-15-binutils
+          $STRIP --version
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch || 'develop' }}
       # buildinfo.py breaks without this
@@ -53,12 +66,13 @@ jobs:
           timeout_seconds: 60
           command: ./utils/ci/nightly_logs.sh ${{ secrets.PREBUILT_CACHE_SECRET }} ${{ github.run_id }} ${{ steps.get_job_id.outputs.job_id }} centos-10 ${{ inputs.release_type }}
       - name: Restore bundles and includes from cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             linux-bundles.tar.gz
             linux-include.tar.gz
-          key: linux-bundles-x64-${{ inputs.release_type }}-${{ github.sha }}
+          fail-on-cache-miss: true
+          key: linux-bundles-x64-${{ github.run_id }}-${{ inputs.branch || 'develop' }}-${{ inputs.release_type }}
       - name: Unpack the bundles to build/sync
         run: |
           mkdir wheels
@@ -75,6 +89,7 @@ jobs:
           cp -rp include ChimeraX.app
           make -C src/apps install BUILD_TYPE="${{ inputs.release_type }}"
           make -C docs install BUILD_TYPE="${{ inputs.release_type }}"
+          make clean-app
       - name: Install Pytest
         run: USE_COVERAGE=1 make pytest-install
       - name: Set up the repo for coverage reporting
@@ -101,7 +116,7 @@ jobs:
         with:
           max_attempts: 1000
           timeout_minutes: 60
-          command: curl -v -X POST -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "outcome=$TEST_OUTCOME" https://preview.rbvi.ucsf.edu/chimerax/cgi-bin/confirm_tests.py
+          command: curl -v -X POST -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "outcome=$TEST_OUTCOME" https://rbvi.ucsf.edu/chimerax/cgi-bin/confirm_tests.py
       - name: Make the package
         run: make -f Makefile.centos ${{ inputs.release_type }}-package
       - run: mv rpmbuild/RPMS/x86_64/ucsf-chimerax*.rpm ./chimerax.rpm
@@ -119,7 +134,7 @@ jobs:
           # GitHub Actions couldn't contact Plato.
           max_attempts: 1000
           timeout_minutes: 60
-          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://preview.rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py
+          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py
       - name: Put release version in the environment
         if: ${{ inputs.release_type == 'candidate' || inputs.release_type == 'production' }}
         run: |
@@ -133,7 +148,7 @@ jobs:
           # GitHub Actions couldn't contact Plato.
           max_attempts: 1000
           timeout_minutes: 60
-          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "version=$BUILD_VERSION" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://preview.rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py
+          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "version=$BUILD_VERSION" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=${{ inputs.release_type }}" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py
       - name: Upload ChimeraX (Production)
         if: ${{ inputs.release_type == 'production' }}
         uses: nick-fields/retry@v4
@@ -142,4 +157,4 @@ jobs:
           # GitHub Actions couldn't contact Plato.
           max_attempts: 1000
           timeout_minutes: 60
-          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "version=$BUILD_VERSION" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=production" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://preview.rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py
+          command: curl -v -F "key=${{ secrets.PREBUILT_CACHE_SECRET }}" -F "version=$BUILD_VERSION" -F "commit=$COMMIT_HASH" -F "date=$COMMIT_DATE" -F "platform=centos-10" -F "build_type=production" -F "file=@$GITHUB_WORKSPACE/chimerax.rpm" https://rbvi.ucsf.edu/chimerax/cgi-bin/upload_build.py

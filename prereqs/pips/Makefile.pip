@@ -1,4 +1,8 @@
+ifdef UV_BUILD
+PIP	= $(PYTHON_EXE) -m uv pip
+APP_PIP	= $(APP_PYTHON_EXE) -m uv pip
+else
 PIP	= $(PYTHON_EXE) -m pip
-PIP_INSTALL = $(PIP) install --upgrade-strategy only-if-needed --no-warn-script-location
 APP_PIP	= $(APP_PYTHON_EXE) -m pip
-APP_PIP_INSTALL = $(APP_PIP) install --upgrade-strategy only-if-needed --no-warn-script-location
+endif
+PIP_INSTALL = $(PIP) install

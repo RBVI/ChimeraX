@@ -48,6 +48,7 @@
 #include <algorithm>
 #include <unordered_map>
 #include <set>
+#include <string>
 #include <stdlib.h>
 #include <ctype.h>
 #include <math.h>
@@ -76,16 +77,90 @@ typedef vector<string> StringVector;
 static const bool Required = true;  // column is required
 
 double
-parse_float(const char* repr)
+parse_float(const char* start, double* esdp = nullptr, std::pair<string, string>* str_repr = nullptr)
 {
-    // CIF floats are optionally followed by a unsigned ESD value in parenthesis.
-    // If not a legal float, return NAN.
+    // From the CIF standard:
+    // "A number may be supplied as an integer, as a floating-point number,
+    // or in scientific notation. When concatenated with an integer in
+    // parentheses, that integer is assumed to be the estimated standard
+    // deviation in the final digit(s) of the number. For example: 34.5,
+    // 3.45E1, 34.5(12), 3.45E1(12) are all versions of 34.5 with and without
+    // an e.s.d. of 1.2."
+    // If not a legal float, return NAN.  If ESD is not present, return NAN for ESD.
     char* endptr;
-    if (*repr == '"' || *repr == '\'')
-        ++repr;
-    double d = strtod(repr, &endptr);
-    if (repr == endptr)
+    if (*start == '"' || *start == '\'')
+        ++start;
+    double d = strtod(start, &endptr);
+    if (start == endptr) {
         d = strtod("nan", nullptr);
+        if (str_repr)
+            str_repr->first = "?";
+        if (esdp != nullptr) {
+            *esdp = d;
+            if (str_repr)
+                str_repr->second = "?";
+        }
+        return d;
+    }
+    // text contains valid floating point number
+    if (str_repr)
+        str_repr->first = string(start, endptr - start);
+    if (esdp == nullptr)
+        return d;
+    if (*endptr != '(') {
+        *esdp = strtod("nan", nullptr);
+        if (str_repr)
+            str_repr->second = "?";
+        return d;
+    }
+    // Create template to compute ESD from original number,
+    // by setting all digits before exponent to zero
+    string num = string(start, endptr - start);
+    int num_digits = 0;  // number of digits in mantissa
+    int last_digit_pos;  // position of last digit in mantissa
+    for (last_digit_pos = 0; last_digit_pos < num.size(); ++last_digit_pos) {
+        if (num[last_digit_pos] == '.')
+            continue;
+        if (!isdigit(num[last_digit_pos]))
+            break;
+        num[last_digit_pos] = '0';
+        num_digits += 1;
+    }
+    last_digit_pos -= 1;
+    while (!isdigit(num[last_digit_pos]))
+        last_digit_pos -= 1;   // handle 3.e2 (no digit after .)
+    // Find end of ESD integer, limited to number of digits in mantissa
+    char* start_esd_ptr = endptr + 1;
+    char* end_esd_ptr = start_esd_ptr;
+    while (end_esd_ptr - start_esd_ptr < num_digits && *end_esd_ptr != '\0' && isdigit(*end_esd_ptr))
+        end_esd_ptr += 1;
+    if (end_esd_ptr == start_esd_ptr) {
+        // no digit after left parenthesis
+        *esdp = strtod("nan", nullptr);
+        if (str_repr)
+            str_repr->second = "?";
+        return d;
+    }
+    // Substitute final digits
+    for (char* cp = end_esd_ptr - 1; cp >= start_esd_ptr; --cp) {
+        num[last_digit_pos] = *cp;
+        last_digit_pos -= 1;
+        if (!isdigit(num[last_digit_pos]))
+            last_digit_pos -= 1;
+    }
+    // Calculate ESD
+    *esdp = strtod(num.c_str(), nullptr);
+    if (str_repr) {
+        // remove leading zeros in string representation
+        int i = 0;
+        if (num.size() > 1) {
+            for (i = 0; i < num.size() - 1; ++i) {
+                if (num[i] != '0' || !isdigit(num[i + 1]))
+                    break;
+            }
+        }
+        str_repr->second = num.substr(i);
+    }
     return d;
 }
 
@@ -120,6 +195,7 @@ struct SmallMolecule: public readcif::CIFFile
     double cell[3][3];
     std::map<string, std::pair<Atom*, char>> atom_lookup;
     std::map<string, StringVector> generic_tables;
+    vector<std::pair<Atom*, Atom*>> metal_bonds;
 };
 
 const char* SmallMolecule::builtin_categories[] = {
@@ -190,6 +266,7 @@ SmallMolecule::reset_parse()
     alpha = beta = gamma = M_PI / 2;
     atom_lookup.clear();
     generic_tables.clear();
+    metal_bonds.clear();
 }
 
 void
@@ -204,6 +281,15 @@ SmallMolecule::finished_parse()
             has_bonds.insert(a);
     }
     pdb_connect::connect_residue_by_distance(residue, &has_bonds);
+    for (auto& bond: metal_bonds) {
+        auto a1 = bond.first;
+        auto a2 = bond.second;
+        try {
+            molecule->new_bond(a1, a2);
+        } catch (std::exception&) {
+            ; // probably bond for alternate atoms
+        }
+    }
     pdb_connect::find_and_add_metal_coordination_bonds(molecule);
     molecule->metadata = generic_tables;
     molecule->use_best_alt_locs();
@@ -213,38 +299,75 @@ SmallMolecule::finished_parse()
 void
 SmallMolecule::parse_cell()
 {
+    // also put cell information in metadata
+    StringVector cell_headers;
+    cell_headers.reserve(17);
+    cell_headers.emplace_back("cell");
+    StringVector cell_data;
+    cell_data.reserve(16);
     CIFFile::ParseValues pv;
-    pv.reserve(6);
+    pv.reserve(8);
+    auto save_scalar = [&](const char* name, const char* esd_name, const char* start, const char* end) {
+        double esd;
+        std::pair<string, string> str_repr;
+        double length = parse_float(start, &esd, &str_repr);
+        cell_headers.emplace_back(name);
+        cell_data.emplace_back(str_repr.first);
+        cell_headers.emplace_back(esd_name);
+        cell_data.emplace_back(str_repr.second);
+        return length;
+    };
+    auto save_angle = [&](const char* name, const char* esd_name, const char* start, const char* end) {
+        double esd;
+        std::pair<string, string> str_repr;
+        double angle = parse_float(start, &esd, &str_repr) * M_PI / 180;
+        cell_headers.emplace_back(name);
+        cell_data.emplace_back(str_repr.first);
+        cell_headers.emplace_back(esd_name);
+        cell_data.emplace_back(str_repr.second);
+        return angle;
+    };
     try {
         pv.emplace_back(get_column("length_a", Required),
-            [&] (const char* start) {
-                length_a = parse_float(start);
+            [&] (const char* start, const char* end) {
+                length_a = save_scalar("length_a", "length_a_esd", start, end);
             });
         pv.emplace_back(get_column("length_b", Required),
-            [&] (const char* start) {
-                length_b = parse_float(start);
+            [&] (const char* start, const char* end) {
+                length_b = save_scalar("length_b", "length_b_esd", start, end);
             });
         pv.emplace_back(get_column("length_c", Required),
-            [&] (const char* start) {
-                length_c = parse_float(start);
+            [&] (const char* start, const char* end) {
+                length_c = save_scalar("length_c", "length_c_esd", start, end);
             });
-        pv.emplace_back(get_column("alpha"),
-            [&] (const char* start) {
-                alpha = parse_float(start) * M_PI / 180;
+        pv.emplace_back(get_column("angle_alpha"),
+            [&] (const char* start, const char* end) {
+                alpha = save_angle("angle_alpha", "angle_alpha_esd", start, end);
             });
-        pv.emplace_back(get_column("beta"),
-            [&] (const char* start) {
-                beta = parse_float(start) * M_PI / 180;
+        pv.emplace_back(get_column("angle_beta"),
+            [&] (const char* start, const char* end) {
+                beta = save_angle("angle_beta", "angle_beta_esd", start, end);
             });
-        pv.emplace_back(get_column("gamma"),
-            [&] (const char* start) {
-                gamma = parse_float(start) * M_PI / 180;
+        pv.emplace_back(get_column("angle_gamma"),
+            [&] (const char* start, const char* end) {
+                gamma = save_angle("angle_gamma", "angle_gamma_esd", start, end);
+            });
+        pv.emplace_back(get_column("formula_units_Z"),
+            [&] (const char* start, const char* end) {
+                cell_headers.emplace_back("formula_units_Z");
+                cell_data.emplace_back(string(start, end - start));
+            });
+        pv.emplace_back(get_column("volume"),
+            [&] (const char* start, const char* end) {
+                save_scalar("volume", "volume_esd", start, end);
             });
     } catch (std::runtime_error& e) {
         logger::warning(_logger, "Skipping cell category: ", e.what());
         return;
     }
     parse_row(pv);
+    generic_tables["cell"] = cell_headers;
+    generic_tables["cell data"] = cell_data;
 }
 
 void
@@ -313,7 +436,7 @@ SmallMolecule::parse_atom_site()
     string current_assembly, current_group, first_group;
     compute_cell_matrix();
     molecule = new AtomicStructure(_logger);
-    residue = molecule->new_residue("UNL", "A", 1);
+    residue = molecule->new_residue("LIG", "A", 1);
     std::vector<Atom*> alt_atoms;
     size_t alt_count = 0;
     bool alt_warned = false;
@@ -488,10 +611,14 @@ SmallMolecule::parse_geom_bond()
         if (ai == atom_lookup.end())
             continue;
         Atom *a2 = ai->second.first;
-        try {
-            molecule->new_bond(a1, a2);
-        } catch (std::exception&) {
-            ; // probably bond for alternate atoms
+        if (a1->element().is_metal() || a2->element().is_metal())
+            metal_bonds.emplace_back(a1, a2);
+        else {
+            try {
+                molecule->new_bond(a1, a2);
+            } catch (std::exception&) {
+                ; // probably bond for alternate atoms
+            }
         }
     }
 }
@@ -552,7 +679,7 @@ SmallMolecule::to_cartesian(const double fract_xyz[3], Real xyz[3])
     xyz[0] = xyz[1] = xyz[2] = 0;
     for (auto i = 0; i < 3; ++i)
         for (auto j = 0; j < 3; ++j)
-            xyz[i] += fract_xyz[i] * cell[i][j];
+            xyz[i] += fract_xyz[j] * cell[j][i];
 }
 
 static PyObject*

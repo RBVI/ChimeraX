@@ -101,10 +101,11 @@ def color(session, objects, color=None, what=None, target=None,
         opacity = color.uint8x4()[3]
 
     if halfbond is not None:
-        bonds = objects.bonds
-        if len(bonds) > 0:
-            undo_state.add(bonds, "halfbonds", bonds.halfbonds, halfbond)
-            bonds.halfbonds = halfbond
+        if 'b' in target:
+            bonds = objects.bonds
+            if len(bonds) > 0:
+                undo_state.add(bonds, "halfbonds", bonds.halfbonds, halfbond)
+                bonds.halfbonds = halfbond
         if 'p' in target:
             pbonds = objects.pseudobonds
             if len(pbonds) > 0:
@@ -1248,8 +1249,14 @@ def color_by_attr(session, attr_name, atoms=None, what=None, target=None, averag
                     if average != 'residues':
                         # these vars already computed if average == 'residues'...
                         residues = atoms.unique_residues
-                        res_average = { r: sum([getattr(a, attr_name)
-                            for a in r.atoms])/r.num_atoms for r in residues }
+                        # attribute might be missing from some atoms [#21536], so can't just...
+                        #res_average = { r: sum([getattr(a, attr_name)
+                        #    for a in r.atoms])/r.num_atoms for r in residues }
+                        res_average = {}
+                        for r in residues:
+                            attrs = [getattr(a, attr_name, None) for a in r.atoms]
+                            non_none_attrs = [val for val in attrs if val is not None]
+                            res_average[r] = sum(non_none_attrs) if non_none_attrs else None
                     res_attr_vals = [res_average[r] for r in residues]
                 else:
                     residues = atoms.unique_residues

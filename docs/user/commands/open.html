@@ -137,12 +137,6 @@ see also <a href="altlocs.html">alternate locations</a></td>
 and <a href="altlocs.html">alternate locations</a>;
 <br>see also the <a href="#fetchEmdbMap"><b>fetchEmdbMap</b></a> option)</td>
 </tr><tr>
-<td align="center" class="text"><a href="https://mmtf.rcsb.org/" target="_blank">MMTF (Macromolecular Transmission Format)</a></td>
-<td align="center"><b>mmtf</b></td>
-<td align="center">.mmtf
-<br><a href="#compressed">+&nbsp;compressed</a></td>
-<td align="center">atomic coordinates and associated annotations</td>
-</tr><tr>
 <td align="center">
 <a href="http://ww1.iucr.org/iucr-top/cif/standard/cifstd1.html" target="_blank">Crystallographic Information File (CIF)</a></td>
 <td align="center"><b>corecif<br>smallcif</b></td>
@@ -402,7 +396,12 @@ see also the <a href="#difference"><b>difference</b></a> option)</td>
 <td align="center">.dv</td>
 <td align="center">light microscopy data</td>
 </tr><tr>
-<td align="center"><a href="../dicom/dicom.html">DICOM</a> map</td>
+<td align="center"><a href="../dicom/dicom.html">DICOM</a> map
+<br><br>*requires installing the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxmedicalimaging" 
+target="_blank"><b>MedicalImaging</b> bundle</a> from the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/" 
+target="_blank">ChimeraX Toolshed</a></td>
 <td align="center"><b>dicom</b></td>
 <td align="center">.dcm</td>
 <td align="center">medical image stack; 
@@ -526,13 +525,23 @@ and specifying a corresponding atomic model
 <br>(use <b>format netcdfmap</b> to disambiguate from 
 <a href="#trajectory">Amber NetCDF trajectories</a>)</td>
 </tr><tr>
-<td align="center"><a href="https://nifti.nimh.nih.gov/" target="_blank">Neuroimaging Informatics Technology Initiative (NIfTI)</a></td>
+<td align="center"><a href="https://nifti.nimh.nih.gov/" target="_blank">Neuroimaging Informatics Technology Initiative (NIfTI)</a>
+<br><br>*requires installing the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxmedicalimaging" 
+target="_blank"><b>MedicalImaging</b> bundle</a> from the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/" 
+target="_blank">ChimeraX Toolshed</a></td>
 <td align="center"><b>nifti</b></td>
 <td align="center">.nii
 <br><a href="#compressed">+&nbsp;compressed</a></td>
 <td align="center">medical image</td>
 </tr><tr>
-<td align="center"><a href="https://teem.sourceforge.net/nrrd/" target="_blank">Nearly Raw Raster Data (NRRD)</a></td>
+<td align="center"><a href="https://teem.sourceforge.net/nrrd/" target="_blank">Nearly Raw Raster Data (NRRD)</a>
+<br><br>*requires installing the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxmedicalimaging" 
+target="_blank"><b>MedicalImaging</b> bundle</a> from the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/" 
+target="_blank">ChimeraX Toolshed</a></td>
 <td align="center"><b>nrrd</b></td>
 <td align="center">.nrrd</td>
 <td align="center">medical image</td>
@@ -628,7 +637,8 @@ University of Houston Brownian Dynamics</td>
 <td align="center"><b>bild</b></td>
 <td align="center">.bild, .bld
 <br><a href="#compressed">+&nbsp;compressed</a></td>
-<td align="center">graphical objects</td>
+<td align="center">graphical objects;
+see also the <a href="#color">color</a> option</td>
 </tr><tr>
 <td align="center">
 <a href="../markers.html#markerfiles">Chimera/ChimeraX markers</a>
@@ -803,7 +813,7 @@ assignment file</a></td>
 </tr><tr>
 <td align="center"><a href="../formats/mutationcsv.html">mutation
 scores file</a></td>
-<td align="center"><b>ms</b></td>
+<td align="center"><b>mutations</b></td>
 <td align="center">.csv</td>
 <td align="center">
 assay scores from deep mutational scanning
@@ -1083,6 +1093,12 @@ whether to explicitly apply matrices for submodels rather than simply
 allowing them to follow their parent models.
 </blockquote>
 <blockquote>
+<a name="color"></a>
+<b>color</b>&nbsp;&nbsp;<a href="colornames.html"><i>colorname</i></a>
+<br>
+Set the default color for a BILD file.
+</blockquote>
+<blockquote>
 <a name="colorConfidence"></a>
 <b>colorConfidence</b>&nbsp;&nbsp;<b>true</b>&nbsp;|&nbsp;false
 <br>
@@ -1286,6 +1302,15 @@ and appears in the title bar of the alignment viewer window,
 if shown. See also the <a href="#viewer"><b>viewer</b></a> option.
 </blockquote>
 <blockquote>
+<a name="inFileHistory"></a>
+<b>inFileHistory</b>&nbsp;&nbsp;true&nbsp;|&nbsp;false
+<br>
+Whether the file being opened should be listed in the
+<a href="../tools/filehistory.html"><b>File History</b></a>.
+The default depends on the <a href="#formats">file type</a>
+(<b>false</b> for HTML, <b>true</b> for most others).
+</blockquote>
+<blockquote>
 <a name="log"></a>
 <b>log</b>&nbsp;&nbsp;<b>true</b>&nbsp;|&nbsp;false
 <br>
@@ -1395,13 +1420,14 @@ from a specific EMDB mirror site.
 </blockquote>
 <blockquote>
 <a name="showTool"></a>
-<b>showTool</b>&nbsp;&nbsp;<b>true</b>&nbsp;|&nbsp;false
+<b>showTool</b>&nbsp;&nbsp;true&nbsp;|&nbsp;false
 <br>
 Whether to show the 
 <a href="../tools/viewdock.html"><b>ViewDock</b></a> tool
 when opening a file of molecular docking results
 (certain files in the <a href="#atomic">formats</a> <b>swissdock</b>,
-<b>pdbqt</b>, <b>mae</b>, and <b>mol2</b>; default <b>showTool true</b>).
+<b>pdbqt</b>, <b>mae</b>, and <b>mol2</b>; default <b>showTool true</b>
+unless the file contains only a single structure). 
 If the file is not found to contain molecular docking results, however,
 <a href="../tools/viewdock.html"><b>ViewDock</b></a> will not be shown.
 Alternatively, one or more files of docking results can be opened with
@@ -1485,6 +1511,14 @@ with filename globbing as described <a href="#local">above</a>.
 The option to specify a directory rather than filenames
 is only available for this format. See also:
 <a href="../dicom-quickref.html">ChimeraX DICOM Reference</a>
+</p>
+<p>
+**Although no longer automatically included in ChimeraX (as of version 1.13),
+ChimeraX DICOM/medical-image features can be obtained by installing the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxmedicalimaging"
+target="_blank"><b>MedicalImaging</b> bundle</a> from the
+<a href="https://cxtoolshed.rbvi.ucsf.edu/"
+target="_blank"><b>ChimeraX Toolshed</b></a>.
 </p>
 </blockquote>
 <blockquote>
@@ -1942,7 +1976,7 @@ For example, myfile.pdb.gz is a gzipped PDB file.
 The file types that can be read by ChimeraX in compressed form
 (as well as uncompressed) are
 ALN, BILD, Collada, compiled Python code, directional FSC,
-FASTA, glTF, HSSP, MMTF, MSF, NIfTI, PDB, Pfam, PIR, pseudobonds, Python code,
+FASTA, glTF, HSSP, MSF, NIfTI, PDB, Pfam, PIR, pseudobonds, Python code,
 RSF, STL, Stockholm, STORM, VTK PolyData, and Wavefront OBJ.
 </p>
 
@@ -2075,7 +2109,7 @@ before the identifier or the <b>fromDatabase</b> option.
 The default database for a 4-character identifier without prefix is the
 <a href="https://www.rcsb.org/" target="_blank">RCSB Protein Data Bank</a>;
 the default format
-for that database is <b>mmcif</b>, although <b>pdb</b> or <b>mmtf</b>
+for that database is <b>mmcif</b>, although <b>pdb</b>
 can be specified with the <b>format</b> option.
 Specifying multiple identifiers is equivalent to using the <b>open</b> command
 multiple times with the same options for each identifier.
@@ -2133,8 +2167,7 @@ or web service</b></td>
 <td align="center" rowspan="2"><a href="https://www.rcsb.org/" target="_blank">RCSB Protein Data Bank</a></td>
 <td align="center"><b>pdb</b></td>
 <td align="center">atomic coordinates and associated annotations</td>
-<td align="center"><b>mmcif</b> (default) or <b>pdb</b>
-<br>or <a href="https://mmtf.rcsb.org/" target="_blank"><b>mmtf</b></a></td>
+<td align="center"><b>mmcif</b> (default) or <b>pdb</b></td>
 </tr><tr>
 <td align="center" class="text"><b>rcsb_bio</b></td>
 <td align="center" class="text">atomic coordinates for biological assembly
@@ -2400,7 +2433,22 @@ CADD group</a>; see also
 see <a href="../tools/sequenceviewer.html#uniprot">UniProt
 Sequence Features</a>)</td>
 <td align="center"><b>uniprot</b></td>
-</tr><tr>
+</tr>
+
+<tr>
+<td align="center">
+<a href="https://www.mavedb.org" target="_blank">MaveDB</a></td>
+<td align="center"><b>mavedb</b></td>
+<td align="center">
+<a href="https://www.mavedb.org" target="_blank">MaveDB</a>,
+the Multiplexed Assays of Variant Effects database archives
+experimentally determined deep mutational scan data that can
+be visualized with <a href="mutationscores.html"><b>mutationscores</b></a>
+</td>
+<td align="center"><b>mave</b></td>
+</tr>
+
+<tr>
 <td align="center">
 <a href="https://www.science.org/doi/10.1126/science.adg7492" target="_blank">AlphaMissense</a></td>
 <td align="center"><b>alpha_missense</b></td>
@@ -2412,7 +2460,9 @@ for analysis with <a href="mutationscores.html"><b>mutationscores</b></a>
 <br>(command option <a href="#chains"><b>chains</b></a>)
 </td>
 <td align="center"><b>amiss</b></td>
-</tr><tr>
+</tr>
+
+<tr>
 <td align="center">
 <a href="https://www.uniprot.org/help/disease_phenotypes_variants_section" target="_blank">UniProt Variants</a></td>
 <td align="center"><b>uniprot_variants</b></td>
@@ -2488,6 +2538,6 @@ generated by Clipper. If <b>false</b>, just save the experimental data.
 
 <hr>
 <address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
-April 2026</address>
+June 2026</address>
 
 </body></html>

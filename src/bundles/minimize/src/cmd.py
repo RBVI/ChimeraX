@@ -25,28 +25,41 @@
 from chimerax.core.errors import UserError, LimitationError
 from chimerax.add_charge import ChargeMethodArg
 
-def cmd_minimize(session, structure, *, dock_prep=True, live_updates=True, log_energy=False,
+def cmd_minimize(session, atoms, *, dock_prep=True, live_updates=True, log_energy=False,
         max_steps=None, **kw):
     if 'del_missing_backbone' not in kw:
         kw['del_missing_backbone'] = True
-    if structure is None:
-        from chimerax.atomic import all_atomic_structures
+    from chimerax.atomic import all_atomic_structures, Atoms
+    if atoms is None:
         available = all_atomic_structures(session)
         if len(available) == 0:
             raise UserError("No structures open")
         elif len(available) == 1:
             structure = available[0]
+            atoms = available[0].atoms
         else:
             raise UserError("Multiple structures open")
+    elif not atoms:
+        raise UserError("No atoms specified for minimization")
+    elif len(atoms.by_structure) > 1:
+        raise UserError("Specify atoms in only one structure for minimization")
+    else:
+        structure = atoms[0].structure
+    # Since dock prep may add hydrogens and side-chain heavy atoms, need to let minimize know what the
+    # mobile atoms are at this point (and use Atoms collections in case dock prep deletes some)
+    if len(atoms) == structure.num_atoms:
+        mobile = True
+    else:
+        mobile = atoms
     if dock_prep:
         from chimerax.dock_prep import dock_prep_caller
         dock_prep_caller(session, [structure], memorize_name="minimization", nogui=True,
-            callback=lambda ses=session, struct=structure, updates=live_updates, log=log_energy,
-            steps=max_steps: _minimize(ses, struct, updates, log, steps), **kw)
+            callback=lambda ses=session, struct=structure, mobile=mobile, updates=live_updates,
+            log=log_energy, steps=max_steps: _minimize(ses, struct, mobile, updates, log, steps), **kw)
     else:
-        _minimize(session, structure, live_updates, log_energy, max_steps)
+        _minimize(session, structure, mobile, live_updates, log_energy, max_steps)
 
-def _minimize(session, structure, live_updates, log_energy, max_steps):
+def _minimize(session, structure, mobile_atoms, live_updates, log_energy, max_steps):
     from openmm.app import Topology, ForceField, element, HBonds, Simulation
     from openmm.unit import angstrom, nanometer, Quantity
     from openmm import LangevinIntegrator, LocalEnergyMinimizer, vec3, Context, MinimizationReporter
@@ -72,14 +85,26 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
         in_missing = False
         prev_r = None
         for r in chain.residues:
-            if r is None:
-                if prev_r and Sequence.amino3to1(prev_r.name) != 'X':
-                    fake_c.add(prev_r)
-                in_missing = True
+            if chain.full_sequence_known:
+                if r is None:
+                    if prev_r and Sequence.amino3to1(prev_r.name) != 'X':
+                        fake_c.add(prev_r)
+                    in_missing = True
+                else:
+                    if in_missing and Sequence.amino3to1(r.name) != 'X':
+                        fake_n.add(r)
+                    in_missing = False
             else:
-                if in_missing and Sequence.amino3to1(r.name) != 'X':
-                    fake_n.add(r)
-                in_missing = False
+                if prev_r and r.number - prev_r.number > 1:
+                    pbg = structure.pseudobond_group(structure.PBG_MISSING_STRUCTURE, create_type=None)
+                    if pbg:
+                        target = set([prev_r, r])
+                        for pb in pbg.pseudobonds:
+                            a1, a2 = pb.atoms
+                            if set([a1.residue, a2.residue]) == target:
+                                fake_c.add(prev_r)
+                                fake_n.add(r)
+                                break
             prev_r = r
         # Also, if the *actual* terminus is missing needed atoms, add it to fake list so it gets fixed
         c_term = chain.residues[-1]
@@ -94,6 +119,21 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
     from chimerax.addh import bond_with_H_length
     NH_len = CO_len = PO_len = None
     filter = []
+    # OpenMM doesn't allow constraints between massless (fixed) and massful atoms (mobile) atoms,
+    # hydrogens have distance constraints to their heavy atoms, so avoid making hydrogens bonded to
+    # mobile atoms massless
+    if mobile_atoms is not True:
+        # atoms not in mobile set are fixed, except for hydrogens bonded to mobile atoms
+        mobile_set = set(mobile_atoms)
+        all_atoms = structure.atoms
+        fixed = [hvy for hvy in all_atoms.filter(all_atoms.element_numbers > 1) if hvy not in mobile_set]
+        for h in all_atoms.filter(all_atoms.element_numbers == 1):
+            if h.neighbors[0] not in mobile_set:
+                fixed.append(h)
+        fixed_set = set(fixed)
+    else:
+        fixed_set = set()
+    fixed_indices = []
     name_lookup = {}
     for r in structure.residues:
         c = r.chain
@@ -117,6 +157,8 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
                 atom_name = a.name + str(i)
             atom_names.add(atom_name)
             lookup[atom_name] = a
+            if a in fixed_set:
+                fixed_indices.append(top.getNumAtoms())
             atoms[a] = top.addAtom(atom_name, element.Element.getBySymbol(a.element.name), mm_r,
                                     a.serial_number)
             coords.append(Quantity(vec3.Vec3(*a.coord), angstrom))
@@ -137,6 +179,8 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
                 num = 1
                 while r.find_atom("H%d" % num):
                     num += 1
+                if n in fixed_set:
+                    fixed_indices.append(top.getNumAtoms())
                 h = top.addAtom("H%d" % num, element.Element.getBySymbol("H"), residues[r], fake_serial)
                 coords.append(Quantity(vec3.Vec3(*pos), angstrom))
                 top.addBond(atoms[n], h)
@@ -153,6 +197,8 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
             if len(bonded) != 2:
                 raise LimitationError(c_error_template % (r, "C atom not bonded to exactly two other atoms"))
             for pos in bond_positions(c.coord, 3, CO_len, [bd.coord for bd in bonded]):
+                if c in fixed_set:
+                    fixed_indices.append(top.getNumAtoms())
                 o = top.addAtom("OXT", element.Element.getBySymbol("O"), residues[r], fake_serial)
                 coords.append(Quantity(vec3.Vec3(*pos), angstrom))
                 top.addBond(atoms[c], o)
@@ -178,8 +224,18 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
         top.addBond(atoms[b.atoms[0]], atoms[b.atoms[1]])
 
     import os
-    forcefield = ForceField('amber14-all.xml', 'amber14/tip3pfb.xml')
+    forcefield = ForceField('amber19-all.xml', 'amber19/tip3pfb.xml')
     forcefield.loadFile(os.path.join(os.path.dirname(__file__), 'gaff-2.2.20.xml'))
+    # if more type conversions need to be added, consult https://ambermd.org/antechamber/gaff.html
+    # for GAFF types, and Chimera.app/Contents/Resources/bin/amber18/dat/leap/parm/parm14ipq.dat
+    # for AMBER types
+    amber_to_gaff = {
+        'C': 'c', 'CT': 'c3', 'CX': 'c3', '2C': 'c3', '3C': 'c3',
+        'H': 'hn', 'HC': 'hc', 'HO': 'ho', 'HS': 'hs', 'H1': 'hc',
+        'N': 'n',
+        'O': 'o', 'OH': 'oh', 'O2': 'o',
+        'SH': 'sh',
+    }
     while True:
         templates, no_tmpl_omm_residues = forcefield.generateTemplatesForUnmatchedResidues(top)
         if not templates:
@@ -187,9 +243,6 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
         omm_res_to_cx = { omm_r: cx_r for cx_r, omm_r in residues.items() }
         template, omm_res = templates[0], no_tmpl_omm_residues[0]
         cx_res = omm_res_to_cx[omm_res]
-        #TODO: try to fix NAD (in 7cmc for example) by prepending 'DNA-', but there is no
-        # DNA-N (atom n7n) so needs further investigation
-        #adjust_gaff_type = cx_res.name in ['ADP', 'ATP', 'GDP', 'GTP', 'NAD', 'NDP']
         template.name = "%s-%s-%s%s" % ("blank" if cx_res.chain_id.isspace() else cx_res.chain_id,
             cx_res.name, cx_res.number, cx_res.insertion_code)
         if cx_res.polymer_type != cx_res.PT_NUCLEIC:
@@ -213,7 +266,15 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
                     gaff_type = "tip3pfb_standard-" + cx_atom.element.name + (str(cx_atom.charge)
                         if abs(cx_atom.charge) > 1 else "") + ('+' if cx_atom.charge > 0 else '-')
                 else:
-                    gaff_type = prefix + cx_atom.gaff_type
+                    if prefix:
+                        if cx_atom.gaff_type.lower() == cx_atom.gaff_type:
+                            gaff_type = cx_atom.gaff_type
+                        else:
+                            gaff_type = prefix + cx_atom.gaff_type
+                    else:
+                        # If template is a modified (e.g. deprotonated amide in /A:463 of 6OF8)
+                        # the the "gaff_type" might actually be an AMBER type, so apply mapping
+                        gaff_type = amber_to_gaff.get(cx_atom.gaff_type, cx_atom.gaff_type)
 
                 #if adjust_gaff_type:
                 #    gaff_type = 'DNA-' + gaff_type
@@ -230,6 +291,8 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
 
         forcefield.registerResidueTemplate(template)
     system = forcefield.createSystem(top, nonbondedCutoff=1*nanometer, constraints=HBonds)
+    for fi in fixed_indices:
+        system.setParticleMass(fi, 0.0)
     integrator = make_integrator()
     from chimerax.atomic import Atoms
     cx_atoms = Atoms(reordered_atoms)
@@ -278,7 +341,7 @@ def _minimize(session, structure, live_updates, log_energy, max_steps):
         for q in context.getState(getPositions=True).getPositions()])
     final_crds = numpy.reshape(final_crds, (-1,3))
     cx_atoms.coords = final_crds[filter]
-    session.logger.status("Minimization complete")
+    session.logger.status("Minimization complete", log=True)
 
 def make_integrator():
     from openmm import LangevinIntegrator
@@ -287,10 +350,10 @@ def make_integrator():
 
 def register_command(logger):
     from chimerax.core.commands import CmdDesc, register, Or, EmptyArg, EnumOf, BoolArg, PositiveIntArg
-    from chimerax.atomic import AtomicStructureArg
+    from chimerax.atomic import AtomsArg
     from chimerax.dock_prep import get_param_info
     desc = CmdDesc(
-        required = [('structure', Or(AtomicStructureArg, EmptyArg))],
+        required = [('atoms', Or(AtomsArg, EmptyArg))],
         keyword = [
             ('dock_prep', BoolArg),
             ('live_updates', BoolArg),

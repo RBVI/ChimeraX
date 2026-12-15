@@ -94,9 +94,12 @@ def write_zip_file(runs_directory, zip_data):
     job_id = basename(zip_path).removeprefix('openfold_job_').removesuffix('.zip')
     return zip_path, job_id
 
-def make_zip_file_from_directory(folder_path, zip_path):
+def make_zip_file_from_directory(folder_path, zip_path, include_top_dir = False):
     # Get the root directory length for relative paths
     root_len = len(folder_path) + 1
+    if include_top_dir:
+        from os.path import dirname
+        root_len = len(dirname(folder_path)) + 1
     from os.path import join
     import zipfile, os
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
@@ -278,6 +281,10 @@ def predict_on_server(run_dir, host = None, port = 30173):
     except ConnectionRefusedError:
         from chimerax.core.errors import UserError
         raise UserError(f'Could not connect to {host}:{port}, connection refused')
+    except Exception as e:
+        from chimerax.core.errors import UserError
+        raise UserError(f'Could not send job to {host}:{port}. {str(e)}')
+        
     if msg.startswith(b'Job id: '):
         job_id = msg[8:].decode('utf-8')
         print(f'Server {host}:{port} queued job {job_id}')
@@ -509,8 +516,8 @@ def _start_server():
     p.add_argument('--port', type = int, default = 30173,
                    help = 'Port number for connecting to server.  Default 30173.')
     from os.path import expanduser
-    p.add_argument('--openfold_exe', default = expanduser('~/openfold3/bin/run_openfold'),
-                   help = 'Path to the openfold executable.  Default is ~/openfold3/bin/run_openfold')
+    p.add_argument('--openfold_exe', default = expanduser('~/openfold3_0.5.1/bin/run_openfold'),
+                   help = 'Path to the openfold executable.  Default is ~/openfold3_0.5.1/bin/run_openfold')
     p.add_argument('--jobs_directory', default = expanduser('~/openfold_server_jobs'),
                    help = 'Directory where to place prediction job zip files and directories.  The directory will be created if it does not exist.  A log file openfold_server_log will also be created in this directory.  Default is ~/openfold_server_jobs')
     p.add_argument('--cpu', action = 'store_true', default = False,

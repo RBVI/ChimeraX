@@ -67,21 +67,26 @@ class GraphicsWindow(QWindow):
         from chimerax.graphics import remember_current_opengl_context, restore_current_opengl_context
         cc = remember_current_opengl_context()
         try:
-            mc = r.make_current()
+            success = r.make_current()
+            if not success:
+                msg = 'Could not activate the OpenGL graphics context.  This is usually a problem with the system graphics driver, and the only way to remedy it is to update the graphics driver. ChimeraX will probably not function correctly with the current graphics driver.'
+                log.error(msg)
         except (OpenGLVersionError, OpenGLError) as e:
-            mc = False
+            success = False
             log.error(str(e))
             self.session.update_loop.block_redraw()	# Avoid further opengl errors
-        if mc:
+        if success:
             e = r.check_for_opengl_errors()
             if e:
                 msg = 'There was an OpenGL graphics error while starting up.  This is usually a problem with the system graphics driver, and the only way to remedy it is to update the graphics driver. ChimeraX will probably not function correctly with the current graphics driver.'
                 msg += '\n\n\t"%s"' % e
                 log.error(msg)
+                success = False
 
             self._check_for_bad_intel_driver()
 
         restore_current_opengl_context(cc)
+        return success
 
     def _check_for_bad_intel_driver(self):
         import sys
@@ -112,17 +117,19 @@ class GraphicsWindow(QWindow):
                 self.session.logger.warning(msg)
 
     def handle_drag_and_drop(self, event):
-        from Qt.QtCore import QEvent
-        t = event.type()
         ui = self.session.ui
         if hasattr(ui, 'main_window'):
             mw = ui.main_window
-            if t == QEvent.Type.DragEnter:
+            from Qt.QtGui import QDragEnterEvent, QDropEvent
+            if isinstance(event, QDragEnterEvent):
                 mw.dragEnterEvent(event)
                 return True
-            elif t == QEvent.Type.Drop:
-                mw.dropEvent(event)
-                return True
+            elif isinstance(event, QDropEvent):
+                from Qt.QtCore import QEvent
+                if event.type() == QEvent.Type.Drop:
+                    mw.dropEvent(event)
+                    return True
+        return False
 
     # Override QWindow size(), width() and height() to use widget values.
     # In Qt 5.12.9 QWindow reports values that are half the correct size

@@ -23,11 +23,13 @@
 # === UCSF ChimeraX Copyright ===
 
 from chimerax.core.errors import LimitationError, UserError
-import pyKVFinder
 
 def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, box_origin=None, box_pad=2,
         grid_spacing=0.6, include_atoms=None, probe_in=1.4, probe_out=4.0, removal_distance=2.4,
         show_box=True, show_tool=True, surface_type='SES', replace=True, volume_cutoff=5.0):
+    from .prep import prep_input, check_pyKVFinder
+    check_pyKVFinder(session.logger)
+    import pyKVFinder
     if [box_origin, box_extent].count(None) == 1:
         raise UserError("Must specify both 'boxOrigin' and 'boxExtent' or neither")
     if box_atoms is not None:
@@ -54,7 +56,6 @@ def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, b
     if structures is None:
         structures = all_atomic_structures(session)
     show_tool = show_tool and session.ui.is_gui
-    from .prep import prep_input
     from chimerax.atomic.struct_edit import add_atom
     import numpy
     return_values = []
@@ -63,9 +64,10 @@ def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, b
     for s in structures:
         session.logger.status("Find Cavities for %s: preparing KVFinder input" % s)
         insert_codes = s.residues.insertion_codes
+        has_insert_codes = False
         if len(insert_codes[insert_codes != '']) > 0:
-            session.logger.warning("%s contains residue insertion codes; KVFinder may not work correctly"
-                % s)
+            has_insert_codes = True
+            session.logger.warning("%s contains residue insertion codes; KVFinder may not work correctly" % s)
         if replace:
             for child in s.child_models():
                 if child.name == cavity_box_name:
@@ -79,17 +81,35 @@ def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, b
         num_cavities, cavity_matrix = pyKVFinder.detect(struct_input, vertices, grid_spacing,
             probe_in, probe_out, removal_distance, volume_cutoff, None, 5.0, box_origin is not None,
             surface_type, None, False)
+        insert_code_problem = False
         for ignore_backbone in [True, False]:
-            contact_res_info = pyKVFinder.grid.constitutional(cavity_matrix, struct_input, vertices,
-                grid_spacing, probe_in, ignore_backbone)
+            # Avoid unneeded function call, as recommended by pyKVFinder authors
+            # https://github.com/LBC-LNBio/pyKVFinder/issues/207
+            if num_cavities > 0:
+                contact_res_info = pyKVFinder.grid.constitutional(cavity_matrix, struct_input, vertices,
+                    grid_spacing, probe_in, ignore_backbone)
+            else:
+                contact_res_info = {}
             processed_res_info = {}
-            for cav_id, res_info in contact_res_info.items():
-                processed_res_info[cav_id] = Residues([s.find_residue(cid, int(pos))
-                    for pos, cid, name in res_info])
+            try:
+                for cav_id, res_info in contact_res_info.items():
+                    processed_res_info[cav_id] = Residues([s.find_residue(cid, int(pos))
+                        for pos, cid, name in res_info])
+            except AttributeError as e:
+                if "_c_pointer" in str(e):
+                    insert_code_problem = True
+                    session.logger.error("Find Cavities / kvfinder could not process %s due to the presence"
+                        " of residue insertion codes.  You may be able to get Find Cavities / kvfinder"
+                        " to work by renumbering the residues with the command 'renumber %s relative false'"
+                        " and then trying again." % (s, s.atomspec))
+                    break
+                raise
             if ignore_backbone:
                 non_backbone_contacting = processed_res_info
             else:
                 contacting = processed_res_info
+        if insert_code_problem:
+            continue
 
         placement = None
         if replace:
@@ -174,7 +194,7 @@ def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, b
                         continue
                     z = origin[2] + zi * grid_spacing
                     cav_s, r, rgba = model_lookup[val]
-                    a = add_atom("Z%d" % cav_s.num_atoms, "He", r, numpy.array((x,y,z)))
+                    a = add_atom(_cav_point_name(cav_s.num_atoms), "He", r, numpy.array((x,y,z)))
                     a.kvfinder_depth = depth
         for cav_s, r, rgba in model_lookup.values():
             cav_s.overall_color = [255.0 * c for c in rgba]
@@ -229,6 +249,29 @@ def cmd_kvfinder(session, structures=None, *, box_atoms=None, box_extent=None, b
         session.logger.status("Find Cavities for %s: done" % s)
 
     return return_values
+
+def _cav_point_name(num_atoms):
+    # try to do better job of fitting "atom" name uniquely into 4 columns so it works better in PDB format
+    leading = 'Z'
+    while True:
+        cur_num = num_atoms
+        suffix = ''
+        while len(suffix) < 4:
+            digit = cur_num % 36
+            if digit < 10:
+                char = chr(ord('0') + digit)
+            else:
+                char = chr(ord('A') + digit - 10)
+            suffix = char + suffix
+            cur_num = cur_num // 36
+            if cur_num == 0:
+                break
+        if len(suffix) < 4:
+            return leading + suffix
+        if leading == 'A':
+            return 'ZZZZ'
+        leading = chr(ord(leading) - 1)
+
 
 def register_command(command_name, logger):
     from chimerax.core.commands import CmdDesc, register, Or, EmptyArg, Float3Arg, FloatArg, EnumOf, BoolArg

@@ -218,8 +218,11 @@ A user can quit from ChimeraX while the server job is
 still running, then retrieve the results later
 (after restarting ChimeraX) using the 
 <a href="#history"><b>Boltz History</b></a>. 
-</li><li><b>Boltz install location</b> &ndash; the folder containing
-a virtual Python environment in which Boltz is installed
+If the host name is left blank then a zip file will be created with Boltz
+input files including MSAs and a yaml input that uses the MSA
+(see the <a href="../commands/boltz.html#predict">msaOnly and zipArchive options</a> of the boltz predict command).
+This can be copied to run on a cluster that does not have internet access.
+</li><li><b>Boltz install location</b> &ndash; the folder where Boltz is installed
 </li></ul>
 <p>
 Clicking <b>Save default options</b> saves the current option settings as
@@ -245,7 +248,11 @@ in the <a href="helpviewer.html"><b>Help Viewer</b></a>
 <a name="confidence"></a>
 When first opened, the predicted structures are colored by 
 the pLDDT confidence measure
-(same as <a href="https://alphafold.ebi.ac.uk/faq#faq-12" target="_blank">for AlphaFold</a> models) in the B-factor field:
+(same as <a href="https://alphafold.ebi.ac.uk/faq#faq-12" 
+target="_blank">for AlphaFold</a> models) in the B-factor field.
+ChimeraX uses the following scheme, which is different
+than the EBI AlphaFold coloring
+(<a href="../alphafold-colors.html">coloring details...</a>):
 </p>
    <ul>
      <li>100
@@ -526,6 +533,6 @@ polymers.
 
 <hr>
 <address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
-February 2026</address>
+June 2026</address>
 
 </body></html>

@@ -24,6 +24,8 @@
 
 def boltz_install(session, directory = None, download_model_weights_and_ccd = True,
                   branch = 'chimerax_boltz22', wait = None):
+    _check_if_operating_system_supported()
+
     if directory is None:
         from os.path import expanduser
         directory = expanduser('~/boltz22')
@@ -36,11 +38,6 @@ def boltz_install(session, directory = None, download_model_weights_and_ccd = Tr
             from chimerax.core.errors import UserError
             raise UserError(f'You must install Boltz into a new or empty directory.  The directory {directory} already exists and is not empty.')
 
-    import platform
-    if platform.system() == 'Darwin' and platform.machine() == 'x86_64':
-        from chimerax.core.errors import UserError
-        raise UserError('Boltz requires newer Torch versions that are not available on Intel Macs.')
-
     if wait is None:
         wait = False if session.ui.is_gui else True
 
@@ -48,6 +45,34 @@ def boltz_install(session, directory = None, download_model_weights_and_ccd = Tr
                       branch = branch, wait = wait)
     return ib
             
+# ------------------------------------------------------------------------------
+#
+def _check_if_operating_system_supported():
+    import platform
+    if platform.system() == 'Darwin' and platform.machine() == 'x86_64':
+        from chimerax.core.errors import UserError
+        raise UserError('Boltz cannot be installed on Intel Macs.  Boltz requires newer Torch versions that are not available on Intel Macs.')
+
+    if _is_windows_10_or_older():
+        from chimerax.core.errors import UserError
+        raise UserError('Boltz cannot be installed on Windows 10 or older versions of Windows.  Boltz attempts to write chemical component files such as AUX.pkl and PRN.pkl which cannot be created on Windows 10 because AUX and PRN were reserved special devices in MSDOS in the 1980s.  Windows 11 allows creating the needed files.')
+
+# ------------------------------------------------------------------------------
+#
+def _is_windows_10_or_older():
+    from sys import platform
+    if platform == 'win32':
+        import winreg
+        registry_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, registry_path, 0, winreg.KEY_READ) as key:
+                build_number = int(winreg.QueryValueEx(key, "CurrentBuild")[0])
+                if build_number < 22000:
+                    return True
+        except Exception:
+            pass
+    return False
+
 # ------------------------------------------------------------------------------
 #
 class InstallBoltz:
@@ -63,12 +88,70 @@ class InstallBoltz:
         self.finished_callback = None
         self.success = None
 
-        if self._create_boltz_virtual_environment(directory):
+        #python_install_success = self._create_boltz_virtual_environment(directory)
+        python_install_success = self._install_python_for_boltz(directory)
+        if python_install_success:
             self._install_boltz()
         else:
             success = False
 
     # ------------------------------------------------------------------------------
+    #
+    def _install_python_for_boltz(self, directory):
+        import os
+        os.makedirs(directory, exist_ok=True)
+
+        url = self._astral_python_url()
+
+        import requests
+        with requests.get(url, stream=True) as response:
+            response.raise_for_status()  # Check for HTTP errors
+
+            def strip_python_prefix(member, dest_path):
+                # Remove prefix if it exists
+                member.name = member.name.removeprefix("python/")
+                return member if member.name else None
+
+            import tarfile
+            with tarfile.open(fileobj=response.raw, mode="r|*") as tar:
+                tar.extractall(path=directory, filter=strip_python_prefix)
+
+        logger = self._session.logger
+        logger.info(f'Successfully created Boltz Python environment {directory}.')
+
+        return True
+    
+    # ------------------------------------------------------------------------------
+    #
+    def _astral_python_url(self):
+        astral_download_url = 'https://github.com/astral-sh/python-build-standalone/releases/download/'
+
+        platform_urls = {
+            ('darwin', 'arm64'): '20260623/cpython-3.11.15+20260623-aarch64-apple-darwin-install_only.tar.gz',
+            ('darwin', 'x86_64'): '20260623/cpython-3.11.15+20260623-x86_64-apple-darwin-install_only.tar.gz',
+            ('linux', 'x86_64'): '20260623/cpython-3.11.15+20260623-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz',
+            ('linux', 'aarch64'): '20260623/cpython-3.11.15+20260623-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz',
+            ('win32','AMD64'): '20260623/cpython-3.11.15+20260623-x86_64-pc-windows-msvc-install_only_stripped.tar.gz',
+            ('win32', 'ARM64'): '20260623/cpython-3.11.15+20260623-aarch64-pc-windows-msvc-install_only_stripped.tar.gz'
+        }
+        
+        from sys import platform
+        from platform import machine
+        purl = platform_urls.get((platform, machine()))
+
+        if purl is None:
+            platforms = ', '.join(f'{platform} / {arch}'for platform, arch in platform_urls.keys())
+            from chimerax.core.errors import UserError
+            raise UserError(f'Boltz installation cannot find Python for platform "{platform} / {machine()}".  Available platforms {platforms}')
+
+        url = astral_download_url + purl
+        return url
+    
+    # ------------------------------------------------------------------------------
+    # We no longer use the ChimeraX Python for running Boltz.
+    # Instead we install a dedicate Boltz Python using _install_python_for_boltz().
+    # This chagne was made because ChimeraX updated to Python 3.14 and the
+    # official Boltz distribution requires Python < 3.13.  ChimeraX ticket #20576
     #
     def _create_boltz_virtual_environment(self, directory):
         # Create Python virtual environment using ChimeraX Python as base for installing Boltz.
@@ -99,7 +182,7 @@ class InstallBoltz:
     # ------------------------------------------------------------------------------
     #
     def _install_boltz(self):
-        if self._need_cuda_torch_on_windows():
+        if self._need_cuda_torch():
             # The standard PyPi torch is cpu only, so get cuda-enabled torch from pytorch.org.
             self._pip_install_cuda_torch()
         else:
@@ -107,7 +190,7 @@ class InstallBoltz:
 
     # ------------------------------------------------------------------------------
     #
-    def _need_cuda_torch_on_windows(self):
+    def _need_cuda_torch(self):
         return have_nvidia_driver()
 
     # ------------------------------------------------------------------------------
@@ -305,10 +388,14 @@ def _no_subprocess_window():
 # ------------------------------------------------------------------------------
 #
 def find_executable(venv_directory, exe_name):
-    from os.path import join
+    from os.path import join, exists
     from sys import platform
     if platform == 'win32':
+        # Python venv executable location.
         exe = join(venv_directory, 'Scripts', exe_name + '.exe')
+        if not exists(exe):
+            # Astral Python executable location
+            exe = join(venv_directory, exe_name + '.exe')
     else:
         exe = join(venv_directory, 'bin', exe_name)
     return exe

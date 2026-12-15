@@ -10,9 +10,9 @@ description = "Analysis and visualization of molecular structures and 3D microsc
 classifiers = [
   'Development Status :: 3 - Alpha',
   'Intended Audience :: Science/Research',
-  'Programming Language :: Python :: 3.11',
+  'Programming Language :: Python :: 3.14',
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dynamic = ["version"]
 
 [project.urls]
@@ -24,109 +24,103 @@ file = "README.md"
 
 [project.optional-dependencies]
 gui = [
-  "openvr==1.26.701",
+  "pynmrstar==3.6.2",
+  "openvr==2.12.1401",
   "PyOpenGL==3.1.10",
   "PyOpenGL-accelerate==3.1.10",
-  # PyQt handled in prereqs/PyQt"
-  # sip handled in prereqs/PyQt
-  #PySide6==6.10.1
-  #shiboken6==6.10.1
-  "qtconsole==5.7.0",
+  "PySide6==6.11.2",
+  "shiboken6==6.11.2",
+  "qtconsole==5.7.2",
   "qtshim==1.2.2",
-  # Used by the DICOM bundle for a double-ended QSlider"
-  "superqt==0.7.6",
+  "superqt==0.8.1",
   "tinyarray==1.2.5",
-  "webcolors==24.11.1",
-  "wheel-filename==1.4.2",
+  "webcolors==25.10.0",
+  "wheel-filename==2.1.0",
   #
   # Documentation
   #
   "blockdiag==3.0.0",
-  "docutils==0.21.2",
+  "docutils==0.22",  # Sphinx requires 0.22
   "Jinja2==3.1.6",
-  "Pygments==2.18.0",
-  "Sphinx==9.0.4",
+  "Pygments==2.20.0",
+  "Sphinx==9.1.0",
   "sphinxcontrib-blockdiag==3.0.0",
-  "sphinx_autodoc_typehints==3.6.1",
+  "sphinx_autodoc_typehints==3.13.0",
   "pydata-sphinx-theme",
   #
   # Windows
   #
-  "pywin32==311; sys_platform == 'win32'",
+  "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
-  "comtypes==1.4.11; sys_platform == 'win32'",
+  "comtypes==1.4.16; sys_platform == 'win32'",
   #
   # Linux
   #
   "distro==1.9.0; sys_platform == 'linux'",
 ]
 wheel = [
-  "aiohttp==3.13.4",
+  "aiohttp==3.14.4",
   "appdirs==1.4.4",
-  "beautifulsoup4==4.13.5",
+  "beautifulsoup4==4.15.0",
   "colorama==0.4.6",
-  "Cython==3.2.4",
-  "filelock==3.19.1",
+  "Cython==3.2.9",
+  "filelock==4.2.4",
   "grako==3.16.5",
   "html2text==2025.4.15",
   "ihm==2.2",
-  "imagecodecs==2024.6.1",
+  "imagecodecs==2026.6.26",
   # if ipython updated, make sure autocompletion still works (e.g. "mi<tab>" becomes min) and if not then
   # try a newer version of jedi
-  "ipykernel==7.1.0",
-  "ipython==9.9.0",
+  "ipykernel==7.3.0",
+  "ipython==9.14.1",
   # the version of jedi that works with ipython
-  "jedi==0.19.2",
-  "jupyter-client==8.8.0",
-  "lxml==6.0.2",
+  "jedi==0.20.0",
+  "jupyter-client==8.9.1",
+  "lxml==6.1.1",
   # lz4 4.4.4 has problems decompressing what it encoded, ticket #18140
-  "lz4==4.3.2",
-  "matplotlib==3.10.7",
-  "mcp==1.18.0",
-  "msgpack==1.1.1",
-  "nibabel == 5.2.0",
-  "netCDF4==1.6.5",
+  "lz4==4.4.5",
+  "matplotlib==3.11.2",
+  "mcp==1.30.0",
+  "msgpack==1.2.3",
+  "netCDF4==1.7.4",
   "networkx==3.3",
-  "numpy==1.26.4",
+  "numpy==2.4.6",
   # if the OpenMM version changes, the patches in prereqs/pips need to be updated
   "openmm==8.4.0 ; platform_machine != 'aarch64'",
   "openmm-cuda-12==8.4.0 ; ((sys_platform == 'win32') or (sys_platform == 'linux')) and (platform_machine != 'aarch64')",
-  "packaging==25.0",
+  "packaging==26.3",
   # as per Tristan's request in ticket #3055"
-  "ParmEd==4.2.2",
+  "ParmEd==4.3.1",
   "pep517==0.13.1",
   # optional package to prevent warning in Python shell [#16571]
   "pickleshare==0.7.5",
-  "Pillow==11.3.0",
+  "Pillow==13.0.0",
   "pkginfo==1.12.1.2",
-  "psutil==7.0.0",
-  "pybind11==3.0.1",
+  "psutil==7.2.2",
+  "pybind11==3.0.4",
   "pycollada==0.8",
-  "pydicom==2.4.4",
-  "pynrrd==1.0.0",
-  "pyopenxr==1.1.4501",
-  "tcia_utils==3.2.1",
+  "pyopenxr==1.1.4902",
   "python-dateutil==2.9.0.post0",
-  "requests==2.32.5",
+  "requests==2.34.2",
   # Macs download scipy wheels directly, adjust the names in prereqs/pips accordingly
   # if you upgrade this
-  "scipy==1.14.0",
+  "scipy==1.18.0",
   "six==1.17.0",
   "sortedcontainers==2.4.0",
-  "tables==3.10.2",
-  "tifffile==2025.3.13",
-  "webcolors==24.11.1",
-  "wheel-filename==1.4.2",
+  "tables==3.11.1",
+  "tifffile==2026.7.14",
+  "webcolors==25.10.0",
+  "wheel-filename==2.1.0",
   "blockdiag==3.0.0",
-  "docutils==0.21.2",
+  "docutils==0.22",
   "Jinja2==3.1.6",
-  "Pygments==2.18.0",
+  "Pygments==2.20.0",
   #
   # Windows
   #
-  "pywin32==311; sys_platform == 'win32'",
+  "pywin32==312; sys_platform == 'win32'",
   "WMI==1.5.1; sys_platform == 'win32'",
-  "comtypes==1.4.11; sys_platform == 'win32'",
+  "comtypes==1.4.16; sys_platform == 'win32'",
   #
   # Linux
   #
@@ -134,9 +128,9 @@ wheel = [
   #
   # Indirect dependencies listed here to pin the version number
   #
-  "traitlets==5.14.3",
+  "traitlets==5.15.1",
 ]
-dev = ["line_profiler==5.0.0", "markdown==3.8.2"]
+dev = ["line_profiler==5.0.2", "markdown==3.10.2"]
 test = ["pytest", "pytest-cov", "coverage"]
 
 [tool.setuptools.dynamic]
@@ -187,6 +181,28 @@ version = { attr = "chimerax.core.__version__" }
 include = ["src"]
 exclude = ["ChimeraX.app/**"]
 ignore = ["src/bundles/**/build"]
+
+[tool.ruff]
+target-version = "py314"
+force-exclude = true
+extend-exclude = [
+  "ChimeraX.app", "wheel", "prereqs", "docs", "src/bundles/core/toolshed/unused",
+  # Colab scripts contain IPython shell syntax and are not Python modules.
+  "src/bundles/alphafold/src/colabfold_predict.py",
+  "src/bundles/alphafold/src/colabfold_predict_test.py",
+  "src/bundles/alphafold/src/alphafold21_predict_colab.py",
+  "src/bundles/alphafold/src/alphafold22_predict_colab.py",
+  "src/bundles/alphafold/src/alphafold_predict_colab.py",
+]
+
+[tool.ruff.lint]
+# Correctness only; formatting remains governed by the existing YAPF settings.
+select = ["E9", "F63", "F7", "F82", "B006", "B023"]
+
+# These are fragments assembled into a script, not standalone modules.
+[tool.ruff.lint.per-file-ignores]
+"src/bundles/modeller/src/script_head.py" = ["F821"]
+"src/bundles/modeller/src/script_tail.py" = ["F821"]
 
 [tool.yapf]
 # All changes must be PEP8 compatible
@@ -251,7 +267,6 @@ testpaths = [
   "src/bundles/crystal/tests",
   "src/bundles/crystal_contacts/tests",
   "src/bundles/data_formats/tests",
-  "src/bundles/dicom/tests",
   "src/bundles/dist_monitor/tests",
   "src/bundles/dock_prep/tests",
   "src/bundles/dssp/tests",
@@ -289,7 +304,6 @@ testpaths = [
   "src/bundles/match_maker/tests",
   "src/bundles/mcopy/tests",
   "src/bundles/md_crds/tests",
-  "src/bundles/medical_toolbar/tests",
   "src/bundles/meeting/tests",
   "src/bundles/mlp/tests",
   "src/bundles/model_series/tests",
@@ -306,8 +320,6 @@ testpaths = [
   "src/bundles/mutation_scores/tests",
   "src/bundles/nmrstar/tests",
   "src/bundles/neuron/tests",
-  "src/bundles/nifti/tests",
-  "src/bundles/nrrd/tests",
   "src/bundles/nucleotides/tests",
   "src/bundles/open_command/tests",
   "src/bundles/orthopick/tests",

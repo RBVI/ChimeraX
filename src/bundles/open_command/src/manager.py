@@ -119,7 +119,7 @@ class OpenManager(ProviderManager):
                     # Throwing an error completely fouls up ChimeraX, so only issue a warning
                     # despite this theoretically being an error, since it could be because of
                     # a bad cache file, or a bad version of a bundle on the Toolshed
-                    raise logger.warning("Database-fetch provider '%s' in bundle %s specified"
+                    logger.warning("Database-fetch provider '%s' in bundle %s specified"
                         " unknown data format '%s'" % (ui_name, bundle_name, format_name))
                 return
             if name in self._fetchers and format_name in self._fetchers[name]:
@@ -200,6 +200,8 @@ class OpenManager(ProviderManager):
         except NoOpenerError:
             # fetch-only type (e.g. cellPACK)
             args = {}
+            if not self._fetchers[database_name][format_name].bundle_info.installed:
+                raise OpenerNotInstalledError("Opener for format '%s' is not installed" % format_name)
         args.update(provider_info.bundle_info.run_provider(self.session,
             database_name.lower(), self).fetch_args)
         return args

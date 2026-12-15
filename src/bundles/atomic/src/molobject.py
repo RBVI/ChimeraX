@@ -22,6 +22,7 @@
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
 
+from contextlib import contextmanager
 from chimerax.core.state import State, StateManager
 from numpy import uint8, int32, uint32, float64, float32, byte
 npy_bool = bool
@@ -834,9 +835,9 @@ class Sequence(State):
         from chimerax.core.triggerset import TriggerSet
         self.triggers = TriggerSet()
         self.triggers.add_trigger('rename')
-        f = c_function('set_sequence_py_instance', args = (ctypes.c_void_p, ctypes.py_object))
         if seq_pointer:
             set_c_pointer(self, seq_pointer)
+            f = c_function('set_sequence_py_instance', args = (ctypes.c_void_p, ctypes.py_object))
             f(self._c_pointer, self)
             return # name/characters already exists; don't set
         seq_pointer = c_function('sequence_new',
@@ -1129,10 +1130,10 @@ class StructureSeq(Sequence):
         return s_exist[0] < o_exist[0]
 
     chain_id = c_property('sseq_chain_id', string)
-    '''Chain identifier. Read only string.'''
+    '''Chain identifier (string).'''
     # characters read-only in StructureSeq/Chain (use bulk_set)
     characters = c_property('sequence_characters', string, doc=
-        "Supported API. A string representing the contents of the sequence. Read only.")
+        "Supported API. A string representing the contents of the sequence.")
     description = c_property('sseq_description', string, doc="description derived from PDB/mmCIF"
         " info and set by AtomicStructure constructor")
     existing_residues = c_property('sseq_residues', cptr, 'num_residues', astype = convert.non_null_residues, read_only = True)
@@ -1447,6 +1448,8 @@ class Chain(StructureSeq):
 
     @staticmethod
     def restore_snapshot(session, data):
+        if data['structure'] is None:
+            return StructureSeq.restore_snapshot(session, data['StructureSeq'])
         ptr = data['structure'].session_id_to_chain(data['ses_id'])
         chain = Chain.c_ptr_to_existing_py_inst(ptr)
         if not chain:
@@ -1470,6 +1473,11 @@ class Chain(StructureSeq):
         return struct_string + chain_str
 
     def take_snapshot(self, session, flags):
+        if self.structure is None:
+            return {
+                'structure': None,
+                'StructureSeq': StructureSeq.take_snapshot(self, session, flags)
+            }
         data = {
             'description': self.description,
             'ses_id': self.structure.session_chain_to_id(self._c_pointer),
@@ -1680,7 +1688,6 @@ class StructureData:
     worm_ribbon = c_property('structure_worm_ribbon', npy_bool,
         doc = "Show ribbon as a 'worm'. Boolean.")
 
-    from contextlib import contextmanager
     @contextmanager
     def suppress_coordset_change_notifications(self):
         """Suppress coordinate set change notifications while the code body runs.

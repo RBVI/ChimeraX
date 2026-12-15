@@ -98,6 +98,7 @@ class UI(QApplication):
         self._fatal_error_log_file = None
         self._force_float_count = 0
         self.session = session
+        self.color_scheme = None
 
         from .settings import UI_Settings
         self.settings = UI_Settings(session, "ui")
@@ -118,6 +119,14 @@ class UI(QApplication):
         redirect_stdio_to_logger(self.session.logger)
         self.redirect_qt_messages()
 
+        # Prevent QtWebEngine from looking inside Google Chrome app for widevinecdm.dylib
+        # since this generates a scary warning on macOS 27 about ChimeraX accessing other apps' data.
+        # ChimeraX ticket #21111
+        from sys import platform
+        if platform == 'darwin':
+            import os
+            os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--widevine-path=/dev/null'
+
         from chimerax import app_dirs as ad
         QApplication.__init__(self, [ad.appname])
         import sys
@@ -125,25 +134,8 @@ class UI(QApplication):
         from Qt.QtCore import Qt
         if sys.platform == 'win32':
             self.setStyle('Fusion')
-        self.fixed_color_scheme = color_scheme
-        if color_scheme is None:
-            if self.styleHints().colorScheme() == Qt.ColorScheme.Dark:
-                color_scheme = 'dark'
-            else:
-                color_scheme = 'light'
-            self.styleHints().colorSchemeChanged.connect(self._update_color_scheme)
-        elif color_scheme == 'dark':
-            self.styleHints().setColorScheme(Qt.ColorScheme.Dark)
-            if self.styleHints().colorScheme() != Qt.ColorScheme.Dark:
-                self.session.logger.warning("Unable to set dark mode")
-                color_scheme = 'light'
-        else:
-            self.styleHints().setColorScheme(Qt.ColorScheme.Light)
-        from sys import platform
-        if platform == 'linux':
-            self._set_linux_palette(color_scheme)
-        self.color_scheme = color_scheme
-        set_default_color_scheme(self.color_scheme)
+        self.set_color_scheme(color_scheme, first_time=True)
+        self.styleHints().colorSchemeChanged.connect(self._update_color_scheme)
 
         self._keystroke_sinks = []
         self._key_callbacks = {}	# Maps Qt key number to callback func(session, key_num).
@@ -224,7 +216,7 @@ class UI(QApplication):
                 self._set_linux_palette(new_scheme)
             sbar = self.main_window._status_bar
             sbar.set_colors()
-            msg = f"Desktop color scheme is {new_scheme}"
+            msg = f'Window color scheme is now "{new_scheme}"'
             self.session.logger.status(msg)
             print(msg)  # cause log to redraw with new color scheme
             if hasattr(self.main_window, 'fh'):
@@ -234,6 +226,31 @@ class UI(QApplication):
                 # HTML widgets need to wait
                 self.thread_safe(fh.update_html, post_event=True)
             self.thread_safe(self.triggers.activate_trigger, 'color scheme changed', None, post_event=True)
+
+    def set_color_scheme(self, color_scheme, first_time=False):
+        if color_scheme == "system":
+            color_scheme = None
+        if color_scheme is None:
+            self.color_scheme = None
+            self.styleHints().setColorScheme(Qt.ColorScheme.Unknown)
+            if self.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+                color_scheme = 'dark'
+            else:
+                color_scheme = 'light'
+        else:
+            if color_scheme == 'light':
+                self.styleHints().setColorScheme(Qt.ColorScheme.Light)
+            else:
+                self.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+                if self.styleHints().colorScheme() != Qt.ColorScheme.Dark:
+                    self.session.logger.warning("Unable to set dark mode")
+                    color_scheme = 'light'
+        from sys import platform
+        if platform == 'linux':
+            self._set_linux_palette(color_scheme)
+        self.color_scheme = color_scheme
+        set_default_color_scheme(self.color_scheme)
+
 
     def _screen_added(self):
         self._block_redraw_during_screen_change()
@@ -290,6 +307,8 @@ class UI(QApplication):
                     'Path override failed for key base::DIR_APP_DICTIONARIES',  # Qt 6.6.3
                     'Already setting window visible!', # Qt 6.6.3
                     'Compositor returned null texture', # Qt 6.6.3
+                    'GBM is not supported', # Qt 6.10.2
+                    'GPUInfo not initialized on GpuInfoUpdate', # Qt 6.11.2
                     )):
                 return	# Supress Qt warnings
             if 'QWindowsWindow::setDarkBorderToWindow' in msg_string:
@@ -379,10 +398,22 @@ class UI(QApplication):
                 # So remember file and startup script will open it when ready.
                 self._files_to_open.append(event.file())
             else:
-                try:
-                    _open_dropped_file(self.session, event.file())
-                except Exception as e:
-                    self.session.logger.warning('Failed opening file %s:\n%s' % (event.file(), str(e)))
+                # it seems that modern versions of MacOS prepend the current directory to the
+                # QFileOpenEvent's file() value for files opening from the command line, so check
+                # for that
+                import os
+                cwd = os.getcwd() + os.sep
+                in_bad_drop_events = False
+                if event.file().startswith(cwd):
+                    rem = event.file()[len(cwd):]
+                    if rem in self._bad_drop_events:
+                        self._bad_drop_events.remove(rem)
+                        in_bad_drop_events = True
+                if not in_bad_drop_events:
+                    try:
+                        _open_dropped_file(self.session, event.file())
+                    except Exception as e:
+                        self.session.logger.warning('Failed opening file %s:\n%s' % (event.file(), str(e)))
             return True
         return QApplication.event(self, event)
 
@@ -685,6 +716,7 @@ class MainWindow(QMainWindow, PlainTextLog):
 
         self._build_status()
         self._populate_menus(session)
+        self.tool_layout = session.ui.settings.tool_layout
 
         # set icon for About dialog
         from chimerax import app_dirs as ad, app_data_dir
@@ -1148,6 +1180,29 @@ class MainWindow(QMainWindow, PlainTextLog):
         if sbar:
             sbar.status(msg, color, secondary)
 
+    @property
+    def tool_layout(self):
+        if self.corner(Qt.Corner.TopLeftCorner) == Qt.DockWidgetArea.LeftDockWidgetArea:
+            return "full height"
+        return "full width"
+
+    @tool_layout.setter
+    def tool_layout(self, layout):
+        '''"full width": top/bottom docked tools span the window width.
+           "full height": left/right docked tools span the window height.
+        '''
+        if layout not in ToolLayoutOption.values:
+            raise ValueError("Unknown tool layout: %r" % layout)
+        full_height = layout == "full height"
+        left = Qt.DockWidgetArea.LeftDockWidgetArea if full_height else Qt.DockWidgetArea.TopDockWidgetArea
+        right = Qt.DockWidgetArea.RightDockWidgetArea if full_height else Qt.DockWidgetArea.TopDockWidgetArea
+        self.setCorner(Qt.Corner.TopLeftCorner, left)
+        self.setCorner(Qt.Corner.TopRightCorner, right)
+        if not full_height:
+            left = right = Qt.DockWidgetArea.BottomDockWidgetArea
+        self.setCorner(Qt.Corner.BottomLeftCorner, left)
+        self.setCorner(Qt.Corner.BottomRightCorner, right)
+
     def show_statusbar(self, show):
         self._status_bar.show(show)
 
@@ -1228,12 +1283,13 @@ class MainWindow(QMainWindow, PlainTextLog):
         sb.addPermanentWidget(rab)
         self.setStatusBar(sb)
 
-    def _dockability_change(self, tool_name, dockable):
+    def _dockability_change(self, tool_name, window_name, dockable):
         """Call back from 'ui dockable' command"""
         for ti, tool_windows in self.tool_instance_to_windows.items():
             if ti.tool_name == tool_name:
                 for win in tool_windows:
-                    win._mw_set_dockable(dockable)
+                    if window_name is None or win.title == window_name:
+                        win._mw_set_dockable(dockable)
 
     @property
     def settings_ui_widget(self):
@@ -1333,6 +1389,11 @@ class MainWindow(QMainWindow, PlainTextLog):
         self.add_settings_option("Window", ToolSideOption("Default tool side",
             settings.default_tool_window_side, None, attr_name="default_tool_window_side", settings=settings,
             balloon="Which side of main window that new tool windows appear on by default"))
+        self.add_settings_option("Window", ToolLayoutOption("Docked tool layout",
+            settings.tool_layout, lambda opt, *, mw=self: setattr(mw, 'tool_layout', opt.value),
+            attr_name="tool_layout", settings=settings,
+            balloon="Whether tools docked at the top/bottom of the main window span its full width,\n"
+            "or tools docked at the left/right span its full height"))
         from .options import BooleanOption
         self.add_settings_option("Window", BooleanOption("Tool windows start undocked",
             settings.auto_float_tools, None, attr_name="auto_float_tools", settings=settings,
@@ -2348,13 +2409,20 @@ class ToolWindow(StatusLogger):
         ui = self.session.ui
         settings =  ui.settings
         tool_name = self.tool_instance.tool_name
+        from .cmd import get_undockable_settings
+        undockable_settings = get_undockable_settings(settings)
         if settings.auto_float_tools and tool_name not in settings.autostart:
-            if tool_name not in settings.undockable:
-                settings.undockable = settings.undockable + [tool_name]
+            undockable_settings[tool_name] = { None: True }
         from Qt.QtCore import Qt
         self.default_allowed_areas = allowed_areas
-        if tool_name in settings.undockable:
-            allowed_areas = Qt.DockWidgetArea.NoDockWidgetArea
+        if tool_name in undockable_settings:
+            undockable_windows = undockable_settings[tool_name]
+            if isinstance(self, ChildToolWindow):
+                undockable = undockable_windows.get(self.title, undockable_windows[None])
+            else:
+                undockable = undockable_windows[None]
+            if undockable:
+                allowed_areas = Qt.DockWidgetArea.NoDockWidgetArea
         geometry = None
         if tool_name in settings.tool_positions['windows'] and isinstance(self, MainToolWindow):
             pos_info = settings.tool_positions['windows'][tool_name]
@@ -2502,6 +2570,12 @@ class ToolWindow(StatusLogger):
         # for the Python Shell retaining focus.
         from Qt.QtWidgets import QLineEdit, QComboBox, QAbstractSpinBox
         if self.tool_instance.tool_name == "Help Viewer":
+            return
+
+        # *Some* HtmlToolInstances let Shift (maybe others) escape, which switches focus to the
+        # command line [#20934], so don't forward from them
+        from .htmltool import HtmlToolInstance
+        if isinstance(self.tool_instance, HtmlToolInstance):
             return
 
         if isinstance(self.ui_area.focusWidget(), (QLineEdit, QComboBox, QAbstractSpinBox)):
@@ -2898,15 +2972,31 @@ def _show_context_menu(event, tool_instance, tool_window, fill_cb, autostartable
         undock_action = QAction("Undock")
         undock_action.triggered.connect(lambda *, dock_widget=memorable: dock_widget.setFloating(True))
         menu.addAction(undock_action)
-    undockable = ti.tool_name in session.ui.settings.undockable
-    dock_action = QAction("Dockable Tool")
-    dock_action.setCheckable(True)
-    dock_action.setChecked(not undockable)
-    from chimerax.core.commands import run, StringArg
-    dock_action.triggered.connect(
-        lambda checked, *, ses=session, run=run, tool_name=ti.tool_name:
-        run(ses, "ui dockable %s %s" % (("true" if checked else "false"),
-        StringArg.unparse(ti.tool_name))))
+    from .cmd import get_undockable_settings
+    undockable_settings = get_undockable_settings(session.ui.settings)
+    tool_name = ti.tool_name
+    if isinstance(tool_window, ChildToolWindow):
+        window_name = tool_window.title
+        undockable = tool_name in undockable_settings and undockable_settings[tool_name].get(window_name,
+            undockable_settings[tool_name][None])
+        dock_action = QAction("Dockable Window")
+        dock_action.setCheckable(True)
+        dock_action.setChecked(not undockable)
+        from chimerax.core.commands import run, StringArg
+        dock_action.triggered.connect(
+            lambda checked, *, ses=session, run=run, tool_name=tool_name, window_name=window_name:
+            run(ses, "ui dockable %s %s windowName %s" % (("true" if checked else "false"),
+            StringArg.unparse(tool_name), StringArg.unparse(window_name))))
+    else:
+        undockable = tool_name in undockable_settings and undockable_settings[tool_name][None]
+        dock_action = QAction("Dockable Tool")
+        dock_action.setCheckable(True)
+        dock_action.setChecked(not undockable)
+        from chimerax.core.commands import run, StringArg
+        dock_action.triggered.connect(
+            lambda checked, *, ses=session, run=run, tool_name=tool_name:
+            run(ses, "ui dockable %s %s" % (("true" if checked else "false"),
+            StringArg.unparse(tool_name))))
     menu.addAction(dock_action)
     if memorable:
         position_action = QAction("Save Tool Position")
@@ -3093,7 +3183,7 @@ class SelZoneDialog(QDialog):
         target_area.setLayout(target_layout)
         target_layout.addWidget(QLabel("Select"))
         self.target_button = QPushButton("atoms")
-        menu = QMenu()
+        menu = QMenu(self.target_button)
         menu.triggered.connect(lambda action: self.target_button.setText(action.text()))
         menu.addAction("atoms")
         menu.addAction("residues")
@@ -3395,6 +3485,9 @@ def menu_capitalize(text):
 from .options import Option, EnumOption
 class ToolSideOption(EnumOption):
     values = ("left", "right")
+
+class ToolLayoutOption(EnumOption):
+    values = ("full width", "full height")
 
 class InitWindowSizeOption(Option):
 

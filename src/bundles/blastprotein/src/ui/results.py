@@ -453,9 +453,18 @@ class BlastProteinResults(ToolInstance):
 
     def job_failed(self, error):
         self.session.logger.error("BlastProtein failed: %s" % error)
+        self._destroy_unusable_tool()
 
     def parse_failed(self, error):
         self.session.logger.error("Parsing BlastProtein results failed: %s" % error)
+        self._destroy_unusable_tool()
+
+    def _destroy_unusable_tool(self):
+        # The table is never launched when the job or parse fails, so the tool
+        # cannot be used and saving the session would crash trying to serialize
+        # the unlaunched table.  Tear it down to match the no-results path.
+        if self.tool_window is not None:
+            self.tool_window.destroy()
 
     def parsing_results(self):
         self.session.logger.status("Parsing BLAST results.")
@@ -592,8 +601,11 @@ class BlastProteinResults(ToolInstance):
         """
         Collect the names and sequences of selected matches. All sequences
         should have the same length because they include the gaps inserted by
-        the BLAST alignment.
+        the BLAST alignment. With no selection, every match in the table is
+        shown.
         """
+        if not selections:
+            selections = self.table.data
         ids = [hit["id"] for hit in selections]
         ids.insert(0, 0)
         names = []
@@ -636,7 +648,9 @@ class BlastResultsWorker(QThread):
     parsing_results = Signal()
 
     report_hits = Signal(list)
-    report_sequences = Signal(dict)
+    # PySide converts Signal(dict) payloads to QVariantMap, which silently
+    # drops our integer keys; object passes the dict through untouched.
+    report_sequences = Signal(object)
 
     def __init__(
         self, session, job, database=None, results=None, sequence=None, atomspec=None

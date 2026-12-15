@@ -25,11 +25,14 @@
 def openfold_predict(session, sequences = [], ligands = None, exclude_ligands = 'HOH',
                   protein = [], dna = [], rna = [],
                   ligand_ccd = [], ligand_smiles = [], for_each_smiles_ligand = [],
-                  name = None, samples = 1, seeds = [42], results_directory = None,
+                  name = None, samples = 1, seeds = [42],
+                  recycles = 3, diffusion_steps = 200,
+                  results_directory = None,
                   device = None, precision = None,
                   use_server = False, server_host = None, server_port = None,
                   msa_only = False, use_msa_cache = True, msa_cache_dir = '~/Downloads/ChimeraX/OpenFoldMSA',
-                  open = True, install_location = None, wait = None):
+                  max_msa_sequences = 16384,
+                  zip_archive = False, open = True, install_location = None, wait = None):
 
     if install_location is not None:
         from .settings import _openfold_settings
@@ -69,11 +72,12 @@ def openfold_predict(session, sequences = [], ligands = None, exclude_ligands = 
         predictions = _each_ligand_predictions(for_each_ligand, molecular_components, align_to)
             
     br = OpenFoldRun(session, predictions, name = name, run_directory = results_directory,
-                     samples = samples, seeds = seeds,
+                     samples = samples, seeds = seeds, recycles = recycles, diffusion_steps = diffusion_steps,
                      device = device, precision = precision,
                      use_server = use_server, server_host = server_host, server_port = server_port,
                      msa_only = msa_only, use_msa_cache = use_msa_cache, msa_cache_dir = msa_cache_dir,
-                     open = open, wait = wait)
+                     max_msa_sequences = max_msa_sequences,
+                     zip_archive = zip_archive, open = open, wait = wait)
 
     msa_run = _msa_run(session, name, molecular_components, msa_cache_dir, wait) if for_each_ligand else None
     if msa_run is None:
@@ -187,7 +191,7 @@ def _for_each_ligand(name_and_smiles, used_chain_ids, log):
         
 # ------------------------------------------------------------------------------
 #
-def _each_ligand_predictions(for_each_ligand, molecular_components, align_to):
+def _each_ligand_predictions(for_each_ligand, molecular_components, align_to = None):
     predictions = []
     for ligand in for_each_ligand:
         components = molecular_components + [ligand]
@@ -292,16 +296,46 @@ class OpenFoldPrediction:
         from os.path import join
         msas_dir = _posix_path(join(msa_dir, 'colabfold_msas'))
         templates_dir = _posix_path(join(msa_dir, 'colabfold_templates'))
-        msa_path_yaml = f'''msa_computation_settings:
-  msa_output_directory: {msas_dir}
-  cleanup_msa_dir: False
-  save_mappings: True 
+        msa_path_settings = {'msa_computation_settings':
+                             {'msa_output_directory': msas_dir,
+                              'cleanup_msa_dir': False,
+                              'save_mappings': True},
+                             'template_preprocessor_settings':
+                             {'output_directory': templates_dir}
+                             }
+        return input, msa_path_settings
 
-template_preprocessor_settings:
-  output_directory: {templates_dir}
-'''
-        return input, msa_path_yaml
+    def alphafold3_json(self):
+        # AlphaFold 3 requires chain ids to be all uppercase letter 
+        _af3_chain_ids(self._molecular_components)
 
+        components = []
+        for mc in self._molecular_components:
+            if mc.type in ('protein', 'dna', 'rna'):
+                component = {mc.type: { 'id': mc.chain_ids, 'sequence': mc.sequence_string}}
+                components.append(component)
+
+        # Create json for ligands
+        for mc in self._molecular_components:
+            if mc.type == 'ligand':
+                component = {'ligand': {"id": mc.chain_ids}}
+                if mc.ccd_code:
+                    component['ligand']['ccdCodes'] = [mc.ccd_code]
+                elif mc.smiles_string:
+                    smiles = mc.smiles_string.replace('\\', '\\\\')  # Escape backslashes
+                    component['ligand']['smiles'] = smiles
+                components.append(component)
+
+        input = {
+            'name': self.name,
+            'sequences': components,
+            'modelSeeds': [42],
+            'dialect': 'alphafold3',
+            'version': 4
+        }
+
+        return input
+                    
     def _msa_cache_files(self, msa_cache_directory):
         if msa_cache_directory:
             protein_seqs = [mc.sequence_string for mc in self._molecular_components if mc.type == 'protein']
@@ -314,11 +348,13 @@ template_preprocessor_settings:
         return msa_cache_files
 
     def _copy_msa_files(self, msa_files, msa_directory):
-        # Copy MSA files to run directory so they are sent to server.
+        # Copy MSA files to run directory so they can be sent to server.
         from shutil import copytree
-        from os.path import join, relpath
+        from os.path import join, relpath, exists
         for subdir in ('colabfold_msas', 'colabfold_templates'):
-            copytree(join(msa_files.directory, subdir), join(msa_directory, subdir))
+            dir = join(msa_directory, subdir)
+            if not exists(dir):
+                copytree(join(msa_files.directory, subdir), dir)
 
         for seq_paths in msa_files.paths.values():
             rel_paths = {name: (_posix_path(relpath(path, msa_files.directory))
@@ -425,16 +461,19 @@ class OpenFoldMolecule:
 #
 class OpenFoldRun:
     def __init__(self, session, structures, name = None, run_directory = None,
-                 samples = 1, seeds = [42],
+                 samples = 1, seeds = [42], recycles = 3, diffusion_steps = 200,
                  device = 'default', precision = None,
                  use_server = False, server_host = None, server_port = None,
                  msa_only = False, use_msa_cache = True, msa_cache_dir = '~/Downloads/ChimeraX/OpenFoldMSA',
-                 open = True, wait = False):
+                 max_msa_sequences = 16384,
+                 zip_archive = False, open = True, wait = False):
 
         self._session = session
         self._predictions = [structures] if isinstance(structures, OpenFoldPrediction) else structures
         self.name = name
         self._samples = samples		# Number of predicted structures
+        self._recycles = recycles	# Number of pairformer iterations after first one.
+        self._diffusion_steps = diffusion_steps
         self._device = device		# gpu, cpu or default, or None (uses settings value)
         self._use_server = use_server	# True or False
         if use_server:
@@ -447,6 +486,7 @@ class OpenFoldRun:
         self._precision = precision	# "32-true", "bf16-mixed", "16-true", "bf16-true"
         self._seeds = seeds		# Random seeds for computation. Separate inference for each seed.
         self._open = open		# Whether to open predictions when openfold finishes.
+        self._zip_archive = zip_archive	# Whether to zip the results
 
         from os.path import abspath, isabs
         run_dir = abspath(run_directory) if run_directory and not isabs(run_directory) else run_directory
@@ -473,12 +513,23 @@ class OpenFoldRun:
         self._msa_cache_dir = expanduser(msa_cache_dir)
         self._use_msa_server = True
         self.cached_msa_dir = None
+        self._max_msa_sequences = max_msa_sequences
 
     def start(self, finished_callback = None):
         self._finished_callback = finished_callback
+        self._run_directory = self._unique_run_directory()
         self._write_json_input_files()
         self._write_ligands_file()
+        if self._msa_only and not self._use_msa_server:
+            self._msa_finished()
+            return
         self._run_openfold()
+
+    def _msa_finished(self):
+        self._session.logger.status(f'Wrote OpenFold input files to {self._run_directory}', log=True)
+        if self._zip_archive:
+            self._make_job_zip_file()
+        self._prediction_finished(success = True)
 
     @property
     def _settings(self):
@@ -487,20 +538,18 @@ class OpenFoldRun:
         return settings
 
     def _write_json_input_files(self):
-        # Create json before making directory so directory is not created if json creation fails.
-        self._run_directory = dir = self._unique_run_directory()
-
+        dir = self._run_directory
         if self.name is None:
             from os.path import basename
             self.name = basename(dir)
 
         msa_cache_dir = self._msa_cache_dir if self._use_msa_cache else None
-        copy_msa_to_directory = (self._run_directory if self._use_server else None)
+        copy_msa_to_directory = (self._run_directory if self._use_server or self._msa_only else None)
         queries = {}
         for i,p in enumerate(self._predictions):
             if p.name is None:
                 p.name = f'query_{i+1}'
-            query, msa_path_yaml = p.input(msa_cache_dir, copy_msa_to_directory)
+            query, msa_path_settings = p.input(msa_cache_dir, copy_msa_to_directory)
             queries.update(query)
         input = {'queries' : queries}
         import json
@@ -510,13 +559,26 @@ class OpenFoldRun:
         with open(json_path, 'w') as f:
             f.write(json_text)
 
-        # TODO: All predictions have to have the same MSA directory.  Verify this.
-        runner_yaml_path = join(dir, 'msa_path.yaml')
-        with open(runner_yaml_path, 'w') as f:
-            f.write(msa_path_yaml)
-                
         self._input_path = json_path
         self._use_msa_server = (self._use_msa_server and self._need_msa_server)
+
+        # TODO: All predictions have to have the same MSA directory.  Verify this.
+        self._write_settings(msa_path_settings)
+
+    def _write_settings(self, msa_path_settings):
+        from copy import deepcopy
+        settings = deepcopy(msa_path_settings)
+        if self._recycles != 3:
+            _add_yaml_setting(settings, ['model_update', 'custom', 'architecture', 'shared', 'num_recycles'], self._recycles)
+        if self._diffusion_steps != 200:
+            _add_yaml_setting(settings, ['model_update', 'custom', 'architecture', 'shared', 'diffusion', 'no_full_rollout_steps'], self._diffusion_steps)
+        if self._max_msa_sequences != 16384:
+            _add_yaml_setting(settings, ['dataset_config_kwargs', 'msa', 'max_rows'], self._max_msa_sequences)
+        from os.path import join
+        runner_yaml_path = join(self._run_directory, 'settings.yaml')
+        with open(runner_yaml_path, 'w') as f:
+            yaml = '\n'.join(_settings_to_yaml_lines(settings))
+            f.write(yaml)
 
     def _write_ligands_file(self, filename = 'ligands'):
         name_and_smiles = [(p.name, p.ligand_smiles_string) for p in self._predictions
@@ -583,7 +645,13 @@ class OpenFoldRun:
 
     def _run_openfold(self):
         self._running = True
-        msg = f'sending to server {self._server_host}' if self._use_server else 'starting OpenFold'
+        if self._use_server:
+            if self._msa_only:
+                msg = 'computing MSAs and templates'
+            else:
+                msg = f'sending to server {self._server_host}'
+        else:
+            msg = 'starting OpenFold'
         self._set_stage(msg)
 
         self._log_prediction_info()
@@ -635,6 +703,16 @@ class OpenFoldRun:
             self._check_process_completion()
         else:
             self._session.triggers.add_handler('new frame', self._check_process_completion)
+
+    def _make_job_zip_file(self):
+        run_dir = self._run_directory
+        zip_path = run_dir + '.zip'
+        from .server import make_zip_file_from_directory
+        make_zip_file_from_directory(run_dir, zip_path, include_top_dir = True)
+        self._prediction_finished(success = True)
+        results = '' if self._msa_only else 'and results '
+        msg = f'Created zip file of OpenFold input file, MSAs and templates {results}at {zip_path}'
+        self._session.logger.info(msg)
 
     def _run_on_server(self):
         '''This blocks until the prediction is finished.'''
@@ -711,9 +789,9 @@ class OpenFoldRun:
         return struct_files
         
     def _prediction_command(self):
-        openfold_venv = self._settings.openfold_install_location
+        openfold_install_dir = self._settings.openfold_install_location
         from .install import find_executable
-        openfold_exe = find_executable(openfold_venv, 'run_openfold')
+        openfold_exe = find_executable(openfold_install_dir, 'run_openfold')
 
         command = [openfold_exe, 'predict']
 
@@ -722,7 +800,7 @@ class OpenFoldRun:
         command.append(f'--query_json={basename(self._input_path)}')
 
         # Save MSAs and templates in the prediction directory or read from cache
-        command.append('--runner_yaml=msa_path.yaml')
+        command.append('--runner_yaml=settings.yaml')
 
         if self._msa_only:
             command.append('--msa_and_templates_only=true')
@@ -765,7 +843,11 @@ class OpenFoldRun:
         mol_descrip = pred[0]._assembly_description() if len(pred) == 1 else f'{len(pred)} ligands'
         device = self.device
         log = self._session.logger
-        log.info(f'Running OpenFold prediction of {mol_descrip} on {device}')
+        if self._msa_only:
+            msg = f'Running MSA and template search for {mol_descrip}'
+        else:
+            msg = f'Running OpenFold prediction of {mol_descrip} on {device}'
+        log.info(msg)
 
         if self._use_msa_server:
             msa_method = 'Using multiple sequence alignment server https://api.colabfold.com'
@@ -903,7 +985,11 @@ class OpenFoldRun:
             self._session.logger.error(msg)
             success = False
         else:
+            if self._use_msa_cache:
+                for p in self._predictions:
+                    p._add_to_msa_cache(self._msa_directory, self._template_directory, self._msa_cache_dir)
             if self._msa_only:
+                self._write_json_input_files()	# Rewrite input files to include MSAs.
                 self._report_runtime()
             elif len(self._predictions) > 1:
                 self._report_multi_prediction_results()
@@ -920,11 +1006,9 @@ class OpenFoldRun:
                                        for i in range(self._samples)]
                         models.extend(p.open_predictions(self._session, mmcif_paths))
                     self._opened_predictions = models
+            if self._zip_archive:
+                self._make_job_zip_file()
             success = True
-
-        if self._use_msa_cache:
-            for p in self._predictions:
-                p._add_to_msa_cache(self._msa_directory, self._template_directory, self._msa_cache_dir)
 
         self._prediction_finished(success)
 
@@ -957,7 +1041,10 @@ class OpenFoldRun:
         parts.append(f'structure inference {"%.0f" % sit} sec')
 
         timings = ', '.join(parts)
-        msg = f'OpenFold prediction completed in {"%.0f" % total} seconds ({timings})'
+        if self._msa_only:
+            msg = f'OpenFold MSA and template search completed in {"%.0f" % total} seconds'
+        else:
+            msg = f'OpenFold prediction completed in {"%.0f" % total} seconds ({timings})'
         self._session.logger.info(msg)
 
         if self._use_msa_server and wait_t >= 60:
@@ -967,7 +1054,7 @@ class OpenFoldRun:
     def _prediction_failed_message(self, exit_code, stdout, stderr):
 
         msg = None
-        if self._prediction_ran_out_of_memory(stdout):
+        if self._prediction_ran_out_of_memory(stdout, stderr):
             msg = ('The OpenFold prediction ran out of memory.  The memory use depends on the'
                    ' number of protein and nucleic acid residues plus the number of ligand'
                    ' atoms.  You can reduce the size of your molecular assembly to stay'
@@ -1025,11 +1112,15 @@ class OpenFoldRun:
 
     def terminate(self):
         if self._running:
-            self._process.kill()
+            if self._process is not None:
+                self._process.kill()
             self._user_terminated = True
+            self._prediction_finished(success = False)
 
-    def _prediction_ran_out_of_memory(self, stdout):
-        return len(self._prediction_cif_files()) == 0 and 'ran out of memory' in stdout
+    def _prediction_ran_out_of_memory(self, stdout, stderr):
+        return (len(self._prediction_cif_files()) == 0 and
+                ('ran out of memory' in stdout or
+                 'out of memory' in stderr or 'OOM for query_id' in stderr))
 
     def _mmcif_path(self, prediction_name, sample=1, seed=42):
         from os.path import join
@@ -1126,9 +1217,33 @@ def _read_json(*path_components):
 
 # ------------------------------------------------------------------------------
 #
+def _add_yaml_setting(settings, names, value):
+    if len(names) == 1:
+        settings[names[0]] = value
+    else:
+        if names[0] not in settings:
+            settings[names[0]] = {}
+        _add_yaml_setting(settings[names[0]], names[1:], value)
+
+# ------------------------------------------------------------------------------
+#
+def _settings_to_yaml_lines(settings, indent = '  '):
+    '''Convert nested settings dictionaries to yaml string.'''
+    lines = []
+    for key, value in settings.items():
+        if isinstance(value, dict):
+            lines.append(f'{key}:')
+            lines.extend(indent + line for line in _settings_to_yaml_lines(value))
+        else:
+            lines.append(f'{key}: {value}')
+    return lines
+
+# ------------------------------------------------------------------------------
+#
+_chain_id_suffixes = [''] + [str(i) for i in range(1,1000)]
 def _next_chain_id(used_already, chain_id = None):
     letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-    suffixes = ['', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+    suffixes = _chain_id_suffixes
     if chain_id is None:
         for suffix in suffixes:
             for cid in letters:
@@ -1199,7 +1314,8 @@ def _check_venv_valid(session, install_location):
     from os.path import join, exists
     venv_config_path = join(install_location, 'pyvenv.cfg')
     if not exists(venv_config_path):
-        # Maybe the user installed OpenFold themselves.  Don't complain in that case.
+        # ChimeraX 1.13 and newer versions install separate Python instead
+        # of using a virtual environment tied to the ChimeraX Python.
         return True
 
     with open(venv_config_path, 'r') as f:
@@ -1210,12 +1326,14 @@ def _check_venv_valid(session, install_location):
     p.read_string(config)
 
     home = p.get('params', 'home', fallback = None)  # Python bin directory
-    if home and not exists(home):
-        from chimerax.core.commands import quote_path_if_necessary
-        install_loc = quote_path_if_necessary(install_location)
-        msg = f'The ChimeraX version you used to install OpenFold no longer exists and OpenFold uses the Python from that ChimeraX.  You need to reinstall OpenFold with your current ChimeraX.  First remove the directory containing the old OpenFold installation\n\n{install_location}\n\nThen restart ChimeraX and press the "Install OpenFold" button on the ChimeraX OpenFold panel or use the ChimeraX command\n\nopenfold install {install_loc}'
-        session.logger.error(msg)
-        return False
+    if home:
+        from os.path import getmtime
+        if not exists(home) or getmtime(home) > getmtime(venv_config_path):
+            from chimerax.core.commands import quote_path_if_necessary
+            install_loc = quote_path_if_necessary(install_location)
+            msg = f'Could not find the original ChimeraX version you used to install OpenFold.  OpenFold uses the Python from that ChimeraX.  To fix this reinstall OpenFold with your current ChimeraX.  First remove the directory containing the old OpenFold installation\n\n{install_location}\n\nThen restart ChimeraX and press the "Install OpenFold" button on the ChimeraX OpenFold panel or use the ChimeraX command\n\nopenfold install {install_loc}'
+            session.logger.error(msg)
+            return False
 
     return True
 
@@ -1245,13 +1363,18 @@ def _torch_has_cuda(session):
     if platform == 'win32':
         lib_path = 'Lib/site-packages/torch/lib/torch_cuda.dll'
     elif platform == 'linux':
-        from sys import version_info as v
-        lib_path = f'lib/python{v.major}.{v.minor}/site-packages/torch/lib/libtorch_cuda.so'
+        lib_path = 'lib/python*/site-packages/torch/lib/libtorch_cuda.so'
     from .settings import _openfold_settings
     settings = _openfold_settings(session)
     openfold_install = settings.openfold_install_location
     from os.path import join, exists
     torch_cuda_lib = join(openfold_install, lib_path)
+    if '*' in torch_cuda_lib:
+        from glob import glob
+        paths = glob(torch_cuda_lib)
+        if len(paths) != 1:
+            return false
+        torch_cuda_lib = paths[0]
     return exists(torch_cuda_lib)
 
 # ------------------------------------------------------------------------------
@@ -1321,8 +1444,19 @@ class MSACacheFiles:
 
         # Find template alignment files
         for seq, id in seq_ids.items():
-            template_path = join(template_directory, 'template_cache', id + '.npz')
-            if exists(template_path):
+            template_cache = join(template_directory, 'template_cache')
+            template_path = join(template_cache, id + '.npz')
+            have_template = exists(template_path)
+            if not have_template and exists(template_cache):
+                # Starting OpenFold 0.5 template cache file name changed to
+                # seq-<seqhash>.aln-<alnseqhash>.npz.
+                from os import listdir
+                for filename in listdir(template_cache):
+                    if filename.startswith(f'seq-{id}.aln-') and filename.endswith('.npz'):
+                        template_path = join(template_cache, filename)
+                        have_template = True
+                        break
+            if have_template:
                 msa_paths[seq]['templates'] = _posix_path(template_path)
                 import numpy
                 with numpy.load(template_path) as data:
@@ -1506,6 +1640,80 @@ class ReadOutputThread:
 
 # ------------------------------------------------------------------------------
 #
+def af3input(session, sequences = [], ligands = None, exclude_ligands = 'HOH',
+             protein = [], dna = [], rna = [],
+             ligand_ccd = [], ligand_smiles = [], for_each_smiles_ligand = [],
+             file = None):
+
+    polymer_components, modeled_chains, unmodeled_chains = _polymer_components(sequences, protein, dna, rna)
+    used_chain_ids = set(sum((pc.chain_ids for pc in polymer_components), []))
+    ligand_components, covalent_ligands = _ligand_components(ligands, exclude_ligands.split(','),
+                                                             ligand_ccd, ligand_smiles, used_chain_ids)
+    molecular_components = polymer_components + ligand_components
+    
+    if len(molecular_components) == 0 and len(for_each_smiles_ligand) == 0:
+        from chimerax.core.errors import UserError
+        raise UserError('No molecules specified for AlphaFold 3 input file')
+   
+    # Warn about unmodeled compnents
+    if unmodeled_chains:
+        msg = f'Chains {", ".join(unmodeled_chains)} not modeled because not protein/DNA/RNA'
+        session.logger.warning(msg)
+    if covalent_ligands:
+        session.logger.info(f'Predicting covalent ligands not yet supported: {covalent_ligands}')
+
+    for_each_ligand = _for_each_ligand(for_each_smiles_ligand, used_chain_ids, session.logger)
+    if for_each_ligand is None:
+        from os.path import basename, splitext
+        name = splitext(basename(file))[0]
+        p = OpenFoldPrediction(name, molecular_components)
+        predictions = [p]
+    else:
+        predictions = _each_ligand_predictions(for_each_ligand, molecular_components)
+
+    # Write JSON files
+    import json
+    from os.path import splitext
+    file_base, file_suffix = splitext(file)
+    for p in predictions:
+        data = p.alphafold3_json()
+        json_text = json.dumps(data, indent=2)
+        path = file if len(predictions) == 1 else f'{file_base}_{p.name}{file_suffix}'
+        with open(file, 'w') as f:
+            f.write(json_text)
+
+# ------------------------------------------------------------------------------
+#
+def _af3_chain_ids(molecular_components):
+    '''
+    AlphaFold 3 only allows upper case A-Z characters in chain ids.
+    No digits or lower case.
+    Convert lowercase and digits to upper case letters making ids unique.
+    '''
+    used_chain_ids = set(cid for mc in molecular_components for cid in mc.chain_ids)
+    for mc in molecular_components:
+        mc.chain_ids = [_af3_chain_id(chain_id, used_chain_ids) for chain_id in mc.chain_ids]
+
+# ------------------------------------------------------------------------------
+#
+def _af3_chain_id(chain_id, used_chain_ids):
+    if chain_id.isalpha() and chain_id.isupper():
+        return chain_id
+    new_chain_id = ''.join(c for c in chain_id if c.isalpha() and c.isupper())
+    if new_chain_id and new_chain_id not in used_chain_ids:
+        used_chain_ids.add(new_chain_id)
+        return new_chain_id
+    from string import ascii_uppercase
+    suffixes = list(ascii_uppercase) + [c1+c2 for c1 in ascii_uppercase for c2 in ascii_uppercase]
+    for suffix in suffixes:
+        if new_chain_id + suffix not in used_chain_ids:
+            new_chain_id += suffix
+            used_chain_ids.add(new_chain_id)
+            return new_chain_id
+    raise ValueError(f'Ran out of available chain identifiers trying to convert {chain_id} to uppercase letters as required by AlphaFold 3')
+
+# ------------------------------------------------------------------------------
+#
 from chimerax.core.commands import Annotation, AnnotationError, next_token
 class LigandsArg(Annotation):
     name = 'ligands'
@@ -1561,7 +1769,7 @@ class RepeatSequencesArg(Annotation):
 # ------------------------------------------------------------------------------
 #
 def register_openfold_predict_command(logger):
-    from chimerax.core.commands import CmdDesc, register, StringArg, SaveFolderNameArg, BoolArg, EnumOf, IntArg, IntsArg, OpenFolderNameArg
+    from chimerax.core.commands import CmdDesc, register, StringArg, SaveFolderNameArg, BoolArg, EnumOf, IntArg, IntsArg, OpenFolderNameArg, SaveFileNameArg
     from chimerax.atomic import SequencesArg, ResiduesArg, ChainArg
 
     desc = CmdDesc(
@@ -1577,6 +1785,8 @@ def register_openfold_predict_command(logger):
                    ('name', StringArg),
                    ('samples', IntArg),
                    ('seeds', IntsArg),
+                   ('recycles', IntArg),
+                   ('diffusion_steps', IntArg),
                    ('results_directory', SaveFolderNameArg),
                    ('device', EnumOf(['default', 'cpu', 'gpu'])),
                    ('precision', EnumOf(['32-true', 'bf16-mixed', '16-true', 'bf16-true'])),
@@ -1585,6 +1795,8 @@ def register_openfold_predict_command(logger):
                    ('server_port', IntArg),
                    ('use_msa_cache', BoolArg),
                    ('msa_only', BoolArg),
+                   ('max_msa_sequences', IntArg),
+                   ('zip_archive', BoolArg),
                    ('open', BoolArg),
                    ('install_location', SaveFolderNameArg),
                    ('wait', BoolArg)],
@@ -1601,3 +1813,19 @@ def register_openfold_predict_command(logger):
     )
     register('openfold ligandtable', desc, openfold_ligand_table, logger=logger)
 
+    desc = CmdDesc(
+        optional = [('sequences', SequencesArg)],
+        keyword = [('ligands', ResiduesArg),
+                   ('exclude_ligands', StringArg),
+                   ('protein', RepeatSequencesArg),
+                   ('dna', RepeatSequencesArg),
+                   ('rna', RepeatSequencesArg),
+                   ('ligand_ccd', LigandsArg),
+                   ('ligand_smiles', LigandsArg),
+                   ('for_each_smiles_ligand', NamedLigandsArg),
+                   ('file', SaveFileNameArg),
+                   ],
+        required_arguments = ['file'],
+        synopsis = 'Write an AlphaFold 3 JSON input file',
+    )
+    register('af3input', desc, af3input, logger=logger)

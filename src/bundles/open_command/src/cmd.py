@@ -39,8 +39,7 @@ class OpenInputArg(OpenFileNamesArg):
 import os.path
 def likely_pdb_id(text, format_name):
     return not exists_locally(text, format_name) \
-        and ((len(text) == 4 and text[0].isdigit() and text[1:].isalnum())
-            or (len(text) == 8 and text[:5].isdigit() and text[5:].isalnum()))
+        and (len(text) in (4,8) and text[0].isdigit() and text[1:].isalnum())
 
 def exists_locally(text, format):
     # does that name exist on the file system, and if it does but has no suffix, is there a format?
@@ -91,7 +90,7 @@ def cmd_open(session, file_names, rest_of_line, *, log=True, return_json=False):
                 raise LimitationError(str(e))
         else:
             data_format = file_format(session, files[0], format_name, True, False)
-            if data_format is None:
+            if not data_format:
                 # let provider_open raise the error, which will show the command
                 provider_args = {}
             else:
@@ -117,6 +116,7 @@ def cmd_open(session, file_names, rest_of_line, *, log=True, return_json=False):
             'from_database': DynamicEnum(database_names),
             'id': ModelIdArg,
             'ignore_cache': BoolArg,
+            'in_file_history': BoolArg,
             'name': StringArg
         }
         for keyword, annotation in provider_args.items():
@@ -151,7 +151,8 @@ def cmd_open(session, file_names, rest_of_line, *, log=True, return_json=False):
         return JSONResult(JSONEncoder().encode(open_data), models)
     return models
 
-def provider_open(session, names, center=None, format=None, from_database=None,  id=None, ignore_cache=False,
+def provider_open(session, names, center=None, format=None, from_database=None,  id=None,
+        in_file_history=None, ignore_cache=False,
         name=None, _return_status=False, _add_models=True, _request_file_history=False, log_errors=True,
         **provider_kw):
     mgr = session.open_command
@@ -176,7 +177,7 @@ def provider_open(session, names, center=None, format=None, from_database=None, 
         if database_name:
             fetcher_info, default_format_name, pregrouped_structures, group_multiple_models = _fetch_info(
                 mgr, database_name, format)
-            in_file_history = fetcher_info.in_file_history
+            in_file_history = fetcher_info.in_file_history if in_file_history is None else in_file_history
             for ident, database_name, format_name in fetches:
                 if format_name is None:
                     format_name = default_format_name
@@ -203,7 +204,7 @@ def provider_open(session, names, center=None, format=None, from_database=None, 
                     % data_format.name)
                 err.data_format = data_format
                 raise err
-            in_file_history = opener_info.in_file_history
+            in_file_history = opener_info.in_file_history if in_file_history is None else in_file_history
             provider_info = mgr.provider_info(data_format)
             if provider_info.batch:
                 paths = [_get_path(mgr, fi.file_name, provider_info.check_path)
@@ -502,12 +503,14 @@ def file_format(session, file_name, format_name, clear_before, clear_after):
         except KeyError:
             return None
 
-    from chimerax.data_formats import NoFormatError
+    from chimerax.data_formats import NoFormatError, MultipleFormatsError
     try:
         return session.data_formats.open_format_from_file_name(file_name, clear_cache_before=clear_before,
             cache_user_responses=True, clear_cache_after=clear_after)
-    except NoFormatError as e:
+    except NoFormatError:
         return None
+    except MultipleFormatsError:
+        return False
 
 def collated_open(session, database_name, data, data_format, main_opener, log_errors,
         func, func_args, func_kw):
@@ -550,12 +553,14 @@ class FileInfo:
     def __init__(self, session, file_name, format_name, clear_before, clear_after):
         self.file_name = file_name
         self.data_format = file_format(session, file_name, format_name, clear_before, clear_after)
-        if self.data_format is None:
+        if self.data_format in (None, False):
             from os.path import splitext
             from chimerax import io
             ext = splitext(io.remove_compression_suffix(file_name))[1]
             if ext:
-                raise UserError("Unrecognized file suffix '%s'" % ext)
+                if self.data_format is None:
+                    raise UserError("Unrecognized file suffix '%s'" % ext)
+                raise UserError("Multiple formats use file suffix '%s'" % ext)
             raise UserError("'%s' has no suffix" % file_name)
 
 def _usage_setup(session):

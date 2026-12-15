@@ -10,8 +10,9 @@ RHEL 9 compatible containter that can build ChimeraX
     org.label-scheme.description "This image has the right compiler environment to run ChimeraX"
 
 %post 
-    dnf -y install epel-release dnf-plugins-core
+    dnf -y install dnf-plugins-core
     dnf config-manager --set-enabled crb
+    dnf -y install epel-release
     dnf -y --setopt=exclude='*.i?86' group install "Development Tools"
     dnf -y --setopt=exclude='*.i?86' install \
 	tcsh python3 \
@@ -55,7 +56,6 @@ RHEL 9 compatible containter that can build ChimeraX
 	mesa-libEGL \
 	mesa-libGL-devel \
 	mesa-libGLU-devel \
-	mesa-libOSMesa-devel \
 	nspr-devel \
 	nss-devel \
 	nss-util-devel \

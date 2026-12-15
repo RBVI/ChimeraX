@@ -3804,7 +3804,7 @@ def show_when_opened(v, show_on_open, max_voxels):
   voxel_limit = int(max_voxels * (2 ** 20))
   ijk_origin, ijk_size, ijk_step = v.ijk_aligned_region()
   sx,sy,sz = [s//st for s,st in zip(ijk_size, ijk_step)]
-  voxels = sx*sy*sz
+  voxels = int(sx)*int(sy)*int(sz)	# Avoid overflow in numpy int16 by casting to Python int.
 
   return (voxels <= voxel_limit)
 
@@ -4242,7 +4242,7 @@ def save_map(session, path, format_name, models = None, region = None, step = (1
             in the path this will be the first integer used.  Default 1.
 
 
-    Parameters below only supported by Chimera Map format (\*.cmap)
+    Parameters below only supported by Chimera Map format (\\*.cmap)
 
     Parameters:
         subsamples: list of tuples of 3 integers or None
@@ -4268,7 +4268,7 @@ def save_map(session, path, format_name, models = None, region = None, step = (1
         compress_shuffle: bool
             Option to blosc compression.  Default False.
 
-    Parameters below only supported for MRC format (\*.mrc)
+    Parameters below only supported for MRC format (\\*.mrc)
 
     Parameters:
         value_type: string

@@ -22,7 +22,6 @@ import os
 import platform
 import subprocess
 import sys
-import tempfile
 import textwrap
 
 # app_author and app_name are the same as ChimeraX_main.py
@@ -101,6 +100,7 @@ UBUNTU_DEPENDENCIES = {
         "libcups2": "2.2.7",
         "libdbus-1-3": "1.12.2",
         "libdrm2": "2.4.91",
+        "libegl-mesa0": "18.0.0",
         "libegl1": "1.0.0",
         "libexpat1": "2.2.5",
         "libffi6": "3.2.1",
@@ -111,6 +111,7 @@ UBUNTU_DEPENDENCIES = {
         "libgdk-pixbuf2.0-0": "2.36.11",
         "libgfortran4": "7.5.0",
         "libgl1": "1.0.0",
+        "libgl1-mesa-dri": "18.0.0",
         "libglib2.0-0": "2.56.1",
         "libglu1-mesa": "9.0.0",
         "libgstreamer-plugins-base1.0-0": "1.14.1",
@@ -119,7 +120,6 @@ UBUNTU_DEPENDENCIES = {
         "liblzma5": "5.2.2",
         "libnspr4": "4.18",
         "libnss3": "3.35",
-        "libosmesa6": "18.0.0",
         "libpango-1.0-0": "1.40.14",
         "libpangocairo-1.0-0": "1.40.14",
         "libpulse-mainloop-glib0": "11.1",
@@ -157,6 +157,7 @@ UBUNTU_DEPENDENCIES = {
         "libcups2": "2.3.1",
         "libdbus-1-3": "1.12.16",
         "libdrm2": "2.4.101",
+        "libegl-mesa0": "20.0.4",
         "libegl1": "1.3.1",
         "libexpat1": "2.2.9",
         "libffi7": "3.3",
@@ -167,6 +168,7 @@ UBUNTU_DEPENDENCIES = {
         "libgdk-pixbuf2.0-0": "2.40.0+dfsg",
         "libgfortran5": "10-20200411",
         "libgl1": "1.3.1",
+        "libgl1-mesa-dri": "20.0.4",
         "libglib2.0-0": "2.64.2",
         "libglu1-mesa": "9.0.1",
         "libgstreamer-plugins-base1.0-0": "1.16.2",
@@ -177,7 +179,6 @@ UBUNTU_DEPENDENCIES = {
         "libnspr4": "4.25",
         "libnss3": "3.49.1",
         "libopenjp2-7": "2.3.1",
-        "libosmesa6": "20.0.4",
         "libpango-1.0-0": "1.44.7",
         "libpangocairo-1.0-0": "1.44.7",
         "libpulse-mainloop-glib0": "13.99.1",
@@ -227,6 +228,7 @@ UBUNTU_DEPENDENCIES = {
         "libcups2": "2.4.1op1",
         "libdbus-1-3": "1.12.20",
         "libdrm2": "2.4.113",
+        "libegl-mesa0": "23.2.1",
         "libegl1": "1.4.0",
         "libexpat1": "2.4.7",
         "libffi8": "3.4.2",
@@ -237,6 +239,7 @@ UBUNTU_DEPENDENCIES = {
         "libgdk-pixbuf-2.0-0": "2.42.8+dfsg",
         "libgfortran5": "12.3.0",
         "libgl1": "1.4.0",
+        "libgl1-mesa-dri": "23.2.1",
         "libglib2.0-0": "2.72.4",
         "libglu1-mesa": "9.0.2",
         "libgomp1": "12.3.0-1ubuntu1~22.04.2",
@@ -250,7 +253,6 @@ UBUNTU_DEPENDENCIES = {
         "libnsl2": "1.3.0",
         "libnspr4": "4.35",
         "libnss3": "3.98",
-        "libosmesa6": "23.2.1",
         "libpango-1.0-0": "1.50.6+ds",
         "libpangocairo-1.0-0": "1.50.6+ds",
         "libpcsclite1": "1.9.5",
@@ -309,6 +311,7 @@ UBUNTU_DEPENDENCIES = {
         "libcups2t64": "2.4.7",
         "libdbus-1-3": "1.14.10",
         "libdrm2": "2.4.122",
+        "libegl-mesa0": "24.2.8",
         "libegl1": "1.7.0",
         "libexpat1": "2.6.1",
         "libffi8": "3.4.6",
@@ -319,6 +322,7 @@ UBUNTU_DEPENDENCIES = {
         "libgdk-pixbuf-2.0-0": "2.42.10+dfsg",
         "libgfortran5": "14.2.0",
         "libgl1": "1.7.0",
+        "libgl1-mesa-dri": "24.2.8",
         "libglib2.0-0t64": "2.80.0",
         "libglu1-mesa": "9.0.2",
         "libgomp1": "14.2.0-4ubuntu2~24.04",
@@ -331,7 +335,6 @@ UBUNTU_DEPENDENCIES = {
         "libncursesw6": "6.4+20240113",
         "libnspr4": "4.35",
         "libnss3": "3.98",
-        "libosmesa6": "24.2.8",
         "libpango-1.0-0": "1.52.1+ds",
         "libpangocairo-1.0-0": "1.52.1+ds",
         "libpcsclite1": "2.0.3",
@@ -377,6 +380,87 @@ UBUNTU_DEPENDENCIES = {
         "xdg-utils": "1.1.3",
         "zlib1g": "1.3.dfsg",
     },
+    "26.04": {
+        "libasound2t64": "1.2.15.3-1ubuntu1",
+        "libatk1.0-0t64": "2.60.0-1",
+        "libatomic1": "16-20260322-1ubuntu1",
+        "libbz2-1.0": "1.0.8-6build2",
+        "libc6": "2.43-2ubuntu2",
+        "libcairo-gobject2": "1.18.4-3",
+        "libcairo2": "1.18.4-3",
+        "libcrypt1": "1:4.5.1-1",
+        "libcups2t64": "2.4.16-1ubuntu1",
+        "libdbus-1-3": "1.16.2-2ubuntu4",
+        "libdrm2": "2.4.131-1",
+        "libegl-mesa0": "26.0.3-1ubuntu1",
+        "libegl1": "1.7.0-3",
+        "libexpat1": "2.7.4-1",
+        "libffi8": "3.5.2-4",
+        "libfontconfig1": "2.17.1-3ubuntu1",
+        "libfreetype6": "2.14.2+dfsg-1",
+        "libgbm1": "26.0.3-1ubuntu1",
+        "libgcc-s1": "16-20260322-1ubuntu1",
+        "libgdk-pixbuf-2.0-0": "2.44.5+dfsg-4ubuntu1",
+        "libgfortran5": "16-20260322-1ubuntu1",
+        "libgl1": "1.7.0-3",
+        "libgl1-mesa-dri": "26.0.3-1ubuntu1",
+        "libglib2.0-0t64": "2.88.0-1",
+        "libglu1-mesa": "9.0.2-1.1build2",
+        "libgomp1": "16-20260322-1ubuntu1",
+        "libgssapi-krb5-2": "1.22.1-2ubuntu4",
+        "libgstreamer-gl1.0-0": "1.28.2-1",
+        "libgstreamer-plugins-base1.0-0": "1.28.2-1",
+        "libgstreamer1.0-0": "1.28.2-1",
+        "libgtk-3-0t64": "3.24.52-0ubuntu1",
+        "liblzma5": "5.8.3-1",
+        "libncursesw6": "6.6+20251231-1",
+        "libnspr4": "2:4.38.2-1ubuntu1",
+        "libnss3": "2:3.120-1ubuntu2",
+        "libpango-1.0-0": "1.57.0-1",
+        "libpangocairo-1.0-0": "1.57.0-1",
+        "libpcsclite1": "2.4.1-1",
+        "libpulse0": "1:17.0+dfsg1-2ubuntu4",
+        "libspeechd2": "0.12.1-2ubuntu1",
+        "libsqlite3-0": "3.46.1-9",
+        "libssl3t64": "3.5.5-1ubuntu3",
+        "libstdc++6": "16-20260322-1ubuntu1",
+        "libtinfo6": "6.6+20251231-1",
+        "libuuid1": "2.41.3-3ubuntu2",
+        "libwayland-client0": "1.24.0-2",
+        "libwayland-cursor0": "1.24.0-2",
+        "libwayland-egl1": "1.24.0-2",
+        "libx11-6": "2:1.8.13-1",
+        "libx11-xcb1": "2:1.8.13-1",
+        "libxcb-cursor0": "0.1.6-1",
+        "libxcb-glx0": "1.17.0-2ubuntu1",
+        "libxcb-icccm4": "0.4.2-1build1",
+        "libxcb-image0": "0.4.0-2build2",
+        "libxcb-keysyms1": "0.4.1-1build1",
+        "libxcb-randr0": "1.17.0-2ubuntu1",
+        "libxcb-render-util0": "0.3.10-1build1",
+        "libxcb-render0": "1.17.0-2ubuntu1",
+        "libxcb-shape0": "1.17.0-2ubuntu1",
+        "libxcb-shm0": "1.17.0-2ubuntu1",
+        "libxcb-sync1": "1.17.0-2ubuntu1",
+        "libxcb-xfixes0": "1.17.0-2ubuntu1",
+        "libxcb-xkb1": "1.17.0-2ubuntu1",
+        "libxcb1": "1.17.0-2ubuntu1",
+        "libxcomposite1": "1:0.4.6-1build1",
+        "libxdamage1": "1:1.1.7-1",
+        "libxext6": "2:1.3.4-1build3",
+        "libxfixes3": "1:6.0.0-2build2",
+        "libxi6": "2:1.8.2-2",
+        "libxkbcommon-x11-0": "1.13.1-1",
+        "libxkbcommon0": "1.13.1-1",
+        "libxkbfile1": "1:1.1.0-1build5",
+        "libxrandr2": "2:1.5.4-1build1",
+        "libxrender1": "1:0.9.12-1build1",
+        "libxshmfence1": "1.3.3-1build1",
+        "libxtst6": "2:1.2.5-1build1",
+        "libzstd1": "1.5.7+dfsg-3",
+        "xdg-utils": "1.2.1-2ubuntu2",
+        "zlib1g": "1:1.3.dfsg+really1.3.1-1ubuntu3",
+    },
 }
 
 
@@ -401,8 +485,13 @@ def main():
         print('  Build-type is one of "release", "candidate", or "daily"', file=sys.stderr)
         raise SystemExit(2)
     dependencies = UBUNTU_DEPENDENCIES[os_version]
-    output = subprocess.check_output([
-        CHIMERAX_BIN, "--nocolor", "--version"], stderr=subprocess.DEVNULL).decode()
+    result = subprocess.run([
+        CHIMERAX_BIN, "--nocolor", "--version"], capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"{CHIMERAX_BIN} --version failed:", file=sys.stderr)
+        print(result.stdout + result.stderr, file=sys.stderr)
+        raise SystemExit(1)
+    output = result.stdout
     full_version = [line for line in output.split('\n') if 'version:' in line]
     if not full_version:
         print("Not able to determine version number")
@@ -474,22 +563,11 @@ def main():
     dst_dir = f'./ubuntu-{os_version}'
     os.makedirs(dst_dir, exist_ok=True)
 
-    # fakeroot environment file
-    frenv = tempfile.NamedTemporaryFile(prefix='frenv-', suffix='.db')
     subprocess.check_call([
-        '/usr/bin/fakeroot',
-        '-s', frenv.name,
-        '--',
-        '/bin/chown',
-        '-hRP',
-        '0:0',
-        pkg_root
-        ], env={'FAKEROOTDONTTRYCHOWN':'1'})
-    subprocess.check_call([
-        '/usr/bin/fakeroot',
-        '-i', frenv.name,
-        '--',
         '/usr/bin/dpkg-deb',
+        '--root-owner-group',
+        # smallest practical payload; Ubuntu's dpkg defaults to a fast zstd
+        '-Zxz', '-z9',
         '--build',
         pkg_root,
         dst_dir

@@ -40,6 +40,7 @@ build
 !utils/build
 pip.log
 prebuilt*.bz2
+prebuilt*.zst
 ChimeraX.app
 chimerax
 imex.h
@@ -66,6 +67,7 @@ prereqs/pips/tables*.whl
 prereqs/pips/grako*.whl
 prereqs/pips/tinyarray*.whl
 prereqs/pips/Cython*.whl
+prereqs/pips/cython*.whl
 prereqs/pips/PyOpenGL*.whl
 prereqs/pips/pyopengl_accelerate*.tar.gz
 prereqs/pips/pyopengl_accelerate-3.1.9
@@ -104,6 +106,7 @@ src/bundles/atomic_lib/src/include/
 src/bundles/chem_group/src/__init__.py
 src/bundles/chem_group/bundle_info.xml
 src/bundles/looking_glass/holoplaycore-*.tar.gz
+src/bundles/looking_glass/LookingGlassCoreSDK-*.tar.gz
 src/bundles/md_crds/gromacs/xdrfile-1.1b/
 src/bundles/md_crds/gromacs/xdrfile-1.1.4/
 src/bundles/meeting/src/server.pem
@@ -151,7 +154,6 @@ prereqs/ffmpeg/x264-*.tar.xz
 prereqs/ffmpeg/yasm-*.tar.bz2
 prereqs/openmm/openmm-*.tar.bz2
 prereqs/openssl/*.gz
-prereqs/osmesa/*.bz2
 prereqs/p7zip/*.bz2
 prereqs/p7zip/*.xz
 prereqs/p7zip/7za
@@ -159,6 +161,7 @@ prereqs/pytables/tables-*.tar.gz
 prereqs/Python/Python-*/
 prereqs/Python/Python.framework
 prereqs/Python/python-*.tar.bz2
+prereqs/Python/python-*.tar.zst
 prereqs/Python/*.xz
 prereqs/Python/relocatable-python
 prereqs/PyQt/*commercial*
@@ -166,6 +169,7 @@ prereqs/PyQt/qt/*.xz
 prereqs/zlib/*.gz
 docs/devel/apps
 docs/devel/chimerax
+docs/devel/cpp
 docs/devel/modules
 docs/license.html
 docs/license.txt
@@ -184,6 +188,8 @@ wheel/pyproject.toml
 prereqs/pips/scipy*.whl
 prereqs/pips/tinyarray-1.2.4*
 prereqs/pips/app_requirements.txt
+prereqs/pips/app_requirements-with-deps.txt
+prereqs/pips/app_requirements-no-deps.txt
 src/bundles/add_charge/pyproject.toml
 src/bundles/addh/pyproject.toml
 src/bundles/alignment_algs/pyproject.toml
@@ -223,7 +229,6 @@ src/bundles/crosslinks/pyproject.toml
 src/bundles/crystal/pyproject.toml
 src/bundles/crystal_contacts/pyproject.toml
 src/bundles/data_formats/pyproject.toml
-src/bundles/dicom/pyproject.toml
 src/bundles/dist_monitor/pyproject.toml
 src/bundles/dock_prep/pyproject.toml
 src/bundles/dssp/pyproject.toml
@@ -263,7 +268,6 @@ src/bundles/mcopy/pyproject.toml
 src/bundles/mcp_server/src/node_modules
 src/bundles/mcp_server/src/package-lock.json
 src/bundles/md_crds/pyproject.toml
-src/bundles/medical_toolbar/pyproject.toml
 src/bundles/meeting/pyproject.toml
 src/bundles/mlp/pyproject.toml
 src/bundles/model_series/pyproject.toml
@@ -280,8 +284,6 @@ src/bundles/movie/pyproject.toml
 src/bundles/mutation_scores/pyproject.toml
 src/bundles/nmrstar/pyproject.toml
 src/bundles/neuron/pyproject.toml
-src/bundles/nifti/pyproject.toml
-src/bundles/nrrd/pyproject.toml
 src/bundles/nucleotides/pyproject.toml
 src/bundles/open_command/pyproject.toml
 src/bundles/orthopick/pyproject.toml

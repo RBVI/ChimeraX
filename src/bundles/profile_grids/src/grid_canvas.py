@@ -181,6 +181,8 @@ class GridCanvas:
             self.update_selection()
             if hasattr(self, 'label_tool'):
                 self.label_tool.chain_list.refresh()
+            if hasattr(self, 'associations_tool'):
+                self.associations_tool._assoc_mod(note_data)
         '''
         if note_name == self.alignment.NOTE_REF_SEQ:
             self.lead_block.rerule()
@@ -231,12 +233,20 @@ class GridCanvas:
             else:
                 row = label_to_row[self.MISC_LABEL]
             row_cols.append((row, col))
-        self._choose_cells(row_cols, clear=True)
+        self._choose_cells(row_cols, clear=True, report=False)
 
     def destroy(self):
         self._destroyed = True
         for handler in self.handlers:
             handler.remove()
+
+    def find_cell_pattern(self):
+        if not hasattr(self, 'motif_tool'):
+            from .motif_tool import MotifTool
+            self.motif_tool = MotifTool(self,
+                self.pg.tool_window.create_child_window("Find Cell Pattern", close_destroys=False))
+            self.motif_tool.tool_window.manage(None)
+        self.motif_tool.tool_window.shown = True
 
     def hide_header(self, header):
         self._clear_header_contents(header)
@@ -342,6 +352,14 @@ class GridCanvas:
             self.pg.status("", secondary=True)
         return False
 
+    def manage_associations(self):
+        if not hasattr(self, 'associations_tool'):
+            from .associations_tool import AssociationsTool
+            self.associations_tool = AssociationsTool(self,
+                self.pg.tool_window.create_child_window("Chain-Sequence Associations", close_destroys=False))
+            self.associations_tool.tool_window.manage(None)
+        self.associations_tool.tool_window.shown = True
+
     def mouse_click(self, event):
         from Qt.QtCore import Qt
         shifted = event.modifiers() & Qt.ShiftModifier
@@ -424,7 +442,6 @@ class GridCanvas:
         self.pg.status(text, secondary=True)
 
     def prevalence_from_cells(self):
-        seqs = self.seqs_from_cells()
         if not hasattr(self, 'prevalence_tool'):
             from .prevalence_tool import PrevalenceTool
             self.prevalence_tool = PrevalenceTool(self,
@@ -452,6 +469,43 @@ class GridCanvas:
         check_box = self.mouse_selects if state['mouse selects'] else self.mouse_chooses
         check_box.setChecked(True)
 
+    def save_csv_file(self):
+        from chimerax.ui.widgets import get_csv_info
+        file_name, separator = get_csv_info(self.main_view)
+        from chimerax.io import open_output
+        with open_output(file_name, encoding="utf-8") as f:
+            def row_text(row, displayed_row, separator, columns):
+                items = []
+                items.append(self.row_labels[row])
+                for col in range(columns):
+                    try:
+                        items.append(self.cell_text_infos[(displayed_row,col)][0].text())
+                    except KeyError:
+                        items.append("")
+                return separator.join(items)
+            displayed_row = 0
+            rows, columns = self.grid_data.shape
+            for row in range(rows):
+                if row in self.empty_rows:
+                    continue
+                print(row_text(row, displayed_row, separator, columns), file=f)
+                displayed_row += 1
+
+    def save_from_cells(self, fmt):
+        seqs = self.seqs_from_cells()
+        aln = self.pg.session.alignments.new_alignment(seqs, None, auto_associate=False, viewer=False)
+        from chimerax.core.commands import run, StringArg
+        run(self.pg.session, "save browse format %s alignment %s"
+                % (fmt.nicknames[0], StringArg.unparse(aln.ident)))
+        self.pg.session.alignments.destroy_alignment(aln)
+
+    def save_image(self):
+        from chimerax.ui.open_save import SaveQGraphicsDialog
+        SaveQGraphicsDialog(self.pg.session,
+            [[self.header_label_view, self.header_view], [self.main_label_view, self.main_view]],
+            view_names=["header names", "headers", "residue types", "profile grid"],
+            depiction_name="profile grid").exec()
+
     def seqs_from_cells(self):
         from chimerax.core.errors import UserError
         if not self.chosen_cells:
@@ -469,8 +523,17 @@ class GridCanvas:
         self.displayed_headers.append(header)
         group = self._fill_header_contents(header)
         bbox = group.sceneBoundingRect()
-        self.header_label_items[header] = label = self.header_label_scene.addSimpleText(header.name,
+        from chimerax.alignment_headers import FixedHeaderSequence
+        if isinstance(header, FixedHeaderSequence) and len(header.name) > 25:
+            header_name = header.name[:10] + '\N{HORIZONTAL ELLIPSIS}' + header.name[-10:]
+            balloon_text = header.name
+        else:
+            header_name = header.name
+            balloon_text = None
+        self.header_label_items[header] = label = self.header_label_scene.addSimpleText(header_name,
             font=self.font)
+        if balloon_text is not None:
+            label.setToolTip(balloon_text)
         label_rect = label.sceneBoundingRect()
         group_rect = group.boundingRect()
         label.setPos(-label_rect.width(), group_rect.y() - label_rect.height())
@@ -653,16 +716,6 @@ class GridCanvas:
         # in same order though
         return [seq for seq in self.alignment.seqs if seq in seqs]
 
-    def _residues_at(self, grid_row, grid_col):
-        residues = []
-        for seq in self._sequences_at(grid_row, grid_col):
-            for match_map in self.alignment.match_maps[seq].values():
-                try:
-                    residues.append(match_map[seq.gapped_to_ungapped(grid_col)])
-                except KeyError:
-                    continue
-        return residues
-
     def _report_chosen_seqs(self):
         if not self.chosen_cells:
             self.pg.status("")
@@ -671,6 +724,25 @@ class GridCanvas:
         seqs = self._get_chosen_seqs()
         self.pg.status("%d %s %s chosen cells" % (len(seqs), plural_form(seqs, "sequence"),
             plural_form(seqs, "matches", plural="match")))
+
+    def _residues_at(self, grid_row, grid_col):
+        residues = []
+        row_label = self.existing_row_labels[grid_row]
+        # alignment 'associations' has 1 entry per actual association whereas 'match_maps'
+        # has 1 per alignment sequence, so faster to process the former
+        for sseq, aseq in self.alignment.associations.items():
+            char = aseq.characters[grid_col]
+            if row_label == "gap":
+                if not aseq.is_gap_character(char):
+                    continue
+            elif row_label != char:
+                continue
+            match_map = self.alignment.match_maps[aseq][sseq]
+            try:
+                residues.append(match_map[aseq.gapped_to_ungapped(grid_col)])
+            except KeyError:
+                continue
+        return residues
 
     def _residues_for_event(self, event):
         width, height = self.font_pixels

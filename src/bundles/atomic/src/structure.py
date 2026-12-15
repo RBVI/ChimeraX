@@ -1599,6 +1599,32 @@ class AtomicStructure(Structure):
                     display_atoms = display_atoms.filter(display_atoms.idatm_types != "HC")
                 display_atoms.displays = True
                 ribbonable.ribbon_displays = True
+            # glycan depictions need to not make a separate model and also offer a "glycan" selector;
+            # until those changes occur, withdrawing intial glycan depiction
+            '''
+            # make glycan depictions if applicable
+            # look for inter-residue bonds that aren't in chains
+            bonds = self.bonds
+            a1s, a2s = bonds.atoms
+            inter_res = bonds.filter(a1s.residues.pointers != a2s.residues.pointers)
+            ir_a1s, ir_a2s = inter_res.atoms
+            ir_a1s_res = ir_a1s.residues
+            ir_a2s_res = ir_a2s.residues
+            if len(ir_a1s_res) > len(ir_a1s_res.chains) or len(ir_a2s_res) > len(ir_a2s_res.chains):
+                # some atom's chains are None; possibly glycans
+                from chimerax.snfg.snfg import snfg_command
+                do_log = True
+                if len(self.id) > 1:
+                    for m in self.session.models:
+                        if m.id == self.id[:-1]:
+                            if m.name.endswith(" group"):
+                                do_log = self.id[-1] == 1
+                            break
+                snfg_command(self.session, log=do_log)
+                if do_log:
+                    self.session.logger.info('You can remove SNFG depictions with the command'
+                        ' <a href="cxcmd:snfg hide">snfg hide</a>', is_html=True)
+            '''
         elif style == "medium polymer":
             lighting = {'preset': 'full'}
             if self.num_atoms >= MULTI_SHADOW_THRESHOLD:
@@ -1828,17 +1854,17 @@ class AtomicStructure(Structure):
         align_data, template_deets, template_segment, scoring_metrics, local_scores = \
             get_mmcif_tables_from_metadata(self, ['ma_alignment', 'ma_template_ref_db_details',
             'ma_template_poly_segment', 'ma_qa_metric', 'ma_qa_metric_local'])
-        if local_scores and scoring_metrics:
+        if local_scores and scoring_metrics and False:
             from chimerax.core.attributes import string_to_attr
             scoring_metric_cache = {}
-            chain_lookup = { chain.chain_id: chain for chain in self.chains }
+            chain_res_lookup = { chain.chain_id: chain.residues for chain in self.chains }
             res_scoring = []
             metric_names = scoring_metrics.mapping('id', 'name')
             non_chain_residues = None
             for chain_id, res_name, seq_id, metric_id, value in local_scores.fields(
                     ['label_asym_id', 'label_comp_id', 'label_seq_id', 'metric_id', 'metric_value']):
                 try:
-                    chain = chain_lookup[chain_id]
+                    chain_res = chain_res_lookup[chain_id]
                 except KeyError:
                     if non_chain_residues is None:
                         non_chain_residues = {}
@@ -1861,10 +1887,13 @@ class AtomicStructure(Structure):
                         except KeyError:
                             session.logger.warning("No non-polymeric residue in chain %s has sequence"
                                 " number %s" % (chain_id, seq_id))
+                        except ValueError:
+                            # 'seq_id' is '.' or something [#20524]
+                            continue
                         break
                 else:
                     try:
-                        res = chain.residues[int(seq_id)-1]
+                        res = chain_res[int(seq_id)-1]
                     except IndexError:
                         session.logger.warning("Bad chain-residue index in mmCIF mm_qa_metric_local_table")
                         break
