@@ -1571,10 +1571,8 @@ t0 = t1;
                 if (redo.find(rna) != redo.end() && redo[rna] != 0) {
                     uncertain.push_back(rna);
                     uncertain2bond[rna] = rnb;
-                } else {
+                } else if (rna->idatm_type() == "N2") {
                     // adjacent N2s could also be uncertain if the outside bond is single
-                    if (rna->idatm_type() != "N2")
-                        continue;
                     for (auto nna: rna->neighbors()) {
                         if (nna == rnb->other_atom(rna))
                             continue;
@@ -1582,6 +1580,17 @@ t0 = t1;
                         if (type_ptr == info_map.end() || (*type_ptr).second.geometry != 3) {
                             uncertain.push_back(rna);
                             uncertain2bond[rna] = rnb;
+                        }
+                        break;
+                    }
+                } else if (rna->idatm_type() == "C2" && connected[rnb] == DOUBLE) {
+                    // adjacent C2s can be uncertain if bonded to an O3 (which could be O2)
+                    for (auto nna: rna->neighbors()) {
+                        if (nna == rnb->other_atom(rna))
+                            continue;
+                        if (nna->idatm_type() == "O3" && nna->neighbors().size() == 1) {
+                            uncertain.push_back(nna);
+                            uncertain2bond[nna] = rnb;
                         }
                         break;
                     }
@@ -2524,6 +2533,12 @@ invert_uncertains(std::vector<Atom*> &uncertain,
             a->set_computed_idatm_type("N2");
         else if (a->idatm_type() == "N2")
             a->set_computed_idatm_type("Npl");
+        // for oxygen, not inverting the directly connected neighbor,
+        // but the oxygen connected to the neighbor
+        else if (a->idatm_type() == "O2")
+            a->set_computed_idatm_type("O3");
+        else if (a->idatm_type() == "O3")
+            a->set_computed_idatm_type("O2");
         else
             logger::error(a->structure()->logger(),
                 "Unknown invert atom type: ", a->idatm_type(),
