@@ -44,7 +44,7 @@ jobs:
         run: |
           matrix=$(jq -cn --arg type "$RELEASE_TYPE" '{
             include: [
-#             {branch: "release/v1.14", release_type: "candidate"},
+              # {branch: "release/v1.14", release_type: "candidate"},
               {branch: "develop", release_type: "daily"}
             ] | map(select($type == "both" or .release_type == $type))
           }')
