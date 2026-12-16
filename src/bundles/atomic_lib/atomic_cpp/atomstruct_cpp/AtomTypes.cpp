@@ -1311,6 +1311,7 @@ t0 = t1;
     std::vector<std::vector<const Ring*> > component_rings;
     std::set<Atom *> ring_assigned_Ns;
     std::set<Atom *> planar_ring_atoms;
+    std::set<Atom *> outside_double_atoms;
     for (auto r: planar_rings) {
         if (seen_rings.find(r) != seen_rings.end())
             continue;
@@ -1745,6 +1746,18 @@ t0 = t1;
                 (max_free_electrons - min_free_electrons) < 4))
                     aro = false;
             }
+            if (!aro) {
+                for (auto b_order: connected) {
+                    if (b_order.second != DOUBLE)
+                        continue;
+                    for (auto bonded: b_order.first->atoms()) {
+                        if (atoms.find(bonded) == atoms.end()) {
+                            outside_double_atoms.insert(bonded);
+                            break;
+                        }
+                    }
+                }
+            }
             // assign aromatic types if aro (N2/Npl depends
             // on number of needed electrons)
             std::set<Atom *> protonatable_Ns;
@@ -1908,6 +1921,9 @@ t0 = t1;
         if (a->rings(false, ring_limit, &mapped_residues).size() > 0)
             continue;
 
+        if (outside_double_atoms.find(a) != outside_double_atoms.end())
+            continue;
+        
         bool all_single = true;
         bool seen_Car = false;
         for (auto nb: a->neighbors()) {
