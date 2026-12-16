@@ -53,7 +53,10 @@ def test_layout_and_default_button(tool):
     assert not tool.tool_window.ui_area.findChildren(QTabWidget)
     assert {tool.material_preset.itemText(i) for i in range(4)} == {
         "default", "shiny", "dull", "chimera"}
-    assert not hasattr(tool, "depth_cue_start")
+    assert hasattr(tool, "depth_cue_enabled")
+    assert hasattr(tool, "depth_cue_start")
+    assert hasattr(tool, "depth_cue_end")
+    assert hasattr(tool, "depth_cue_color")
     run(tool, "lighting color red; material dull; graphics silhouettes true")
     button = next(b for b in tool.tool_window.ui_area.findChildren(QPushButton)
                   if b.text() == "Default lighting")
@@ -202,26 +205,32 @@ def test_material_preset_detected_on_startup(app, monkeypatch, test_production_s
         window.ui_area.deleteLater()
 
 
-def test_depth_cue_controls_follow_commands_and_send_colors(app, test_production_session):
-    from chimerax.core.commands import run
+def test_depth_cue_controls_follow_commands_and_send_colors(tool):
+    run(tool, "lighting full")
+    run(tool, "material shiny")
+    run(tool, "lighting depthCue false depthCueStart 0.25 depthCueEnd 0.85 depthCueColor red")
+    assert not tool.depth_cue_enabled.isChecked()
+    assert tool.depth_cue_start.value_entry.value() == pytest.approx(0.25)
+    assert tool.depth_cue_end.value_entry.value() == pytest.approx(0.85)
+    assert tuple(tool.depth_cue_color.color) == (255, 0, 0, 255)
+    assert tool.preset_combo.currentText() == "full"
+    assert tool.material_preset.currentText() == "shiny"
+    tool.depth_cue_enabled.click()
+    tool.depth_cue_start.value_entry.setValue(0.35)
+    tool.depth_cue_start.value_entry.editingFinished.emit()
+    tool.depth_cue_end.value_entry.setValue(0.95)
+    tool.depth_cue_end.value_entry.editingFinished.emit()
+    tool.depth_cue_color.color_changed.emit(np.array([128, 64, 255, 255], dtype=np.uint8))
+    lp = tool.session.main_view.lighting
+    assert lp.depth_cue
+    assert lp.depth_cue_start == pytest.approx(0.35)
+    assert lp.depth_cue_end == pytest.approx(0.95)
+    assert lp.depth_cue_color == pytest.approx((128 / 255, 64 / 255, 1))
+    assert tool.preset_combo.currentText() == "full"
+    assert tool.material_preset.currentText() == "shiny"
+
+
+def test_sideview_has_no_depth_cue_controls():
     path = Path(__file__).parents[2] / "sideview/src/tool.py"
     module = load_source("sideview_controls", path)
-    controls = module.DepthCueControls(test_production_session)
-    try:
-        run(test_production_session, "lighting depthCue false depthCueStart 0.25 depthCueEnd 0.85 depthCueColor red")
-        assert not controls.enabled.isChecked()
-        assert controls.start.value() == 0.25
-        assert controls.end.value() == 0.85
-        assert tuple(controls.color.color) == (255, 0, 0, 255)
-        controls.enabled.click()
-        controls.start.setValue(0.35)
-        controls.end.setValue(0.95)
-        controls.color.color_changed.emit(np.array([128, 64, 255, 255], dtype=np.uint8))
-        lp = test_production_session.main_view.lighting
-        assert lp.depth_cue
-        assert lp.depth_cue_start == 0.35
-        assert lp.depth_cue_end == 0.95
-        assert lp.depth_cue_color == pytest.approx((128 / 255, 64 / 255, 1))
-    finally:
-        controls.remove_handler()
-        controls.deleteLater()
+    assert not hasattr(module, "DepthCueControls")

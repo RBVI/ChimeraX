@@ -1878,8 +1878,10 @@ class SegmentationVolumePanel(Histogram_Pane):
         self._log_moved_marker = False
         self.select_data_cb()  # Causes redisplay using GUI settings
         self.set_threshold_and_color_widgets()
+        self.plane_viewer.color_changed = True
+        self.plane_viewer.on_color_changed()
         # Redraw graphics before more mouse drag events occur.
-        self.plane_viewer.update_and_rerender()
+        self.plane_viewer._redraw()
 
     def add_threshold(self, x, y):
         # Exactly like the superclass except we don't report to the log
@@ -1946,12 +1948,6 @@ class SegmentationVolumePanel(Histogram_Pane):
 
     def _color_chosen(self, color):
         super()._color_chosen(color)
-        self.plane_viewer.color_changed = True
-        self.plane_viewer.on_color_changed()
-        self.plane_viewer._redraw()
-
-    def moved_marker_cb(self, marker):
-        super().moved_marker_cb(marker)
         self.plane_viewer.color_changed = True
         self.plane_viewer.on_color_changed()
         self.plane_viewer._redraw()

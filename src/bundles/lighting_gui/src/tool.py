@@ -42,6 +42,7 @@ from Qt.QtWidgets import (
     QSlider,
     QFormLayout,
     QCheckBox,
+    QGroupBox,
     QVBoxLayout,
     QDoubleSpinBox,
     QDialogButtonBox,
@@ -234,6 +235,7 @@ class LightingGUI(ToolInstance):
     - Lighting presets
     - Key/fill/ambient light intensities and colors
     - Material shininess (specular exponent and reflectivity)
+    - Depth cueing (enabled, start, end, color)
     - Interactive lighting preview sphere
     """
 
@@ -253,6 +255,7 @@ class LightingGUI(ToolInstance):
         self._add_lighting_controls(form)
         self._add_material_controls(form)
         controls_layout.addLayout(form)
+        controls_layout.addWidget(self._create_depth_cue_group())
         controls_layout.addStretch(1)
         self.preview_widget = LightingPreviewWidget(parent, session, self)
         main_layout.addWidget(controls)
@@ -369,6 +372,31 @@ class LightingGUI(ToolInstance):
                 lambda checked, k=keyword: run(self.session, f"material {k} {str(checked).lower()}"))
             self._material_checkboxes[attr] = checkbox
             layout.addRow(label, checkbox)
+
+    def _create_depth_cue_group(self):
+        group = QGroupBox("Depth cue")
+        layout = QFormLayout(group)
+
+        self.depth_cue_enabled = QCheckBox()
+        self.depth_cue_enabled.toggled.connect(self._on_depth_cue_enabled_changed)
+        layout.addRow("Enabled:", self.depth_cue_enabled)
+
+        self.depth_cue_start = LabeledSlider(0, 1, 0.5, decimals=2)
+        self.depth_cue_start.valueChanged().connect(self._on_depth_cue_start_changed)
+        self.depth_cue_start.sliderReleased().connect(self._on_depth_cue_start_released)
+        layout.addRow("Start:", self.depth_cue_start)
+
+        self.depth_cue_end = LabeledSlider(0, 1, 1.0, decimals=2)
+        self.depth_cue_end.valueChanged().connect(self._on_depth_cue_end_changed)
+        self.depth_cue_end.sliderReleased().connect(self._on_depth_cue_end_released)
+        layout.addRow("End:", self.depth_cue_end)
+
+        self.depth_cue_color = ColorButton(max_size=(48, 24))
+        self.depth_cue_color.color_changed.connect(self._on_depth_cue_color_changed)
+        layout.addRow("Color:", self.depth_cue_color)
+
+        return group
+
     def _on_material_preset_changed(self, index):
         run(self.session, f"material {self.material_preset.itemText(index)}")
         self.material_preset.setCurrentIndex(index)
@@ -451,6 +479,13 @@ class LightingGUI(ToolInstance):
             self.material_preset.setCurrentIndex(-1)
             self._material_preset_values = None
         self.silhouette_enabled.setChecked(v.silhouette.enabled)
+
+        # Depth cue
+        self.depth_cue_enabled.setChecked(lp.depth_cue)
+        self.depth_cue_start.setValue(lp.depth_cue_start)
+        self.depth_cue_end.setValue(lp.depth_cue_end)
+        self.depth_cue_color.color = tuple(round(c * 255) for c in lp.depth_cue_color)
+
         self._last_lighting_values = self._lighting_values()
 
         self._block_signals(False)
@@ -468,6 +503,9 @@ class LightingGUI(ToolInstance):
         for checkbox in self._material_checkboxes.values():
             checkbox.blockSignals(block)
         self.silhouette_enabled.blockSignals(block)
+        self.depth_cue_enabled.blockSignals(block)
+        self.depth_cue_start.slider.blockSignals(block)
+        self.depth_cue_end.slider.blockSignals(block)
 
     def _sync_preview(self):
         """Sync the preview sphere with main view lighting."""
@@ -639,6 +677,33 @@ class LightingGUI(ToolInstance):
     def _on_silhouette_enabled_changed(self, state):
         enabled = state == Qt.CheckState.Checked.value
         run(self.session, f"graphics silhouettes {str(enabled).lower()}")
+
+    def _on_depth_cue_enabled_changed(self, checked):
+        run(self.session, f"lighting depthCue {str(checked).lower()}")
+
+    def _on_depth_cue_start_changed(self, value):
+        self.session.main_view.lighting.depth_cue_start = (
+            value / self.depth_cue_start.scale
+        )
+        self.session.main_view.update_lighting = True
+        self.session.main_view.redraw_needed = True
+
+    def _on_depth_cue_start_released(self):
+        run(self.session, f"lighting depthCueStart {self.depth_cue_start.value()}")
+
+    def _on_depth_cue_end_changed(self, value):
+        self.session.main_view.lighting.depth_cue_end = value / self.depth_cue_end.scale
+        self.session.main_view.update_lighting = True
+        self.session.main_view.redraw_needed = True
+
+    def _on_depth_cue_end_released(self):
+        run(self.session, f"lighting depthCueEnd {self.depth_cue_end.value()}")
+
+    def _on_depth_cue_color_changed(self, color):
+        run(
+            self.session,
+            f"lighting depthCueColor #{int(color[0]):02x}{int(color[1]):02x}{int(color[2]):02x}",
+        )
 
     def delete(self):
         from chimerax.core.core_triggers import LIGHTING_CHANGED

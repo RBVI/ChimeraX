@@ -22,8 +22,8 @@ or derivations thereof.
 <h3><a href="../index.html#tools">Tool</a>: Lighting</h3>
 <p>
 The <b>Lighting</b> tool allows interactively adjusting several settings
-related to illumination. Lighting and material controls are shown together
-beside a sphere for previewing their effects:
+related to illumination. Lighting, material, and depth-cueing controls are
+shown together beside a sphere for previewing lighting and material effects:
 </p>
 <ul>
 <li><a href="#lighting"><b>Lighting</b></a> 
@@ -32,9 +32,11 @@ beside a sphere for previewing their effects:
 <li><a href="#shininess"><b>Material</b></a>
 &ndash; material properties of lighted objects
 </li>
+<li><a href="#depthcue"><b>Depth Cue</b></a>
+&ndash; near-far shading of the scene
+</li>
 </ul>
 <p>
-Depth-cueing controls are in <a href="sideview.html#depthcue"><b>Side View</b></a>.
 These and additional related parameters can be adjusted with the
 commands <a href="../commands/lighting.html"><b>lighting</b></a>
 and <a href="../commands/material.html"><b>material</b></a>, as well as by 
@@ -176,13 +178,32 @@ fields. Lighting and material controls also update when commands are used.
 </p>
 <h3>Depth Cue</h3>
 <p>
-Depth-cueing controls have moved to
-<a href="sideview.html#depthcue"><b>Side View</b></a>, alongside the clipping
-planes that determine the extent of the shading ramp.
+The <b>Depth Cue</b> section of the <a href="#top"><b>Lighting</b></a> tool
+adjusts near-far shading. See also:
+<a href="../commands/lighting.html#options"><b>lighting</b> options</a>,
+<a href="../commands/clip.html"><b>clip</b></a>
 </p>
+<ul class="none">
+<li><b>Enabled</b>
+&ndash; whether to use depth-cueing, near-far shading of the scene</li>
+<li><b>Start</b>
+&ndash; the start (nearby end) of the linear depth-cueing ramp, 
+expressed as a position relative to the near (0.0) and
+far (1.0) global clipping planes, which are shown/manipulable in the
+<a href="sideview.html"><b>Side&nbsp;View</b></a>
+(adjust with slider or numeric field)</li>
+<li><b>End</b>
+&ndash; the far end of the linear depth-cueing ramp, 
+expressed as a position relative to the near (0.0) and
+far (1.0) global clipping planes, which are shown/manipulable in the
+<a href="sideview.html"><b>Side&nbsp;View</b></a>
+(adjust with slider or numeric field)</li>
+<li><b>Color</b> &ndash; depth-cueing color
+(a color well; click to adjust with the system color editor)</li>
+</ul>
 
 <hr>
 <address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
-November 2026</address>
+December 2026</address>
 
 </body></html>

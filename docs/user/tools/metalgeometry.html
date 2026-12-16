@@ -1,0 +1,169 @@
+<html lang="en"><!--
+=== UCSF ChimeraX Copyright ===
+Copyright 2016 Regents of the University of California.
+All rights reserved.  This software provided pursuant to a
+license agreement containing restrictions on its disclosure,
+duplication and use.  For details see:
+http://www.rbvi.ucsf.edu/chimerax/docs/licensing.html
+This notice must be embedded in or attached to all copies,
+including partial copies, of the software or any revisions
+or derivations thereof.
+=== UCSF ChimeraX Copyright ===
+--><head><meta charset="utf-8">
+<link rel="stylesheet" type="text/css" href="../userdocs.css">
+<title>Tool: Metal Geometry</title>
+<style>@media (prefers-color-scheme: dark) { :root { color-scheme: dark; } }</style>
+</head><body>
+
+<a name="top"></a>
+<a href="../index.html">
+<img width="60px" src="../ChimeraX-docs-icon.svg" alt="ChimeraX docs icon" class="clRighticon" title="User Guide Index"></a>
+
+<table class="clRight">
+<tbody><tr><td>
+<img class="outline" src="metal1qin.png" width="240px" alt="1qin metal site"></td></tr>
+</tbody></table>
+
+<h3><a href="../index.html#tools">Tool</a>: Metal Geometry</h3>
+<p>
+<b>Metal Geometry</b> is a tool for analyzing metal ion 
+coordination geometries.  It also allows adding or deleting coordination 
+<a href="../pseudobonds.html">pseudobonds</a>.
+See also:
+<a href="distances.html"><b>Distances</b></a>,
+<a href="hbonds.html"><b>H-Bonds</b></a>,
+<a href="buildstructure.html"><b>Build Structure</b></a>,
+<a href="../commands/pbond.html"><b>pbond</b></a>
+</p><p>
+The <b>Metal Geometry</b> tool can be opened
+from the <b>Structure Analysis</b> section of the
+<b>Tools</b> menu and manipulated like other panels
+(<a href="../window.html#panels">more...</a>).
+It can also be started by doubleclick-<a href="../selection.html">selecting</a>
+a metal atom and choosing <b>Coordination Geometry</b> from the resulting
+<a href="../selection.html#context">selection context menu</a>.
+The state of <b>Metal Geometry</b> is included in saved
+<a href="../commands/save.html#session">sessions</a>.
+</p><p>
+When multiple metal ions are present, the site of interest
+can be chosen from the pulldown menu near the top of the dialog.
+Clicking the <b>Next metal</b> button chooses the next metal ion in the list.
+The view in the graphics window
+will focus on the specified metal ion and nearby atoms.
+The <b>Metal transparency</b> slider allows adjusting the transparency of the 
+displayed metal ion.
+</p>
+<table class="clRight">
+<tbody><tr><td>
+<img class="outline" src="metaldialog1qin.png" width="450px" alt="Metal Geometry tool interface"></td></tr>
+</tbody></table>
+<p>
+<a name="coordtable">The <b>Coordination Table</b> lists atoms that might
+be coordinated to the metal ion, sorted by distance.</a>
+<a name="ligset">
+Each row represents a <b><i>ligation set</i></b> comprised of not only the atom
+named in that row, but also all of the atoms in the rows above it.</a>
+Clicking a row chooses that ligation set as the 
+<b><i>current ligation set</i></b> and 
+<a href="../selection.html">selects</a> its atoms.
+The rows cannot be reordered, but atoms can be added to or removed from the
+list by <a href="../selection.html">selecting</a> them in
+the graphics window and clicking the 
+<b>Add</b> or <b>Remove</b> buttons on the right.  
+Columns:
+</p><ul>
+<li><b>Coordinator</b> - a potentially metal-ligating atom, listed in the
+<b>Balloon-help specifier style</b> specified in the
+<a href="../preferences.html#labels"><b>Labels</b> preferences</a>
+</li><li><b>Distance (&Aring;)</b> 
+- distance in &Aring; from that atom to the metal ion
+</li><li><b>Distance RMSD</b> 
+- root-mean-square deviation (RMSD) of the 
+<a href="#ligset">ligation set</a> and metal ion 
+from their idealized positions in the <b>Best Geometry</b> for that set 
+(<a href="#details">details...</a>)
+</li><li><b>Best Geometry</b> - the coordination geometry for which the
+<a href="#ligset">ligation set</a> has the lowest <b>Distance RMSD</b>
+(additional geometries can be shown in the 
+<a href="#geomtable"><b>Geometry Table</b></a>)
+</li></ul>
+Clicking <b>Create/Update</b> will generate or delete coordination 
+<a href="../pseudobonds.html#pbdef">pseudobonds</a> to the
+metal as needed to represent the <a href="#ligset">current ligation set</a>.
+Clicking <b>Display options...</b> brings up a list of relevant
+<a href="inspector.html#pseudobonds">pseudobond attributes</a>
+for this group, allowing changes in properties
+such as color, radius, and whether the lines are dashed.
+When an individual
+<a href="../pseudobonds.html">pseudobond</a>
+is <a href="../selection.html">selected</a>,
+its attributes
+can be altered with the <a href="inspector.html">
+<b>Selection Inspector</b></a>.
+</p><p>
+<a name="geomtable">The <b>Geometry Table</b> 
+lists possible metal coordination geometries</a> 
+for the <a href="#ligset">current ligation set</a>,
+subject to certain <a href="#screens">screening criteria</a>.
+Columns:
+</p><ul>
+<li><b>Geometry</b> - coordination geometry
+</li><li><a name="coordno"><b>Coord. Number</b></a>
+- total number of metal-ligating atoms needed to fill
+the <b>Geometry</b>
+</li><li><b>Distance RMSD</b> - RMSD of the 
+<a href="#ligset">ligation set</a> and metal ion
+from their idealized positions in the <b>Geometry</b> 
+(<a href="#details">details...</a>); the <b>Geometry</b>
+for which this is lowest is reported as the <b>Best Geometry</b> in the 
+<a href="#coordtable"><b>Coordination Table</b></a>
+</li></ul>
+Clicking a row in the <b>Geometry Table</b> chooses that
+metal coordination geometry. <b>Depict idealized geometry</b> 
+shows the chosen geometry with arrow objects, 
+and water oxygens can be <b>Add</b>ed to occupy any unfilled sites.
+The distance from the metal at which to add water oxygens
+is automatically set to the average for the
+<a href="#ligset">current ligation set</a>, but can be edited.
+</p><p>
+<a name="screens">
+Unlikely geometries can be screened out of the tables:
+</a>
+</p><ul>
+<li><b>Screen unfilled geometries</b> (default <b>off</b>)
+- disregard coordination geometries with
+<a href="#coordno">coordination number</a> greater than the
+number of atoms in the <a href="#ligset">current ligation set</a> 
+</li><li><b>Screen "overcrowded" geometries</b> (default <b>on</b>)
+- disregard coordination geometries that would place ligating atoms too close
+together, given their likely distance from the metal ion.
+Clicking <b>Show parameters</b> expands the dialog to reveal additional
+settings for this screen: 
+<blockquote>
+A geometry is considered overcrowded if hypothetical metal-ligating atoms
+placed at the ideal angles for that geometry, at a distance equal to the
+[<b>average</b> | maximum | minimum ] of the actual chosen ligating atoms,
+would be less than <i>mindist</i> (default <b>2.8</b>) &Aring; apart.
+</blockquote>
+Clicking <b>Hide parameters</b> hides the overcrowding settings.
+</li></ul>
+</p>
+
+<h3><a name="details">Distance RMSD</a></h3>
+<p>
+In an idealized coordination geometry, the ligating atoms fall along
+vectors that emanate from the metal ion.  The angles between
+the vectors are characteristic of the specific <b>Geometry</b>.
+The radiating set of vectors is repositioned to coincide as much
+as possible with the real positions of the metal ion and ligating atoms,
+and then for each real ligating atom, an idealized ligating atom is placed 
+along the corresponding vector at the same distance from the idealized metal 
+ion as the real atom is from the real metal ion.
+The best-fit root-mean-square deviation between the real atoms 
+(including the metal ion) and their idealized positions is computed.
+</p>
+<hr>
+<address>UCSF Resource for Biocomputing, Visualization, and Informatics / 
+December 2026</address>
+
+</body></html>

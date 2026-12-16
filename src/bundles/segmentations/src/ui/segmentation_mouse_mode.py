@@ -82,8 +82,8 @@ def mouse_bindings_saved():
 
 
 def hand_bindings_saved():
-    global _have_saved_mouse_bindings
-    return _have_saved_mouse_bindings
+    global _have_saved_hand_bindings
+    return _have_saved_hand_bindings
 
 
 def save_mouse_bindings(session):
@@ -209,7 +209,7 @@ def restore_hand_bindings(session):
             run(session, f'vr button a {_saved_hand_bindings["a"]}')
             run(session, f'vr button b {_saved_hand_bindings["b"]}')
             run(session, f'vr button x {_saved_hand_bindings["x"]}')
-            _have_saved_mouse_bindings = False
+            _have_saved_hand_bindings = False
             return True
         else:
             session.logger.warning("No hand bindings saved")
@@ -245,11 +245,11 @@ class CreateSegmentation3DMouseMode(MouseMode):
 
     def vr_press(self, event):
         activate_trigger(Trigger.SegmentationStarted, 1)
-        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), event.shift_down(), 1))
+        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), 1))
 
     def vr_release(self, event):
         MouseMode.mouse_up(self, event)
-        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), event.shift_down(), 1))
+        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), 1))
         activate_trigger(Trigger.SegmentationEnded, 1)
 
     def vr_motion(self, event):
@@ -267,7 +267,7 @@ class EraseSegmentation3DMouseMode(MouseMode):
 
     def mouse_down(self, event):
         MouseMode.mouse_down(self, event)
-        activate_trigger(Trigger.SegmentationStarted)
+        activate_trigger(Trigger.SegmentationStarted, 0)
         activate_trigger(Trigger.SegmentationMouseModeMoveEvent, (*self.mouse_motion(event), event.shift_down(), 0))
 
     def wheel(self, event):
@@ -283,11 +283,11 @@ class EraseSegmentation3DMouseMode(MouseMode):
 
     def vr_press(self, event):
         activate_trigger(Trigger.SegmentationStarted, 0)
-        activate_trigger(Trigger.SegmentationMouseModeMoveEvent, (Place(), mouse_motion(event), event.shift_down(), 0))
+        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), 0))
 
     def vr_release(self, event):
         MouseMode.mouse_up(self, event)
-        activate_trigger(Trigger.SegmentationMouseModeMoveEvent, (Place(), event.shift_down(), 0))
+        activate_trigger(Trigger.SegmentationMouseModeVRMoveEvent, (Place(), 0))
         activate_trigger(Trigger.SegmentationEnded, 0)
 
     def vr_motion(self, event):
