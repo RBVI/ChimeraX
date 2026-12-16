@@ -174,6 +174,10 @@ class MatrixValueStatistics:
       v += 0.5 * bsize		# Right edge of bin where rank crossed.
     elif estimate == 'low':
       v -= 0.5 * bsize		# Left edge of bin where rank crossed.
+    if v > self.maximum:
+      v = self.maximum
+    elif v < self.minimum:
+      v = self.minimum
     return v
 
   # ---------------------------------------------------------------------------
@@ -221,6 +225,10 @@ class MatrixValueStatistics:
       v += 0.5 * bsize		# Right edge of bin where rank crossed.
     elif estimate == 'low':
       v -= 0.5 * bsize		# Left edge of bin where rank crossed.
+    if v > self.maximum:
+      v = self.maximum
+    elif v < self.minimum:
+      v = self.minimum
     return v
 
   # ---------------------------------------------------------------------------
