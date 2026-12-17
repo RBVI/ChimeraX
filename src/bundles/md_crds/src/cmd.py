@@ -22,6 +22,8 @@
 # copies, of the software or any revisions or derivations thereof.
 # === UCSF ChimeraX Copyright ===
 
+from chimerax.core.errors import UserError
+
 def cmd_cluster(session, atoms=None, *, start=None, step=None, end=None, exclude_solvent=True,
         exclude_hydrogens=True, exclude_ligands=False, exclude_metals="alkali", save_file=None,
         show_tool=None):
@@ -32,7 +34,6 @@ def cmd_cluster(session, atoms=None, *, start=None, step=None, end=None, exclude
         from chimerax.atomic import all_atoms
         atoms = all_atoms(session)
     atoms = atoms.filter(atoms.structures.num_coordsets > 1)
-    from chimerax.core.errors import UserError
     if not atoms:
         raise UserError("No trajectory atoms specified")
     results = []
@@ -77,35 +78,46 @@ def cmd_occupancy(session, atoms=None, *, start=None, step=None, end=None, by_ty
         from chimerax.atomic import all_atoms
         atoms = all_atoms(session)
     atoms = atoms.filter(atoms.structures.num_coordsets > 1)
-    from chimerax.core.errors import UserError
     if not atoms:
         raise UserError("No trajectory atoms specified")
 
-    from chimerax.std_commands.coordset_gui import CoordinateSetSlider
-    sliders = CoordinateSetSlider.coordset_sliders(session)
     for traj, traj_atoms in atoms.by_structure:
         from .util import analysis_frames
         frames = analysis_frames(traj, start, end, step)
         if not frames:
             raise UserError("No frames match start/step/end for %s" % traj)
-        #TODO: first off, holding steady not required; second, need to 
-        # rework holding steady so that it works via a command and can
-        # happen in nogui mode
-        '''
-        for slider in sliders:
-            if slider.structure == traj:
-                held_steady = slider.steady_atoms
-                break
-        else:
-            raise UserError("No coordinate-set slider for %s and therefore no atoms being held steady" % traj)
-        if not held_steady:
-            raise UserError("No atoms being held steady for %s" % traj)
-        '''
+        if not volume_name:
+            name = traj.name
         atom_types = {}
         if by_type:
             for a in traj_atoms:
                 atom_types.setdefault(a.idatm_type, []).append(a)
-    raise NotImplementedError("computing occupancy not completely implemented")
+        from .occupancy import compute_volume
+        if len(atom_types) > 1:
+            for atom_type, at_atoms in atom_types.items():
+                compute_volume(traj, at_atoms, frames, cutoff=cutoff_distance, grid_spacing=grid_spacing,
+                    volume_name=name+" ["+atom_type+"]", radii_treatment=treatment,
+                    status=session.logger.status)
+        else:
+            compute_volume(traj, traj_atoms, frames, cutoff=cutoff_distance, grid_spacing=grid_spacing,
+                    volume_name=name, radii_treatment=treatment, status=session.logger.status)
+
+def cmd_steady(session, atoms=None):
+    '''
+    Hold (or stop holding) atoms steady during trajectory playback
+    '''
+    from chimerax.atomic import all_atomic_structures
+    trajectories = [s for s in all_atomic_structures(session) if s.num_coordsets > 1]
+    if not trajectories:
+        raise UserError("No trajectories are open")
+    from chimerax.std_commands.coordset import CoordinateSetPlayer
+    for trj in trajectories:
+        if atoms is None:
+            steady_atoms = None
+        else:
+            steady_atoms = atoms.intersect(trj.atoms)
+        # despite being immediately garbage collected, will set appropriate attributes of trj as side effect
+        CoordinateSetPlayer(trj, None, None, None, steady_atoms=steady_atoms)
 
 def register_command(logger):
     from chimerax.core.commands import CmdDesc, register, BoolArg, StringArg
@@ -135,3 +147,9 @@ def register_command(logger):
         synopsis = 'Compute occupancy volume for trajectory atoms'
     )
     register('md occupancy', desc, cmd_occupancy, logger=logger)
+
+    desc = CmdDesc(
+        required = [('atoms', Or(AtomsArg, EmptyArg))],
+        synopsis = 'Hold certain atoms steady as trajectory plays'
+    )
+    register('md steady', desc, cmd_steady, logger=logger)

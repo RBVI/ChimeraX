@@ -29,7 +29,7 @@ class OccupancyLauncher:
         def cleanup(self=self):
             inst = self.tool_window.tool_instance
             from .gui import _remove_tool_window
-            _remove_tool_window(inst, "rmsd map launcher")
+            _remove_tool_window(inst, "occupancy launcher")
             delattr(self.tool_window, 'cleanup')
         tw.cleanup = cleanup
         self.session = structure.session
@@ -101,6 +101,14 @@ class OccupancyLauncher:
         tw.ui_area.parent().layout().addWidget(bbox)
 
         tw.manage(None)
+
+        if not self.structure.md_steady_atoms:
+            from Qt.QtCore import QTimer
+            blank = 10
+            QTimer.singleShot(100, lambda tw=tw: tw.status("No atoms being held steady", color="red",
+                blank_after=blank))
+            QTimer.singleShot(100, lambda tw=tw: tw.status("See Help (in context menu)", secondary=True,
+                blank_after=blank))
 
     def calculate_occupancy(self):
         from chimerax.ui import tool_user_error

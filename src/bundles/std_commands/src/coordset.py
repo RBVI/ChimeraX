@@ -238,15 +238,16 @@ class CoordinateSetPlayer:
     self.iend = iend
     self.istep = istep
     self.inext = None
-    self._steady_atoms = steady_atoms
+    # held as structure attribute so that volume-occupancy command can access them
+    structure.md_steady_atoms = steady_atoms
     self.pause_frames = pause_frames
     self.loop = loop
     self.bounce = bounce
     self._reverse = False   # Whether playing in opposite direction after bounce
     self.compute_ss = compute_ss
     self._pause_count = 0
-    self._steady_coords = None
-    self._steady_transforms = {}
+    self.structure._md_steady_coords = None
+    structure._md_steady_transforms = {}
     self._handler = None
 
   def start(self):
@@ -308,13 +309,12 @@ class CoordinateSetPlayer:
       compute_ss = self.compute_ss
     except Exception:
       # No such coordset.
-      compute_ss = False
+      return
     if compute_ss:
       from . import dssp
       dssp.compute_ss(m.session, m)
-    else:
-      if self.steady_atoms:
-        self.hold_steady(last_cs)
+    if self.structure.md_steady_atoms:
+      self.hold_steady(last_cs)
 
   def hold_steady(self, last_cs):
 
@@ -324,25 +324,25 @@ class CoordinateSetPlayer:
 
   @property
   def steady_atoms(self):
-    return self._steady_atoms
+    return self.structure.md_steady_atoms
 
   @steady_atoms.setter
   def steady_atoms(self, steady_atoms):
-    self._steady_atoms = steady_atoms
-    self._steady_coords = None
-    self._steady_transforms = {}
+    self.structure.md_steady_atoms = steady_atoms
+    self.structure._md_steady_coords = None
+    self.structure._md_steady_transforms = {}
 
   def steady_transform(self, cset):
 
-    tfc = self._steady_transforms
+    tfc = self.structure._md_steady_transforms
     if cset in tfc:
       return tfc[cset]
-    atoms = self.steady_atoms
+    atoms = self.structure.md_steady_atoms
     coords = coordset_coords(atoms, cset, self.structure)
-    if self._steady_coords is None:
-      self._steady_coords = coords
+    if self.structure._md_steady_coords is None:
+      self.structure._md_steady_coords = coords
     from chimerax.geometry import align_points
-    tf = align_points(coords, self._steady_coords)[0]
+    tf = align_points(coords, self.structure._md_steady_coords)[0]
     tfc[cset] = tf
     return tf
 
