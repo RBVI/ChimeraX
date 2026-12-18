@@ -72,6 +72,17 @@ def initialize_qt_plugins_location():
             else:
                 os.environ["DYLD_FRAMEWORK_PATH"] = app_lib_dir
 
+def initialize_widget_compositing():
+    # A window that gains its first GPU-rendered child (e.g. a QWebEngineView)
+    # is destroyed and recreated to switch from raster to GPU compositing,
+    # repainting everything.  Composite on the GPU from the start instead.
+    # Must run before QApplication is created; users can override with
+    # QT_WIDGETS_RHI=0.
+    import os
+    import sys
+    if sys.platform == 'darwin':
+        os.environ.setdefault('QT_WIDGETS_RHI', '1')
+
 def initialize_shared_opengl_contexts():
     # Mono and stereo opengl contexts need to share vertex buffers
     from Qt.QtCore import QCoreApplication, Qt
@@ -105,11 +116,12 @@ class UI(QApplication):
 
         self._mouse_modes = None
 
-        # for whatever reason, QtWebEngineWidgets has to be imported before a
-        # QtCoreApplication is created...
-        from Qt import qt_have_web_engine
-        if qt_have_web_engine():
-            import Qt.QtWebEngineWidgets
+        # QtWebEngine is imported lazily on first use.  Ensuring
+        # AA_ShareOpenGLContexts is set before QApplication is created
+        # satisfies Qt's startup requirement for late QtWebEngine loading
+        # (normally also set by initialize_qt()).
+        initialize_shared_opengl_contexts()
+        initialize_widget_compositing()
 
         # make sure that validated input fields (QValidator) generate numbers
         # Python's float will accept [#16374]...
