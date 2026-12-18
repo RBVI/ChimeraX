@@ -79,9 +79,7 @@ def initialize_widget_compositing():
     # Must run before QApplication is created; users can override with
     # QT_WIDGETS_RHI=0.
     import os
-    import sys
-    if sys.platform == 'darwin':
-        os.environ.setdefault('QT_WIDGETS_RHI', '1')
+    os.environ.setdefault('QT_WIDGETS_RHI', '1')
 
 def initialize_shared_opengl_contexts():
     # Mono and stereo opengl contexts need to share vertex buffers
