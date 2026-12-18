@@ -35,19 +35,27 @@ jobs:
   select-builds:
     name: Select build types
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/nightly-builds.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - id: matrix
         env:
           RELEASE_TYPE: ${{ inputs.release_type || 'both' }}
         run: |
-          matrix=$(jq -cn --arg type "$RELEASE_TYPE" '{
+          matrix=$(jq -c --arg type "$RELEASE_TYPE" '{
             include: [
-              # {branch: "release/v1.14", release_type: "candidate"},
-              {branch: "develop", release_type: "daily"}
-            ] | map(select($type == "both" or .release_type == $type))
-          }')
+              .[]
+              | select(.enabled != false and ($type == "both" or .release_type == $type))
+              | {branch, release_type}
+            ]
+          }' .github/nightly-builds.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
   build-linux-bundles:
     name: Build shared Linux bundles

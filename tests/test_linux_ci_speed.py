@@ -118,7 +118,7 @@ def test_flatpak_builds_install_modern_flatpak_builder():
 
 @pytest.mark.parametrize("name, setup_jobs", [
     pytest.param("nightly.yml", ["select-builds"], id="nightly.yml"),
-    pytest.param("release.yml", [], id="release.yml"),
+    pytest.param("release.yml", ["release-source"], id="release.yml"),
 ])
 def test_linux_consumers_wait_only_for_shared_build(name, setup_jobs):
     jobs = workflow_jobs(name)
