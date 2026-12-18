@@ -31,7 +31,7 @@ for ease of updating outside of the core release cycle.
 Everything in here is considered private.
 """
 
-__version__ = "1.2.5"
+__version__ = "1.2.6"
 
 from chimerax.core.toolshed import (
     TOOLSHED_BUNDLE_INSTALLED, TOOLSHED_BUNDLE_UNINSTALLED,
@@ -218,12 +218,14 @@ def _install_bundle(toolshed, bundles, logger, *, per_user=True, reinstall=False
             name = basename.split('-')[0]
             old_bundle = toolshed.find_bundle(name, logger, installed=True)
             bundle_name = bundle
-            from wheel_filename import parse_wheel_filename, InvalidFilenameError
+            from packaging.utils import parse_wheel_filename, InvalidWheelFilename
+            from packaging.version import InvalidVersion
             try:
-                bundle_version = parse_wheel_filename(bundle).version
-            except InvalidFilenameError as err:
+                _, bundle_version, _, _ = parse_wheel_filename(basename)
+            except (InvalidWheelFilename, InvalidVersion) as err:
                 from chimerax.core.errors import UserError
                 raise UserError(f"{err}: must follow PEP 427 conventions")
+            bundle_version = str(bundle_version)
         elif isinstance(bundle, BundleInfo):
             # If "bundle" is not a string, it must be a Bundle instance.
             old_bundle = toolshed.find_bundle(bundle.name, logger, installed=True)

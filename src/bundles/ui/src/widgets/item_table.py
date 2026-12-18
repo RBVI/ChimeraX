@@ -16,7 +16,7 @@ from Qt.QtGui import QAction
 from Qt.QtCore import QAbstractTableModel, Qt, QModelIndex, Signal, QSortFilterProxyModel, QSize, QTimer
 # Qt has no QVariant; None can be used in place of an invalid QVariant
 # from Qt.QtCore import QVariant
-from Qt.QtGui import QFontDatabase, QBrush, QColor
+from Qt.QtGui import QFontDatabase, QBrush, QColor, QFont
 from Qt import qt_enum_as_int, qt_enum_from_int
 
 class QCxTableModel(QAbstractTableModel):
@@ -569,9 +569,21 @@ class ItemTable(QTableView):
                 self._data = self._data[:i] + [datum] + self._data[i:]
                 self._table_model.endInsertRows()
         final_selection = set([d for d in self._data if d in initial_selection])
-        self.selected = final_selection
-        if len(final_selection) != len(initial_selection):
+        # use this test to prevent an unchanged selection from emitting a signal
+        # to an empty selection and then another back to the original selection
+        if final_selection != initial_selection:
+            self.blockSignals(True)
+            self.selected = final_selection
+            self.blockSignals(False)
             self.selection_changed.emit([], list(initial_selection - final_selection))
+        # fix up sorting
+        # I feel like there's probably some better way to do this,
+        # but haven't found it yet so use this kludge
+        sort_model = self.model()
+        orig_order = sort_model.sortOrder()
+        reverse_order = Qt.AscendingOrder if orig_order == Qt.DescendingOrder else Qt.DescendingOrder
+        self.sortByColumn(sort_model.sortColumn(), reverse_order)
+        self.sortByColumn(sort_model.sortColumn(), orig_order)
 
     def destroy(self):
         self._data = []
@@ -599,9 +611,9 @@ class ItemTable(QTableView):
         if new == self._highlighted:
             return
         self._highlighted = new
-        top_left = self._table_model.index(0, len(self._columns)-1)
+        top_left = self._table_model.index(0, 0)
         bottom_right = self._table_model.index(len(self._data)-1, len(self.columns)-1)
-        self._table_model.dataChanged(top_left, bottom_right, [Qt.FontRole]).emit()
+        self._table_model.dataChanged.emit(top_left, bottom_right, [Qt.FontRole])
 
     def launch(self, *, select_mode=QAbstractItemView.SelectionMode.ExtendedSelection, session_info=None,
             suppress_resize=False):

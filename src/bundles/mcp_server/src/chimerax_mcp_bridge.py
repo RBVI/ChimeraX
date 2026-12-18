@@ -101,7 +101,7 @@ import os
 import re
 import sys
 import asyncio
-import aiohttp
+import httpx
 import tempfile
 import base64
 import subprocess
@@ -235,10 +235,44 @@ def _find_parent_directory(path, dir_name):
         path = parent
     return None
     
+# How long a ChimeraX this bridge forked counts as possibly still coming up,
+# even after the wait for it was cancelled or timed out. A cold first launch
+# can exceed the 30 s wait, and forking again on the still-unbound port would
+# leave whichever loses the bind as an orphan.
+_LAUNCH_IN_FLIGHT_SECONDS = 120
+
+
+def _launch_in_flight(port: int) -> bool:
+    """True if this bridge forked a ChimeraX on `port` that may not be up yet."""
+    info = _instances.get(port)
+    return (info is not None
+            and info.get("started_by") == "bridge"
+            and info.get("status") in ("starting", "failed")
+            and "launched_at" in info
+            and time.monotonic() - info["launched_at"] < _LAUNCH_IN_FLIGHT_SECONDS)
+
+
+def _port_is_bound(port: int) -> bool:
+    """True if something already holds `port` on CHIMERAX_HOST."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((CHIMERAX_HOST, port))
+    except OSError:
+        return True
+    return False
+
+
 def find_available_port(start_port: int = 8080) -> int:
-    """Find an available port starting from start_port"""
+    """Find an available port starting from start_port
+
+    Skips ports with a launch still in flight (see _launch_in_flight): until
+    that ChimeraX binds, its port looks free and would be handed out twice.
+    """
     import socket
     for port in range(start_port, start_port + 100):
+        if _launch_in_flight(port):
+            continue
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind((CHIMERAX_HOST, port))
@@ -294,11 +328,11 @@ async def is_chimerax_running(port: Optional[int] = None) -> bool:
         session = await get_session()
         # Use a simple GET request to a known static file
         url = f"http://{CHIMERAX_HOST}:{port}/cmdline.html"
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=1)) as response:
-            if response.status != 200:
-                return False
-            body = await response.text()
-            return any(marker in body for marker in _CMDLINE_HTML_MARKERS)
+        response = await session.get(url, timeout=1.0)
+        if response.status_code != 200:
+            return False
+        body = response.text
+        return any(marker in body for marker in _CMDLINE_HTML_MARKERS)
     except:
         return False
 
@@ -375,21 +409,21 @@ async def check_existing_rest_server() -> tuple[bool, int]:
                 params = {'command': 'remotecontrol rest port'}
                 url = f"http://{CHIMERAX_HOST}:{check_port}/run"
 
-                async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=3)) as response:
-                    if response.status == 200:
-                        result = await response.text()
-                        # Parse the response to extract port info
-                        if "listening on" in result:
-                            # Extract port from message like "REST server is listening on host localhost port 8080"
-                            import re
-                            port_match = re.search(r'port (\d+)', result)
-                            if port_match:
-                                rest_port = int(port_match.group(1))
-                                logger.info("Found existing REST server on port %d", rest_port)
-                                return True, rest_port
-                        elif "not running" in result:
-                            logger.info("ChimeraX on port %d has no REST server running", check_port)
-                            return False, check_port
+                response = await session.get(url, params=params, timeout=3.0)
+                if response.status_code == 200:
+                    result = response.text
+                    # Parse the response to extract port info
+                    if "listening on" in result:
+                        # Extract port from message like "REST server is listening on host localhost port 8080"
+                        import re
+                        port_match = re.search(r'port (\d+)', result)
+                        if port_match:
+                            rest_port = int(port_match.group(1))
+                            logger.info("Found existing REST server on port %d", rest_port)
+                            return True, rest_port
+                    elif "not running" in result:
+                        logger.info("ChimeraX on port %d has no REST server running", check_port)
+                        return False, check_port
             except:
                 continue
 
@@ -419,6 +453,39 @@ async def start_chimerax(port: Optional[int] = None, session_name: Optional[str]
             "(CHIMERAX_REST_PORT); not starting one", PINNED_PORT)
         return False, PINNED_PORT
 
+    # The lock covers deciding and forking only: discovery probes, the
+    # in-flight and bind checks, the port choice, the fork, and registering the
+    # launch as "starting" in _instances. Invariant: no caller can get from its
+    # in-flight check to its fork while another sits between those two points,
+    # whatever awaits that stretch contains. Waiting for ChimeraX to answer
+    # happens after release -- the "starting" entry is what makes later callers
+    # wait instead of forking -- so a deliberate new instance is not held up
+    # behind another launch's startup, only behind its probes and fork.
+    async with _get_launch_lock():
+        ready, port = await _decide_and_launch(port, session_name, force_new)
+    if ready is not None:
+        return ready, port
+    return await _wait_for_chimerax(port)
+
+
+async def _decide_and_launch(port: int, session_name: Optional[str],
+                             force_new: bool) -> tuple[Optional[bool], int]:
+    """The locked part of start_chimerax(): reuse, or fork and register.
+
+    Returns (True/False, port) when finished, or (None, port) when the caller
+    should wait for the launch on `port`, its own or one already in flight.
+    """
+    # A launch that already had its full wait, and whose port is now held by
+    # something that is not ChimeraX, lost the bind to another program (our
+    # ChimeraX failed with "Address already in use"). It is not coming up, so
+    # stop treating it as in flight; the bind check below then moves us on.
+    for p, info in list(_instances.items()):
+        if (info.get("status") == "failed" and _launch_in_flight(p)
+                and _port_is_bound(p) and not await is_chimerax_running(p)):
+            logger.info("Port %d was taken by another program after ChimeraX "
+                        "was launched there; giving up on that launch", p)
+            info["status"] = "lost"
+
     # First check if there's already a ChimeraX with REST server running (unless forcing new)
     # NOTE: We only do this auto-discovery if port is None and force_new is False
     # This prevents unexpected reuse when a specific port is requested
@@ -426,25 +493,42 @@ async def start_chimerax(port: Optional[int] = None, session_name: Optional[str]
         has_rest, existing_port = await check_existing_rest_server()
         if has_rest:
             logger.info("Using existing ChimeraX REST server on port %d (default port: %d)", existing_port, _default_port)
+            _mark_running(existing_port)
             return True, existing_port
 
-    # Check if already running on this port
-    if await is_chimerax_running(port):
+    # Check if already running on this port. force_new wants an instance of
+    # its own, so it never reuses one and the bind check below moves it on.
+    if not force_new and await is_chimerax_running(port):
         logger.info("ChimeraX is already running on port %d", port)
+        _mark_running(port)
         return True, port
+
+    if not force_new:
+        # A launch of ours is still coming up (possibly one whose wait was
+        # cancelled or timed out): wait for it rather than fork a second one
+        # onto the same port. For the default port any such launch will do, as
+        # discovery would reuse it once it answers.
+        in_flight = [p for p in _instances if _launch_in_flight(p)
+                     and (p == port or port == _default_port)]
+        if in_flight:
+            # Prefer the requested port, then a launch still "starting" over
+            # one whose wait already ran out, then the newest.
+            waiting_on = port if port in in_flight else max(
+                in_flight, key=lambda p: (_instances[p]["status"] == "starting",
+                                          _instances[p]["launched_at"]))
+            logger.info("A ChimeraX launch on port %d is still under way; "
+                        "waiting for it", waiting_on)
+            return None, waiting_on
 
     # If the port is taken but not by ChimeraX, find a new one. This applies to
     # the default port too: it used to be exempt, which meant a foreign server
     # squatting on 8080 sent ChimeraX off to bind a port it could never get,
-    # and the launch just timed out.
-    try:
-        import socket
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((CHIMERAX_HOST, port))
-    except OSError:
+    # and the launch just timed out. A port with a launch of ours in flight
+    # counts as taken even though nothing has bound it yet.
+    if _launch_in_flight(port) or _port_is_bound(port):
         taken_port = port
         port = find_available_port(port)
-        logger.info("Port %d is in use by another program; starting ChimeraX on "
+        logger.info("Port %d is in use; starting ChimeraX on "
                     "port %d instead", taken_port, port)
 
     chimerax_path = find_chimerax_executable()
@@ -471,26 +555,46 @@ async def start_chimerax(port: Optional[int] = None, session_name: Optional[str]
             "status": "starting",
             "started_by": "bridge",
             "session_name": session_name or f"session_{port}",
-            "start_time": time.time()
+            "start_time": time.time(),
+            "launched_at": time.monotonic(),  # for _launch_in_flight
         }
-
-        # Wait for ChimeraX to start (up to 30 seconds)
-        for _ in range(30):
-            await asyncio.sleep(1)
-            if await is_chimerax_running(port):
-                logger.info("ChimeraX started successfully on port %d!", port)
-                _instances[port]["status"] = "running"
-                return True, port
-
-        logger.error("Timeout waiting for ChimeraX to start")
-        _instances[port]["status"] = "failed"
-        return False, port
+        return None, port
 
     except Exception as e:
         logger.error("Failed to start ChimeraX: %s", e)
         if port in _instances:
             _instances[port]["status"] = "failed"
         return False, port
+
+
+def _mark_running(port: int) -> None:
+    """Record that a launch of ours on `port` is answering."""
+    info = _instances.get(port)
+    if info is not None and info.get("status") in ("starting", "failed"):
+        info["status"] = "running"
+
+
+async def _wait_for_chimerax(port: int) -> tuple[bool, int]:
+    """Wait up to 30 s for the ChimeraX launched on `port` to answer.
+
+    Not under the launch lock, and each caller gets its own 30 s, so callers
+    waiting on one launch time out at about the same time rather than one
+    after another.
+    """
+    for _ in range(30):
+        await asyncio.sleep(1)
+        if await is_chimerax_running(port):
+            logger.info("ChimeraX started successfully on port %d!", port)
+            _mark_running(port)
+            return True, port
+
+    info = _instances.get(port, {})
+    if info.get("status") != "running":
+        info["status"] = "failed"
+    age = time.monotonic() - info.get("launched_at", time.monotonic())
+    logger.error("Timeout waiting for ChimeraX to start: the launch on port %d "
+                 "started %.0f s ago has not answered", port, age)
+    return False, port
 
 
 # Create FastMCP server instance
@@ -553,13 +657,21 @@ def get_command_doc(command_name: str) -> str:
 
         # Pre-process HTML: remove <br> tags inside table cells
         # (they break markdown table formatting when converted to newlines)
-        from bs4 import BeautifulSoup, Tag
-        soup = BeautifulSoup(content, 'html.parser')
-        for td in soup.find_all('td'):
-            if isinstance(td, Tag):
-                for br in td.find_all('br'):
-                    br.replace_with(' ')
-        content = str(soup)
+        import lxml.html
+
+        doc = lxml.html.fromstring(content)
+        for br in doc.xpath(".//td//br"):
+            parent = br.getparent()
+            if parent is None:
+                continue
+            replacement = " " + (br.tail or "")
+            prev = br.getprevious()
+            if prev is not None:
+                prev.tail = (prev.tail or "") + replacement
+            else:
+                parent.text = (parent.text or "") + replacement
+            parent.remove(br)
+        content = lxml.html.tostring(doc, encoding="unicode")
 
         import html2text
         
@@ -594,15 +706,44 @@ def get_command_doc(command_name: str) -> str:
     except Exception as e:
         return f"Error reading documentation for {command_name}: {e}"
 
-# Global aiohttp session for REST API calls
-_session: Optional[aiohttp.ClientSession] = None
+# Global httpx client for REST API calls
+_session: Optional[httpx.AsyncClient] = None
 
-async def get_session() -> aiohttp.ClientSession:
-    """Get or create aiohttp session"""
+async def get_session() -> httpx.AsyncClient:
+    """Get or create httpx AsyncClient"""
     global _session
-    if _session is None or _session.closed:
-        _session = aiohttp.ClientSession()
+    if _session is None or _session.is_closed:
+        # Use a 5-minute timeout for long ChimeraX commands, and
+        # trust_env=False so proxy env vars do not intercept localhost calls.
+        _session = httpx.AsyncClient(timeout=httpx.Timeout(300.0), trust_env=False)
     return _session
+
+
+# Serializes deciding to launch ChimeraX. An agent may issue several tool
+# calls in parallel (say `open model.pdb` and `open map.mrc`) before any
+# ChimeraX is up. Each finds nothing and goes to start one; without this lock
+# both fork a ChimeraX on the same port, one wins the bind and the other is
+# left behind as an orphan GUI window that failed with "Address already in
+# use". start_chimerax() holds it from the "already running?" checks through
+# the fork and the "starting" registration in _instances -- not through the
+# wait for ChimeraX to answer. Later callers see that registration and wait on
+# that launch instead of forking another.
+#
+# Only guards this bridge process; two separate bridges can still race.
+#
+# Created lazily, one per event loop: an asyncio.Lock must not be shared across
+# loops, and tests (and module reloads) run each case under a fresh loop.
+_launch_lock = None
+_launch_lock_loop = None
+
+
+def _get_launch_lock() -> asyncio.Lock:
+    global _launch_lock, _launch_lock_loop
+    loop = asyncio.get_running_loop()
+    if _launch_lock is None or _launch_lock_loop is not loop:
+        _launch_lock = asyncio.Lock()
+        _launch_lock_loop = loop
+    return _launch_lock
 
 async def find_best_chimerax_instance() -> int:
     """Find the best ChimeraX instance to use (prefer existing, fallback to default port)
@@ -648,7 +789,7 @@ async def _execute_command_request(session, url: str, command: str, port: int) -
     """Helper to execute a ChimeraX command and parse the response.
 
     Args:
-        session: aiohttp ClientSession
+        session: httpx AsyncClient
         url: Full URL to the ChimeraX /run endpoint
         command: ChimeraX command to execute
         port: Port `url` points at; used to report port conflicts
@@ -662,51 +803,55 @@ async def _execute_command_request(session, url: str, command: str, port: int) -
     """
     params = {'command': command}
 
-    async with session.get(url, params=params) as response:
-        if response.status == 200:
-            # Parse JSON response. A non-JSON 200 means we are either talking to
-            # something that is not ChimeraX at all, or to a REST server started
-            # without `json true` (which replies text/plain).
-            try:
-                data = await response.json()
-            except aiohttp.ContentTypeError as e:
-                raise PortNotChimeraXError(
-                    port, f"replied {response.content_type}, not JSON") from e
+    response = await session.get(url, params=params)
+    if response.status_code == 200:
+        # Parse JSON response. A non-JSON 200 means we are either talking to
+        # something that is not ChimeraX at all, or to a REST server started
+        # without `json true` (which replies text/plain).
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json" and not content_type.endswith("+json"):
+            raise PortNotChimeraXError(
+                port, f"replied {content_type or 'unknown'}, not JSON")
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise PortNotChimeraXError(
+                port, f"replied invalid JSON ({content_type})") from e
 
-            # rest_server's _run() always emits the full envelope in JSON mode,
-            # so anything else -- notably a server that answers `{}` to every
-            # request -- is not ChimeraX. Without this check an empty reply
-            # looks like a command that simply produced no output, and every
-            # command reports success while doing nothing at all.
-            if not isinstance(data, dict) or not all(
-                    key in data for key in _REST_ENVELOPE_KEYS):
-                raise PortNotChimeraXError(
-                    port, "response lacked the ChimeraX JSON envelope")
+        # rest_server's _run() always emits the full envelope in JSON mode,
+        # so anything else -- notably a server that answers `{}` to every
+        # request -- is not ChimeraX. Without this check an empty reply
+        # looks like a command that simply produced no output, and every
+        # command reports success while doing nothing at all.
+        if not isinstance(data, dict) or not all(
+                key in data for key in _REST_ENVELOPE_KEYS):
+            raise PortNotChimeraXError(
+                port, "response lacked the ChimeraX JSON envelope")
 
-            if logger.isEnabledFor(logging.DEBUG):
-                import json as _json
-                logger.debug("Response for %r (url=%s): %s",
-                             command, url, _json.dumps(data, indent=2))
+        if logger.isEnabledFor(logging.DEBUG):
+            import json as _json
+            logger.debug("Response for %r (url=%s): %s",
+                         command, url, _json.dumps(data, indent=2))
 
-            # Check for errors - raise exception if present
-            if data.get("error") is not None:
-                error_info = data["error"]
-                error_type = error_info.get("type", "UnknownError")
-                error_msg = error_info.get("message", "Unknown error")
-                
-                # Add helpful hints to guide agents
-                enhanced_error = add_error_hints(error_type, error_msg, command)
-                raise Exception(enhanced_error)
+        # Check for errors - raise exception if present
+        if data.get("error") is not None:
+            error_info = data["error"]
+            error_type = error_info.get("type", "UnknownError")
+            error_msg = error_info.get("message", "Unknown error")
             
-            # Extract structured data
-            return {
-                "return_values": data.get("python values", []),
-                "json_values": data.get("json values", []),
-                "logs": data.get("log messages", {})
-            }
-        else:
-            error_text = await response.text()
-            raise Exception(f"ChimeraX returned status {response.status}: {error_text}")
+            # Add helpful hints to guide agents
+            enhanced_error = add_error_hints(error_type, error_msg, command)
+            raise Exception(enhanced_error)
+        
+        # Extract structured data
+        return {
+            "return_values": data.get("python values", []),
+            "json_values": data.get("json values", []),
+            "logs": data.get("log messages", {})
+        }
+    else:
+        error_text = response.text
+        raise Exception(f"ChimeraX returned status {response.status_code}: {error_text}")
 
 
 async def run_chimerax_command(command: str, port: Optional[int] = None) -> dict:
@@ -732,8 +877,8 @@ async def run_chimerax_command(command: str, port: Optional[int] = None) -> dict
         # Use GET with query parameters (JSON mode enabled at startup)
         return await _execute_command_request(session, url, command, port)
 
-    except (aiohttp.ClientConnectorError, PortNotChimeraXError) as exc:
-        # Nothing usable at `port`. Either nobody answered (ClientConnectorError)
+    except (httpx.ConnectError, PortNotChimeraXError) as exc:
+        # Nothing usable at `port`. Either nobody answered (ConnectError)
         # or somebody did but is not a JSON-mode ChimeraX. Distinguish the one
         # case where starting a second ChimeraX would be wrong: a real ChimeraX
         # whose REST server was started without `json true`.
@@ -2043,6 +2188,8 @@ async def start_new_chimerax_session(session_name: Optional[str] = None, port: O
 
     Important behavior:
     - If port is specified and ChimeraX is already running there, returns info about existing instance
+    - If port is specified but is otherwise busy, or this bridge is still starting a
+      ChimeraX there, the new instance is started on a different free port
     - If port is not specified, finds an available port starting from 8080
     - Always forces a new instance (doesn't reuse existing ones on different ports)
     
@@ -2087,7 +2234,7 @@ async def start_new_chimerax_session(session_name: Optional[str] = None, port: O
                 _instances[actual_port]["session_name"] = session_name
         return f"Started new ChimeraX session: {session_name} on port {actual_port}"
     else:
-        return f"Failed to start ChimeraX session on port {port}"
+        return f"Failed to start ChimeraX session on port {actual_port}"
 
 @mcp.tool(structured_output=False)
 async def check_chimerax_status(session_id: Optional[int] = None) -> str:
@@ -2194,12 +2341,12 @@ async def get_command_documentation(command: str) -> str:
         return html_doc
     return format_chimerax_response(result, context=f"# ChimeraX Command: {stripped}\n", command=usage_command)
 
-# Cleanup function for aiohttp session
+# Cleanup function for httpx client
 async def cleanup():
     """Clean up resources"""
     global _session
-    if _session and not _session.closed:
-        await _session.close()
+    if _session and not _session.is_closed:
+        await _session.aclose()
 
 if __name__ == "__main__":
     import atexit

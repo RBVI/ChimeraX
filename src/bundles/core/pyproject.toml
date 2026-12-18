@@ -8,7 +8,6 @@ license = { file = "copyright.txt" }
 authors = [{ name = "UCSF RBVI", email = "chimerax@cgl.ucsf.edu" }]
 description = "ChimeraX Core Package"
 dependencies = [
-  # "beautifulsoup4 == 4.5.3",	# in prereqs/pips
   # "colorama == 0.3.7",		# in prereqs/pips
   # "filelock == 2",  # TODO: breaks on Windows
   # "grako == 3.16.5",            # in prereqs/pips

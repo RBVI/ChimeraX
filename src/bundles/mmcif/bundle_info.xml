@@ -11,6 +11,7 @@
 
   <DataFiles>
     <DataFile>stdresidues.cif</DataFile>
+    <DataFile>variants.cif</DataFile>
   </DataFiles>
 
 
@@ -86,6 +87,7 @@
     <Provider name="pdbj" type="fetch" format_name="mmcif" />
     <Provider name="ccd" type="fetch" format_name="Chemical Component Dictionary"
 		synopsis="PDB chemical component" example_ids="FMN" />
+    <!--<Provider name="CCD" format_name="ccd" />-->
     <Provider name="Small Molecule CIF" want_path="true" />
     <Provider name="cod" type="fetch" format_name="Crystallography Open Database" />
     <Provider name="pcod" type="fetch" format_name="Predicted Crystallography Open Database" />

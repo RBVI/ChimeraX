@@ -62,8 +62,8 @@ class Option(metaclass=ABCMeta):
             self.settings_handler = self.settings.triggers.add_handler('setting changed', proxy_handler)
         self.auto_set_attr = auto_set_attr
 
-        if default is None and attr_name and settings:
-            self.default = getattr(settings, attr_name)
+        if default is None and self.attr_name and settings:
+            self.default = getattr(settings, self.attr_name)
         if default is not None or not hasattr(self, 'default'):
             self.default = default
 

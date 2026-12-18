@@ -10,7 +10,7 @@
 # including partial copies, of the software or any revisions
 # or derivations thereof.
 # === UCSF ChimeraX Copyright ===
-__version__ = "3.5.12"
+__version__ = "3.5.13"
 
 from chimerax.core import runtime_env_is_chimerax_app as _runtime_env_is_chimerax_app
 

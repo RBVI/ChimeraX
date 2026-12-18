@@ -1311,6 +1311,7 @@ t0 = t1;
     std::vector<std::vector<const Ring*> > component_rings;
     std::set<Atom *> ring_assigned_Ns;
     std::set<Atom *> planar_ring_atoms;
+    std::set<Atom *> outside_double_atoms;
     for (auto r: planar_rings) {
         if (seen_rings.find(r) != seen_rings.end())
             continue;
@@ -1427,7 +1428,7 @@ t0 = t1;
                     if (gi == info_map.end())
                         continue;
                     int n2geom = (*gi).second.geometry;
-                    if (n2geom != 3)
+                    if (n2geom != 3 || n2->idatm_type() == "Car" || n2->idatm_type() == "Npl")
                         continue;
                     bool all_single = true;
                     for (auto n3: n2->neighbors()) {
@@ -1437,7 +1438,7 @@ t0 = t1;
                         if (gi == info_map.end())
                             continue;
                         int n3geom = (*gi).second.geometry;
-                        if (n3geom != 3)
+                        if (n3geom != 3 || n3->idatm_type() == "Car" || n3->idatm_type() == "Npl")
                             continue;
                         if (n3->neighbors().size() == 1) {
                             all_single = false;
@@ -1571,7 +1572,31 @@ t0 = t1;
                 if (redo.find(rna) != redo.end() && redo[rna] != 0) {
                     uncertain.push_back(rna);
                     uncertain2bond[rna] = rnb;
+                } else if (rna->idatm_type() == "N2") {
+                    // adjacent N2s could also be uncertain if the outside bond is single
+                    for (auto nna: rna->neighbors()) {
+                        if (nna == rnb->other_atom(rna))
+                            continue;
+                        auto type_ptr = info_map.find(nna->idatm_type());
+                        if (type_ptr == info_map.end() || (*type_ptr).second.geometry != 3) {
+                            uncertain.push_back(rna);
+                            uncertain2bond[rna] = rnb;
+                        }
+                        break;
+                    }
+                } else if (rna->idatm_type() == "C2" && connected[rnb] == DOUBLE) {
+                    // adjacent C2s can be uncertain if bonded to an O3 (which could be O2)
+                    for (auto nna: rna->neighbors()) {
+                        if (nna == rnb->other_atom(rna))
+                            continue;
+                        if (nna->idatm_type() == "O3" && nna->neighbors().size() == 1) {
+                            uncertain.push_back(nna);
+                            uncertain2bond[nna] = rnb;
+                        }
+                        break;
+                    }
                 }
+
             }
             if (uncertain.size() > 0) {
                 uncertain_assign(uncertain, uncertain2bond, bonds, connected,
@@ -1720,6 +1745,18 @@ t0 = t1;
                 if ((aro_eval != 0) && (aro_eval +
                 (max_free_electrons - min_free_electrons) < 4))
                     aro = false;
+            }
+            if (!aro) {
+                for (auto b_order: connected) {
+                    if (b_order.second != DOUBLE)
+                        continue;
+                    for (auto bonded: b_order.first->atoms()) {
+                        if (atoms.find(bonded) == atoms.end()) {
+                            outside_double_atoms.insert(bonded);
+                            break;
+                        }
+                    }
+                }
             }
             // assign aromatic types if aro (N2/Npl depends
             // on number of needed electrons)
@@ -1884,6 +1921,9 @@ t0 = t1;
         if (a->rings(false, ring_limit, &mapped_residues).size() > 0)
             continue;
 
+        if (outside_double_atoms.find(a) != outside_double_atoms.end())
+            continue;
+        
         bool all_single = true;
         bool seen_Car = false;
         for (auto nb: a->neighbors()) {
@@ -2413,8 +2453,9 @@ std::cerr << "pass 12 took " << (t1 - t0) / (float)CLOCKS_PER_SEC << " seconds\n
 t0 = t1;
 #endif
 
-    // "pass 13":  yet another non-IDATM pass. Simple correction: N2 atoms connected to
-    // two Car atoms must be Npl instead
+    // "pass 13":  yet another non-IDATM pass. Simple corrections: N2 atoms connected to
+    // two Car atoms must be Npl instead; N2s both connected to the same C2 and no other
+    // sp2 atoms must be one N2 and one Npl
     for (auto a: untyped_atoms) {
 
         if (a->idatm_type() != "N2")
@@ -2432,6 +2473,50 @@ t0 = t1;
 
         if (all_Car)
             a->set_computed_idatm_type("Npl");
+        else {
+            Atom* c2 = nullptr;
+            for (auto nb: a->neighbors()) {
+                if (c2 == nullptr && nb->idatm_type() == "C2")
+                    c2 = nb;
+                else {
+                    Atom::IdatmInfoMap::const_iterator nbi = info_map.find(nb->idatm_type());
+                    if (nbi == info_map.end() || (*nbi).second.geometry != 3 || nb->idatm_type() == "Car"
+                    || nb->idatm_type() == "Npl")
+                        continue;
+                    c2 = nullptr;
+                    break;
+                }
+            }
+            if (c2 != nullptr) {
+                Atom *other_n2 = nullptr;
+                for (auto c2nb: c2->neighbors()) {
+                    if (c2nb == a)
+                        continue;
+                    if (c2nb->idatm_type() == "N2") {
+                        other_n2 = c2nb;
+                        for (auto n2nb: c2nb->neighbors()) {
+                            if (n2nb == c2)
+                                continue;
+                            Atom::IdatmInfoMap::const_iterator nbi = info_map.find(n2nb->idatm_type());
+                            if (nbi != info_map.end() && (*nbi).second.geometry == 3
+                            && n2nb->idatm_type() != "Car" && n2nb->idatm_type() != "Npl") {
+                                other_n2 = nullptr;
+                                break;
+                            }
+                        }
+                    }
+                    if (other_n2 != nullptr)
+                        break;
+                }
+                // shorter bond length stays N2; other becomes Npl
+                if (other_n2 != nullptr) {
+                    if (c2->coord().sqdistance(a->coord()) > c2->coord().sqdistance(other_n2->coord()))
+                        a->set_computed_idatm_type("Npl");
+                    else
+                        other_n2->set_computed_idatm_type("Npl");
+                }
+            }
+        }
     }
 #ifdef TIME_PASSES
 t1 = clock();
@@ -2464,6 +2549,12 @@ invert_uncertains(std::vector<Atom*> &uncertain,
             a->set_computed_idatm_type("N2");
         else if (a->idatm_type() == "N2")
             a->set_computed_idatm_type("Npl");
+        // for oxygen, not inverting the directly connected neighbor,
+        // but the oxygen connected to the neighbor
+        else if (a->idatm_type() == "O2")
+            a->set_computed_idatm_type("O3");
+        else if (a->idatm_type() == "O3")
+            a->set_computed_idatm_type("O2");
         else
             logger::error(a->structure()->logger(),
                 "Unknown invert atom type: ", a->idatm_type(),

@@ -213,7 +213,24 @@ class AddNonstandardChargesTool(ToolInstance):
         for text, residues in non_std_info.items():
             enc = estimate_net_charge(residues[0].atoms)
             row = frame_layout.rowCount()
-            frame_layout.addWidget(QLabel(text), row, 0, alignment=Qt.AlignCenter)
+            # Use multiple lines for very long descriptions
+            line = text
+            lines = []
+            break_at = 60
+            while len(line) > break_at:
+                all_line_words = line.split(',')
+                line_words = [all_line_words[0]]
+                for word in all_line_words[1:]:
+                    if sum([len(x) for x in line_words]) + len(word) + len(line_words) > break_at:
+                        break
+                    line_words.append(word)
+                all_line_words = all_line_words[len(line_words):]
+                lines.append(','.join(line_words))
+                line = ','.join(all_line_words)
+            if line:
+                lines.append(line)
+            label_text = '\n    '.join(lines)
+            frame_layout.addWidget(QLabel(label_text), row, 0, alignment=Qt.AlignCenter)
             button = self.charge_widgets[text] = QPushButton("%+d" % enc if enc else "+0")
             frame_layout.addWidget(button, row, 1, alignment=Qt.AlignCenter)
             charge_menu = QMenu(button)

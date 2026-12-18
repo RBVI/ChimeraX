@@ -35,7 +35,7 @@ REST_SUBDIRS = add_charge addh alignment_algs alignment_headers \
 	  kvfinder lighting_gui list_info log looking_glass maestro \
 	  map map_data map_eraser map_filter map_fit map_series \
 	  markers mask match_align match_maker mcopy mcp_server md_crds \
-	  meeting minimize mlp model_series \
+	  meeting metal_geom minimize mlp model_series \
 	  mmcif model_archive model_panel modeller \
 	  mol2 mole morph mouse_modes movie mutation_scores nmrstar \
 	  neuron nucleotides open_command openfold orthopick \
@@ -50,7 +50,7 @@ REST_SUBDIRS = add_charge addh alignment_algs alignment_headers \
 	  stl storm struct_measure struts surface swapaa swap_res \
 	  tape_measure task_manager test toolbar topography to_quest tug ui umap uniprot \
 	  unit_cell viewdock viperdb vive volume_menu vrml vtk wavefront_obj \
-	  webcam webservices zone
+	  webcam webservices write_dms zone
 
 ifeq ($(OS),Linux)
 REST_SUBDIRS += linux_support

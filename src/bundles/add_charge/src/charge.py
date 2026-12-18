@@ -250,7 +250,7 @@ def add_standard_charges(session, residues=None, *, status=None, standardize_res
             if more:
                 new_key += " (w/%s)" % ",".join(list(more))
             if less:
-                new_key += " (wo/%s" % ",".join(list(less))
+                new_key += " (wo/%s)" % ",".join(list(less))
             uncharged_res_types[new_key] = residues
     if status:
         status("Standard charges added")

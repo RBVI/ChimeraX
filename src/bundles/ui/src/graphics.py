@@ -125,8 +125,11 @@ class GraphicsWindow(QWindow):
                 mw.dragEnterEvent(event)
                 return True
             elif isinstance(event, QDropEvent):
-                mw.dropEvent(event)
-                return True
+                from Qt.QtCore import QEvent
+                if event.type() == QEvent.Type.Drop:
+                    mw.dropEvent(event)
+                    return True
+        return False
 
     # Override QWindow size(), width() and height() to use widget values.
     # In Qt 5.12.9 QWindow reports values that are half the correct size

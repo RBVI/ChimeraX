@@ -157,8 +157,7 @@ def _decode_numpy_number(data):
 
 
 def _decode_datetime(data):
-    from dateutil.parser import parse
-    return parse(data)
+    return datetime.fromisoformat(data)
 
 
 def _encode_ext(obj):

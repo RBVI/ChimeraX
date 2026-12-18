@@ -24,13 +24,28 @@ runs:
         export PREBUILT_CACHE_KEY=${{ inputs.cache_key }}
         echo "::add-mask::$PREBUILT_CACHE_KEY"
 
+    # Single source of truth for the cxservices version is prereqs/pips/Makefile.
+    # Parse CXSERVICES_VER so the cache path, cache key, and fetch URL stay in sync.
+    - name: Resolve pinned cxservices version from the build config
+      id: cxservices
+      shell: bash
+      run: |
+        mk=prereqs/pips/Makefile
+        version="$(awk '$1 == "CXSERVICES_VER" { print $3; exit }' "$mk")"
+        if [ -z "$version" ]; then
+          echo "Could not parse CXSERVICES_VER from $mk" >&2
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Resolved cxservices $version from $mk"
+
     - name: Restore cached generic pips
       id: cache-plato-pips-generic
       uses: actions/cache@v6
       with:
         path: |
-          prereqs/pips/cxservices-1.2.3-py3-none-any.whl
-        key: generic-plato-pips
+          prereqs/pips/cxservices-${{ steps.cxservices.outputs.version }}-py3-none-any.whl
+        key: generic-plato-pips-${{ steps.cxservices.outputs.version }}
 
     # Single source of truth for the Python version is mk/config.make.  Read the
     # pinned values from there so the cache keys, cache paths, and the download
@@ -154,41 +169,43 @@ runs:
           prereqs/ambertools/ambertools-flibs-20-Darwin.tar.bz2
         key: ${{ runner.os }}-${{ inputs.architecture }}-ambertools
 
-    - name: Restore cached ffmpeg (Linux)
-      id: cache-ffmpeg-linux-x86_64
-      if: ${{ inputs.platform == 'linux' && inputs.architecture != 'arm64'}}
-      uses: actions/cache@v6
-      with:
-        path: |
-          prereqs/ffmpeg/ffmpeg-6.1.1-Linux64.exe
-        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
+    # Single source of truth for the ffmpeg version is prereqs/ffmpeg/Makefile.
+    # Parse FFMPEG_VERSION and derive the target binary name once so the cache
+    # path, cache key, and fetch URL can never drift out of sync.
+    - name: Resolve pinned ffmpeg binary from the build config
+      id: ffmpeg
+      if: ${{ inputs.platform != 'linux' || inputs.architecture == 'x86_64' }}
+      shell: bash
+      run: |
+        mk=prereqs/ffmpeg/Makefile
+        version="$(awk '$1 == "FFMPEG_VERSION" { print $3; exit }' "$mk")"
+        if [ -z "$version" ]; then
+          echo "Could not parse FFMPEG_VERSION from $mk" >&2
+          exit 1
+        fi
+        case "${{ inputs.platform }}-${{ inputs.architecture }}" in
+          linux-x86_64)   osarch=Linux64 ;;
+          windows-x86_64) osarch=Windows64 ;;
+          macos-arm64)    osarch=DarwinArm64 ;;
+          macos-x86_64)   osarch=DarwinIntel64 ;;
+          *)
+            echo "Unsupported ffmpeg target: ${{ inputs.platform }}-${{ inputs.architecture }}" >&2
+            exit 1
+            ;;
+        esac
+        binary="ffmpeg-${version}-${osarch}.exe"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "binary=$binary" >> "$GITHUB_OUTPUT"
+        echo "Resolved ffmpeg binary $binary from $mk"
 
-    - name: Restore cached ffmpeg (Windows)
-      id: cache-ffmpeg-windows-x86_64
-      if: ${{ inputs.platform == 'windows' }}
+    - name: Restore cached ffmpeg
+      id: cache-ffmpeg
+      if: ${{ steps.ffmpeg.outputs.binary != '' }}
       uses: actions/cache@v6
       with:
         path: |
-          prereqs/ffmpeg/ffmpeg-6.1.1-Windows64.exe
-        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
-
-    - name: Restore cached ffmpeg (macOS arm64)
-      id: cache-ffmpeg-macos-arm64
-      if: ${{ inputs.platform == 'macos' && inputs.architecture == 'arm64' }}
-      uses: actions/cache@v6
-      with:
-        path: |
-          prereqs/ffmpeg/ffmpeg-6.1.1-DarwinArm64.exe
-        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
-
-    - name: Restore cached ffmpeg (macOS Intel)
-      id: cache-ffmpeg-macos-x86_64
-      if: ${{ inputs.platform == 'macos' && inputs.architecture == 'x86_64' }}
-      uses: actions/cache@v6
-      with:
-        path: |
-          prereqs/ffmpeg/ffmpeg-6.1.1-DarwinIntel64.exe
-        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg
+          prereqs/ffmpeg/${{ steps.ffmpeg.outputs.binary }}
+        key: ${{ runner.os }}-${{ inputs.architecture }}-ffmpeg-${{ steps.ffmpeg.outputs.version }}
 
     # Single source of truth for the segger archive name is the segger bundle
     # Makefile. Parse SEGGER_SRC so cache paths and fetch URLs stay in sync.
@@ -213,13 +230,27 @@ runs:
           src/bundles/segger/${{ steps.segger.outputs.source }}
         key: seggerx-source-zip-file-${{ steps.segger.outputs.source }}
 
+    # Single source of truth for HoloPlayCore is src/bundles/looking_glass/Makefile.
+    - name: Resolve pinned looking_glass SDK version from the build config
+      id: holoplaycore
+      shell: bash
+      run: |
+        mk=src/bundles/looking_glass/Makefile
+        version="$(awk '$1 == "HOLOPLAYCORE_VERSION" { print $3; exit }' "$mk")"
+        if [ -z "$version" ]; then
+          echo "Could not parse HOLOPLAYCORE_VERSION from $mk" >&2
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Resolved LookingGlassCoreSDK $version from $mk"
+
     - name: Restore cached looking_glass dependency sources
       id: cache-holoplaycore
       uses: actions/cache@v6
       with:
         path: |
-          src/bundles/looking_glass/LookingGlassCoreSDK-0.1.0.tar.gz
-        key: holoplaycore-source-zip-file-0.1.0
+          src/bundles/looking_glass/LookingGlassCoreSDK-${{ steps.holoplaycore.outputs.version }}.tar.gz
+        key: holoplaycore-source-zip-file-${{ steps.holoplaycore.outputs.version }}
 
     - name: Restore cached spacenavigator
       id: cache-spacenavigator
@@ -240,8 +271,11 @@ runs:
       shell: bash
       if: ${{ steps.cache-holoplaycore.outputs.cache-hit != 'true' }}
       run: |
-        curl --silent --show-error --fail --location -o LookingGlassCoreSDK-0.1.0.tar.gz https://github.com/Looking-Glass/LookingGlassCoreSDK/archive/refs/tags/v0.1.0.tar.gz
-        mv LookingGlassCoreSDK-0.1.0.tar.gz src/bundles/looking_glass/
+        VERSION=${{ steps.holoplaycore.outputs.version }}
+        TARBALL="LookingGlassCoreSDK-${VERSION}.tar.gz"
+        curl --silent --show-error --fail --location -o "${TARBALL}" \
+          "https://github.com/Looking-Glass/LookingGlassCoreSDK/archive/refs/tags/v${VERSION}.tar.gz"
+        mv "${TARBALL}" src/bundles/looking_glass/
 
     - name: Fetch seggerx
       shell: bash
@@ -254,22 +288,12 @@ runs:
 
     - name: Fetch ffmpeg
       shell: bash
-      if: ${{ steps[format('cache-ffmpeg-{0}-{1}', inputs.platform, inputs.architecture)].outputs.cache-hit != 'true' && (inputs.platform != 'linux' || inputs.architecture == 'x86_64') }}
+      if: ${{ steps.ffmpeg.outputs.binary != '' && steps.cache-ffmpeg.outputs.cache-hit != 'true' }}
       run: |
-        if [ "${{ inputs.platform }}" = "linux" ] ; then
-          curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.1.1-Linux64.exe -O -J
-        fi
-        if [ "${{ inputs.platform }}" = "macos" ] ; then
-          if [ "${{ inputs.architecture }}" = "arm64" ] ; then
-            curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.1.1-DarwinArm64.exe -O -J
-          else
-            curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.6.1-DarwinIntel64.exe -O -J
-          fi
-        fi
-        if [ "${{ inputs.platform }}" = "windows" ] ; then
-          curl https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/ffmpeg-6.6.1-Windows64.exe -O -J
-        fi
-        mv ffmpeg* prereqs/ffmpeg/
+        FFMPEG_BIN=${{ steps.ffmpeg.outputs.binary }}
+        curl --silent --show-error --fail --location -o "${FFMPEG_BIN}" \
+          "https://cxtoolshed.rbvi.ucsf.edu/prereqs/ffmpeg/${FFMPEG_BIN}"
+        mv "${FFMPEG_BIN}" prereqs/ffmpeg/
 
     - name: Fetch ambertools
       shell: bash
@@ -329,5 +353,8 @@ runs:
       shell: bash
       if: ${{ steps.cache-plato-pips-generic.outputs.cache-hit != 'true' }}
       run: |
-        curl --silent --show-error --fail --insecure -O https://cxtoolshed.rbvi.ucsf.edu/prereqs/cxservices/cxservices-1.2.3-production-py3-none-any.whl
-        mv cxservices* prereqs/pips/cxservices-1.2.3-py3-none-any.whl
+        CXSERVICES_VER=${{ steps.cxservices.outputs.version }}
+        curl --silent --show-error --fail --insecure --location \
+          -o "cxservices-${CXSERVICES_VER}-py3-none-any.whl" \
+          "https://cxtoolshed.rbvi.ucsf.edu/prereqs/cxservices/cxservices-${CXSERVICES_VER}-production-py3-none-any.whl"
+        mv "cxservices-${CXSERVICES_VER}-py3-none-any.whl" prereqs/pips/
