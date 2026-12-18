@@ -319,7 +319,7 @@ class CoordinateSetPlayer:
   def hold_steady(self, last_cs):
 
     m = self.structure
-    tf = self.steady_transform(last_cs).inverse() * self.steady_transform(m.active_coordset_id)
+    tf = steady_transform(m, last_cs).inverse() * steady_transform(m, m.active_coordset_id)
     m.position = m.position * tf
 
   @property
@@ -332,17 +332,16 @@ class CoordinateSetPlayer:
     self.structure._md_steady_coords = None
     self.structure._md_steady_transforms = {}
 
-  def steady_transform(self, cset):
-
-    tfc = self.structure._md_steady_transforms
+def steady_transform(structure, cset):
+    tfc = structure._md_steady_transforms
     if cset in tfc:
-      return tfc[cset]
-    atoms = self.structure.md_steady_atoms
-    coords = coordset_coords(atoms, cset, self.structure)
-    if self.structure._md_steady_coords is None:
-      self.structure._md_steady_coords = coords
+        return tfc[cset]
+    atoms = structure.md_steady_atoms
+    coords = coordset_coords(atoms, cset, structure)
+    if structure._md_steady_coords is None:
+        structure._md_steady_coords = coords
     from chimerax.geometry import align_points
-    tf = align_points(coords, self.structure._md_steady_coords)[0]
+    tf = align_points(coords, structure._md_steady_coords)[0]
     tfc[cset] = tf
     return tf
 
