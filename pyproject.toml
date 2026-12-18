@@ -46,12 +46,9 @@ gui = [
   #
   # Windows
   #
-  "pywin32==312; sys_platform == 'win32'",
-  "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
 ]
 wheel = [
-  "colorama==0.4.6",
   "Cython==3.2.9",
   "filelock==4.3.3",
   "grako==3.16.5",
@@ -98,8 +95,6 @@ wheel = [
   #
   # Windows
   #
-  "pywin32==312; sys_platform == 'win32'",
-  "WMI==1.5.1; sys_platform == 'win32'",
   "comtypes==1.4.16; sys_platform == 'win32'",
   #
   # Indirect dependencies listed here to pin the version number

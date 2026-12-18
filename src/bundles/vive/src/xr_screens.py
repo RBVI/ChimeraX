@@ -412,12 +412,37 @@ def _openxr_window(window_name = None):
     return None
 
 def _find_window_handles_by_title(window_name):
-    from win32 import win32gui
+    import ctypes
+    from ctypes import wintypes
 
-    def callback(hwnd, window_handles):
-        if win32gui.GetWindowText(hwnd) == window_name:
-            window_handles.append(hwnd)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    get_text_len = user32.GetWindowTextLengthW
+    get_text_len.argtypes = [wintypes.HWND]
+    get_text_len.restype = ctypes.c_int
+
+    get_text = user32.GetWindowTextW
+    get_text.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    get_text.restype = ctypes.c_int
+
+    enum_windows = user32.EnumWindows
+    enum_windows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    enum_windows.restype = wintypes.BOOL
 
     window_handles = []
-    win32gui.EnumWindows(callback, window_handles)
+
+    def callback(hwnd, _lparam):
+        length = get_text_len(hwnd)
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            get_text(hwnd, buf, length + 1)
+            if buf.value == window_name:
+                window_handles.append(hwnd)
+        elif window_name == "":
+            window_handles.append(hwnd)
+        return True
+
+    enum_proc = WNDENUMPROC(callback)
+    enum_windows(enum_proc, 0)
     return window_handles
