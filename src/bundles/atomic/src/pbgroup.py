@@ -42,6 +42,7 @@ class PseudobondGroup(PseudobondGroupData, Model):
         self._pbond_drawing = None
         self._dashes = 9
         self._global_group = (s is None)
+        self._last_scene_position = None
         self._handlers = []
         if s:
             s.add([self])            # Add pseudobond group as child model of structure
@@ -192,7 +193,19 @@ class PseudobondGroup(PseudobondGroupData, Model):
         self.pseudobonds.colors = color
     overall_color = property(_get_overall_color, _set_overall_color)
 
+    def _check_if_scene_position_changed(self, *_):
+        if self._global_group:
+            lsp = self._last_scene_position
+            csp = self.scene_position
+            if lsp is None:
+                self._last_scene_position = csp
+            elif not csp.same(lsp):
+                # Update pseudobond end points since pbgroup has moved.
+                self._graphics_changed |= self._SHAPE_CHANGE
+                self._last_scene_position = csp
+
     def _update_graphics_if_needed(self, *_):
+        self._check_if_scene_position_changed()
         gc = self._graphics_changed
         if gc:
             self._graphics_changed = 0
