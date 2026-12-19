@@ -20,12 +20,20 @@ def test_all_promoted_aliases_keep_the_same_value(module):
         if not isinstance(klass, wrappertype):
             continue
         aliases = {}
+        ambiguous = set()
         for attribute in dir(klass):
             if attribute[0].isupper():
                 value = getattr(klass, attribute)
                 if isinstance(value, EnumType):
-                    aliases.update(value.__members__)
-        expected.extend((klass, name, value) for name, value in aliases.items())
+                    for member_name, member in value.__members__.items():
+                        if aliases.get(member_name, member) is not member:
+                            ambiguous.add(member_name)
+                        aliases[member_name] = member
+        # A short name claimed by two enums (e.g. Qt.NoPreference in both
+        # ContrastPreference and MotionPreference since PySide 6.12) has no
+        # single correct value, so only check unambiguous aliases.
+        expected.extend((klass, name, value) for name, value in aliases.items()
+                        if name not in ambiguous)
     promote_enums_pyside(module)
     for klass, name, value in expected:
         assert getattr(klass, name) is value, (klass, name)
