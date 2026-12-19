@@ -139,6 +139,7 @@ class OccupancyLauncher:
 
         bound = cutoff if do_cutoff else None
 
+        self.tool_window.destroy()
         from chimerax.core.commands import IntArg, FloatArg, StringArg, BoolArg, run
         args = ["%s & sel" % self.structure.atomspec]
         for kw_name, val in [('start', start), ('step', step), ('end', end)]:

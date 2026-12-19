@@ -94,13 +94,14 @@ def cmd_occupancy(session, atoms=None, *, start=None, step=None, end=None, by_ty
                 atom_types.setdefault(a.idatm_type, []).append(a)
         from .occupancy import compute_volume
         if len(atom_types) > 1:
+            from chimerax.atomic import Atoms
             for atom_type, at_atoms in atom_types.items():
-                compute_volume(traj, at_atoms, frames, cutoff=cutoff_distance, grid_spacing=grid_spacing,
-                    volume_name=name+" ["+atom_type+"]", radii_treatment=treatment,
-                    status=session.logger.status)
+                compute_volume(traj, Atoms(at_atoms), frames, cutoff=cutoff_distance,
+                    grid_spacing=grid_spacing, volume_name=volume_name+" ["+atom_type+"]",
+                    radii_treatment=treatment, status=session.logger.status)
         else:
             compute_volume(traj, traj_atoms, frames, cutoff=cutoff_distance, grid_spacing=grid_spacing,
-                    volume_name=name, radii_treatment=treatment, status=session.logger.status)
+                    volume_name=volume_name, radii_treatment=treatment, status=session.logger.status)
 
 def cmd_steady(session, atoms=None):
     '''

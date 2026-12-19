@@ -27,6 +27,7 @@ from .cmd import OCC_AT_POINTS, OCC_AT_UNIFORM, OCC_AT_WEIGHTED
 def compute_volume(structure, atoms, frame_nums, *, cutoff=None, grid_spacing=0.5,
         volume_name="trajectory occupancy", radii_treatment=OCC_AT_POINTS, status=None):
 
+    grid_data = {}
     inside_deltas = {}
     include = {}
     sp2 = grid_spacing * grid_spacing
@@ -44,14 +45,15 @@ def compute_volume(structure, atoms, frame_nums, *, cutoff=None, grid_spacing=0.
             if holding_steady:
                 if cutoff is not None:
                     steady_points = structure.md_steady_atoms.coords
-                    from chimerax.geometry import find_close_points, transform_points
+                    from chimerax.geometry import find_close_points
                     close_indices = find_close_points(steady_points, pts, cutoff)[1]
                     pts = pts[close_indices]
                     vol_atoms = atoms[close_indices]
+                xf = steady_transform(structure, fn)
                 xf.transform_points(pts, in_place=True)
                 inverse.transform_points(pts, in_place=True)
+            from numpy import array, concatenate, floor, zeros, transpose
             if radii_treatment != OCC_AT_POINTS:
-                from numpy import array, concatenate
                 pt_arrays = [pts]
                 for pt, radius in zip(pts, vol_atoms.radii):
                     if radius not in inside_deltas:
@@ -75,4 +77,37 @@ def compute_volume(structure, atoms, frame_nums, *, cutoff=None, grid_spacing=0.
                     if inside_deltas[radius].size > 0:
                         pt_arrays.append(pt + inside_deltas[radius])
                 pts = concatenate(pt_arrays)
-    raise NotImplementedError("Occupancy calculation not completely implemented")
+            # add a half-voxel since volume positions are considered to be at the center of their voxel
+            pts = floor(pts/grid_spacing + 0.5).astype(int)
+            for pt in pts:
+                center = tuple(pt)
+                grid_data[center] = grid_data.get(center, 0) + 1
+
+        # generate volume
+        if status:
+            status("Generating volume")
+        axis_data = list(zip(*tuple(grid_data.keys())))
+        min_xyz = [min(ad) for ad in axis_data]
+        max_xyz = [max(ad) for ad in axis_data]
+        # allow for zero-padding on both ends
+        dims = [max_xyz[axis] - min_xyz[axis] + 3 for axis in range(3)]
+        volume = zeros(dims, int)
+        for index, val in grid_data.items():
+            adj_index = tuple([index[i] - min_xyz[i] + 1 for i in range(3)])
+            volume[adj_index] = val
+        from chimerax.map_data import ArrayGridData
+        gd = ArrayGridData(volume.transpose(),
+            # the "cushion of zeros" means d-1...
+            [(d-1) * grid_spacing for d in min_xyz],
+            [grid_spacing] * 3)
+
+        # show volume
+        if status:
+            status("Showing volume")
+
+        from chimerax.map import volume_from_grid_data
+        v = volume_from_grid_data(gd, structure.session)
+        v.name = volume_name
+        v.position = structure.position
+        if status:
+            status("Volume shown; can be saved from File menu")
