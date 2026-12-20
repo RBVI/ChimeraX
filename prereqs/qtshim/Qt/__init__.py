@@ -143,7 +143,9 @@ def qt_delete(object):
         import shiboken6
         shiboken6.delete(object)
 
-if using_pyside6 and PySide6.__version_info__[:2] == (6, 11):
-    # This workaround relies on PySide internals verified for the 6.11 series.
+if using_pyside6 and PySide6.__version_info__[:2] >= (6, 11):
+    # This workaround relies on PySide internals verified for 6.11 and 6.12.
+    # defer_source_scans() leaves PySide alone if those internals change, and
+    # tests/test_deferred_features.py checks it against the installed PySide.
     from ._features import defer_source_scans as _defer_source_scans
     _defer_source_scans()
