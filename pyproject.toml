@@ -55,6 +55,8 @@ wheel = [
   "Cython==3.2.9",
   "filelock==4.3.3",
   "grako==3.16.5",
+  "h5py==3.16.0",
+  "hdf5plugin==7.1.0",
   "html2text==2025.4.15",
   "httpx==0.29.0",
   "ihm==2.2",
@@ -92,7 +94,6 @@ wheel = [
   # if you upgrade this
   "scipy==1.18.0",
   "sortedcontainers==2.4.0",
-  "tables==3.11.1",
   "tifffile==2026.7.14",
   "docutils==0.22",
   #

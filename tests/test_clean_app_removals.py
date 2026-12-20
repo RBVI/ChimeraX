@@ -134,17 +134,14 @@ def test_remove_source_maps(clean_app, tmp_path):
     assert all(p.exists() for p in kept)
 
 
-def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp_path):
+def test_remove_package_tests_handles_case_imported_and_sample_data(clean_app, tmp_path):
     sp = tmp_path
-    _write(sp / "tables/__init__.py", b"from .tests import print_versions, test\n")
-    tables_kept = [
-        _write(sp / "tables/tests/__init__.py"),
-        _write(sp / "tables/tests/common.py"),
-        _write(sp / "tables/tests/test_suite.py"),
+    _write(sp / "imported_pkg/__init__.py", b"from .tests import helper\n")
+    kept = [
+        _write(sp / "imported_pkg/tests/__init__.py"),
+        _write(sp / "imported_pkg/tests/common.py"),
     ]
     removed = [
-        _write(sp / "tables/tests/test_tables.py"),
-        _write(sp / "tables/tests/indexes.h5"),
         _write(sp / "Cython/Compiler/Tests/test_expr.py"),
         _write(sp / "matplotlib/mpl-data/sample_data/data.csv"),
         _write(sp / "jsonschema/benchmarks/bench.py"),
@@ -153,7 +150,7 @@ def test_remove_package_tests_handles_case_tables_and_sample_data(clean_app, tmp
 
     clean_app.remove_package_tests(str(sp))
 
-    assert all(p.exists() for p in tables_kept)
+    assert all(p.exists() for p in kept)
     assert cx_test.exists()
     assert all(not p.exists() for p in removed)
 

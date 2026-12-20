@@ -51,8 +51,7 @@
 # rotation need not be included.  The rotation angle is in degrees.
 # Symmetries need not be included.
 #
-# The file is saved with the Python PyTables modules which includes
-# additional attributes "VERSION", "CLASS", "TITLE", "PYTABLES_FORMAT_VERSION".
+# The file is saved with h5py (and hdf5plugin for optional compression filters).
 #
 def write_grid_as_chimera_map(grid_data, path, options = {}, progress = None):
 
@@ -77,32 +76,31 @@ def write_grid_as_chimera_map(grid_data, path, options = {}, progress = None):
 
     if settings['append']:      mode = 'a'
     else:                       mode = 'w'
-    import tables
-    h5file = tables.open_file(path, mode = mode)
-    try:
+    import hdf5plugin  # Register HDF5 compression filter plugins.
+    import h5py
+    with h5py.File(path, mode) as h5file:
         if progress:
             progress.close_on_cancel(h5file)
 
         if '/Chimera' in h5file:
-            cg = h5file.get_node('/Chimera')
+            cg = h5file['/Chimera']
         else:
-            cg = h5file.create_group(h5file.root, 'Chimera')
+            cg = h5file.create_group('Chimera')
 
         ioffset = next_suffix_number(cg, 'image')
         for i, d in enumerate(data_sets):
-            g = h5file.create_group(cg, 'image%d' % (i+ioffset))
+            g = cg.create_group('image%d' % (i+ioffset))
             write_grid_data(h5file, d, g, settings, progress)
-    finally:
-        h5file.close()
 
 # -----------------------------------------------------------------------------
 # Used to produce new group name when adding maps to an existing hdf file.
 #
 def next_suffix_number(group, prefix):
 
+    import h5py
     imax = 0
-    for gname in group._v_groups.keys():
-        if gname.startswith(prefix):
+    for gname, obj in group.items():
+        if isinstance(obj, h5py.Group) and gname.startswith(prefix):
             suffix = gname[len(prefix):]
             try:
                 imax = max(imax, int(suffix))
@@ -121,42 +119,37 @@ def write_grid_data(h5file, grid_data, g, settings, progress):
         progress.operation = 'Writing %s to %s' % (grid_data.name, wpath)
         progress.array_size(grid_data.size, grid_data.value_type.itemsize)
 
-    g._v_attrs.chimera_map_version = 1
+    g.attrs['chimera_map_version'] = 1
 
     from chimerax import app_dirs
-    g._v_attrs.chimera_version = '%s %s' % (app_dirs.appname, app_dirs.version)        # string
+    g.attrs['chimera_version'] = '%s %s' % (app_dirs.appname, app_dirs.version)        # string
 
     if grid_data.name:
-        g._v_attrs.name = data_name(grid_data)
+        g.attrs['name'] = data_name(grid_data)
 
-    # Need to use numpy arrays for attributes otherwise pytables 2.0 uses
-    # python pickle strings in the hdf file.  Want hdf file to be readable
-    # by other software without Python.
+    # Store numeric attributes as standard numpy arrays so the HDF5 file is
+    # readable by other software without Python.
     from numpy import array, float32
-    g._v_attrs.origin = array(grid_data.origin, float32)
-    g._v_attrs.step = array(grid_data.step, float32)
+    g.attrs['origin'] = array(grid_data.origin, float32)
+    g.attrs['step'] = array(grid_data.step, float32)
     if grid_data.cell_angles != (90,90,90):
-        g._v_attrs.cell_angles = array(grid_data.cell_angles, float32)
+        g.attrs['cell_angles'] = array(grid_data.cell_angles, float32)
     if grid_data.rotation != ((1,0,0),(0,1,0),(0,0,1)):
         from chimerax.geometry import matrix
         axis, angle = matrix.rotation_axis_angle(grid_data.rotation)
-        g._v_attrs.rotation_axis = array(axis, float32)
-        g._v_attrs.rotation_angle = array(angle, float32)
+        g.attrs['rotation_axis'] = array(axis, float32)
+        g.attrs['rotation_angle'] = array(angle, float32)
     if grid_data.symmetries:
-        g._v_attrs.symmetries = array(grid_data.symmetries.array(), float32)
+        g.attrs['symmetries'] = array(grid_data.symmetries.array(), float32)
     if grid_data.rgba is not None:
-        g._v_attrs.color = array(grid_data.rgba, float32)
+        g.attrs['color'] = array(grid_data.rgba, float32)
     if hasattr(grid_data, 'time') and grid_data.time is not None:
-        g._v_attrs.time = grid_data.time
+        g.attrs['time'] = grid_data.time
     if hasattr(grid_data, 'channel') and grid_data.channel is not None:
-        g._v_attrs.channel = grid_data.channel
-        
-    # Determine data type.
-    import tables
-    atom = tables.Atom.from_dtype(grid_data.value_type)
+        g.attrs['channel'] = grid_data.channel
 
     # Create data array, subsample arrays, and alternate chunk shape arrays.
-    arrays = make_arrays(h5file, g, grid_data.size, atom, settings)
+    arrays = make_arrays(h5file, g, grid_data.size, grid_data.value_type, settings)
 
     # Write values to primary and subsample arrays.
     isz,jsz,ksz = grid_data.size
@@ -198,22 +191,51 @@ def data_name(grid_data):
 
 # -----------------------------------------------------------------------------
 #
-def make_arrays(h5file, g, size, atom, settings):
+def _compression_kwargs(settings):
 
-    chunk_elements = settings['chunk_size'] // atom.itemsize
+    if not settings.get('compress'):
+        return {}
+
+    method = settings.get('compress_method', 'zlib')
+    level = settings.get('compress_level', 5)
+    shuffle = settings.get('compress_shuffle', True)
+
+    if method == 'lzo':
+        import warnings
+        warnings.warn("compression library 'lzo' is not available; using 'zlib' instead")
+        method = 'zlib'
+
+    if method in ('zlib', 'gzip'):
+        return {
+            'compression': 'gzip',
+            'compression_opts': level,
+            'shuffle': shuffle,
+        }
+
+    import hdf5plugin
+    if method == 'bzip2':
+        kwargs = dict(hdf5plugin.BZip2(blocksize = level))
+        kwargs['shuffle'] = shuffle
+        return kwargs
+
+    if method == 'blosc' or method.startswith('blosc:'):
+        cname = 'blosclz' if method == 'blosc' else method.split(':', 1)[1]
+        blosc_shuffle = hdf5plugin.Blosc.SHUFFLE if shuffle else hdf5plugin.Blosc.NOSHUFFLE
+        return dict(hdf5plugin.Blosc(cname = cname, clevel = level, shuffle = blosc_shuffle))
+
+    raise ValueError('Unsupported HDF5 compression method "%s"' % method)
+
+# -----------------------------------------------------------------------------
+#
+def make_arrays(h5file, g, size, dtype, settings):
+
+    chunk_elements = settings['chunk_size'] // dtype.itemsize
     chunk_shapes = settings['chunk_shapes']
     subsamples = settings['subsamples']
     min_subsample_elements = settings['min_subsample_elements']
 
-    if 'compress' in settings and settings['compress']:
-        method = settings.get('compress_method', 'zlib')
-        level = settings.get('compress_level', 5)
-        shuffle = settings.get('compress_shuffle', True)
-        from tables import Filters
-        filters = Filters(complevel = level, complib = method, shuffle = shuffle)
-    else:
-        filters = None
-    
+    comp_kwargs = _compression_kwargs(settings)
+
     arrays = []
     isize, jsize, ksize = size
     shape = (ksize,jsize,isize)
@@ -221,8 +243,9 @@ def make_arrays(h5file, g, size, atom, settings):
     for csname in chunk_shapes:
         cshape = chunk_shape(shape, csname, chunk_elements)
         if not cshape in cshapes:
-            a = h5file.create_carray(g, 'data_' + csname, atom, shape,
-                                     chunkshape = cshape, filters = filters)
+            chunks = True if (cshape is None and comp_kwargs) else cshape
+            a = g.create_dataset('data_' + csname, shape = shape, dtype = dtype,
+                                 chunks = chunks, **comp_kwargs)
             arrays.append(((1,1,1),a))
             cshapes[cshape] = True
 
@@ -246,10 +269,10 @@ def make_arrays(h5file, g, size, atom, settings):
             cshape = chunk_shape(shape, csname, chunk_elements)
             if not cshape in cshapes:
                 sstep = '%d_%d_%d' % tuple(step)
-                a = h5file.create_carray(g, 'data_%s_%s' % (csname,sstep), atom,
-                                         shape, chunkshape = cshape,
-                                         filters = filters)
-                a._v_attrs.subsample_spacing = array(step, int32)
+                chunks = True if (cshape is None and comp_kwargs) else cshape
+                a = g.create_dataset('data_%s_%s' % (csname,sstep), shape = shape,
+                                     dtype = dtype, chunks = chunks, **comp_kwargs)
+                a.attrs['subsample_spacing'] = array(step, int32)
                 arrays.append((step, a))
                 cshapes[cshape] = True
 

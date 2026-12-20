@@ -138,9 +138,6 @@ def remove_pycache(chimerax_root):
 
 
 TEST_DIRS = ("tests", "test")
-# tables/__init__.py imports print_versions and test from tables.tests;
-# keep only the minimal modules needed for that import to succeed.
-TABLES_TEST_KEEP = {"__init__.py", "common.py", "test_suite.py"}
 EXTRA_TEST_DATA_DIRS = (
     os.path.join("matplotlib", "mpl-data", "sample_data"),
     os.path.join("jsonschema", "benchmarks"),
@@ -149,7 +146,7 @@ EXTRA_TEST_DATA_DIRS = (
 
 def imported_at_load(package_dir, name):
     """Check whether a module in package_dir imports its 'name' subpackage
-    at the top level (e.g., tables/__init__.py imports tables.tests)"""
+    at the top level"""
     pattern = re.compile(r"^(from \.%s\b|from \. import .*\b%s\b)" % (name, name),
                          re.MULTILINE)
     for fn in os.listdir(package_dir):
@@ -201,14 +198,6 @@ def remove_package_tests(site_packages):
             test_dirs.append(path)
     for d in test_dirs:
         shutil.rmtree(d)
-    # Trim tables/tests test modules and fixtures while keeping what
-    # tables/__init__.py imports at load time.
-    tables_tests = os.path.join(site_packages, "tables", "tests")
-    if os.path.isdir(tables_tests) and not os.path.islink(tables_tests):
-        for fn in os.listdir(tables_tests):
-            if fn in TABLES_TEST_KEEP:
-                continue
-            _remove_tree_or_file(os.path.join(tables_tests, fn))
     for rel in EXTRA_TEST_DATA_DIRS:
         path = os.path.join(site_packages, rel)
         if os.path.isdir(path) and not os.path.islink(path):

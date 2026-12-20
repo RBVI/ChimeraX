@@ -24,7 +24,7 @@ imex/
 jpeg/
 	jpeg library, needed for image I/O
 Cython
-	Required by pytables which is the python interface to hdf5, for reading hdf5 density maps.
+	Used to wrap C++ atomic data structures.
 Jinja2
 	used internally by Sphinx
 Pillow
@@ -67,8 +67,6 @@ mesa/
 	Off-screen rendering in nogui mode using OSMesa (off-screen mesa), only used on Linux
 networkx
 	Layout and display network graphs, used by the contacts tool.
-numexpr/
-	Required by pytables which is the python interface to hdf5, for reading hdf5 density maps.
 numpy/
 	Numeric Python, needed for C++/Python interface
 numpydoc
@@ -98,8 +96,6 @@ pycollada/
 	COLLADA library, needed to read cellPack surface files
 pyflakes
 	used by flake8 for linting Python
-pytables/
-	tables library, python wrapper of hdf5, needed to read/write volume data
 pythomnic3k/
 	used for typechecking in llgr, NOT CURRENTLY USED
 python-dateutil

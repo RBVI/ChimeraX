@@ -94,7 +94,7 @@ endif
 	SHLIB_LINK = $(LOADER) $(LDFLAGS) -dynamiclib -headerpad_max_install_names -install_name @rpath/$(SHLIB) -o $(SHLIB) $(OBJS) $(LIBS)
 	PROG_EXT =
 	PROG_LINK = $(LOADER) $(LDFLAGS) -o $(PROG) $(OBJS) $(LIBS)
-	# sysctl needs to be on path for numpy, numexpr, pytables
+	# sysctl needs to be on path for numpy
 	export PATH := $(PATH):/usr/sbin
 ifdef DEBUG
 	OPT = -g -Wall -Wextra

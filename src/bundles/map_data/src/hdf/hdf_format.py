@@ -10,7 +10,7 @@
 # === UCSF ChimeraX Copyright ===
 
 # -----------------------------------------------------------------------------
-# Read 3d array data from a HDF5 file using PyTables (table).
+# Read 3d array data from a HDF5 file using h5py.
 # The entire directory tree in the HDF5 file is searched for all 3D numeric arrays.
 #
 class HDFData:
@@ -22,22 +22,19 @@ class HDFData:
         import os.path
         self.name = os.path.basename(path)
     
-        import tables
-        f = tables.open_file(path)
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        with h5py.File(path, 'r') as f:
+            arrays = self.find_arrays(f)
+            if len(arrays) == 0:
+                raise SyntaxError('HDF5 file %s contains no 3d arrays' % path)
 
-        arrays = self.find_arrays(f.root)
-        if len(arrays) == 0:
-            raise SyntaxError('HDF5 file %s contains no 3d arrays' % path)
-
-        imlist = [HDFImage(a) for a in arrays]
-        imlist.sort(key = lambda i: i.name)
-        self.images = imlist
-
-        f.close()
+            imlist = [HDFImage(a) for a in arrays]
+            imlist.sort(key = lambda i: i.name)
+            self.images = imlist
 
     # --------------------------------------------------------------------------
-    # Return list of grouped arrays.  Each element is a tuple containing a
-    # group and a list of 2-d and 3-d arrays that are children of the group.
+    # Return list of 3-d arrays under parent.
     #
     def find_arrays(self, parent, arrays = None):
 
@@ -46,14 +43,13 @@ class HDFData:
 
         garrays = []
         groups = []
-        from tables.array import Array
-        from tables.group import Group
-        for node in parent._f_iter_nodes():
-            if isinstance(node, Array):
+        import h5py
+        for node in parent.values():
+            if isinstance(node, h5py.Dataset):
                 dims = len(node.shape)
                 if dims == 3:
                     garrays.append(node)
-            elif isinstance(node, Group):
+            elif isinstance(node, h5py.Group):
                 groups.append(node)
 
         if garrays:
@@ -72,17 +68,17 @@ class HDFData:
     def read_matrix(self, ijk_origin, ijk_size, ijk_step,
                     array_path, array, progress):
 
-        import tables
-        f = tables.open_file(self.path)
-        if progress:
-            progress.close_on_cancel(f)
-        a = f.get_node(array_path)
-        from ..cmap import copy_hdf5_array
-        copy_hdf5_array(a, ijk_origin, ijk_size, ijk_step, array, progress)
-        if progress:
-            progress.done()
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        with h5py.File(self.path, 'r') as f:
+            if progress:
+                progress.close_on_cancel(f)
+            a = f[array_path]
+            from ..cmap import copy_hdf5_array
+            copy_hdf5_array(a, ijk_origin, ijk_size, ijk_step, array, progress)
+            if progress:
+                progress.done()
 
-        f.close()
         return array
 
     # --------------------------------------------------------------------------
@@ -90,17 +86,17 @@ class HDFData:
     def find_attribute(self, attribute_name):
         '''Used for finding segmentation attributes.'''
         values = []
-        import tables
-        f = tables.open_file(self.path)
-        from tables.array import Array
-        from tables.group import Group
-        for node in f.root._f_walknodes():
-            if isinstance(node, Array) and node.name == attribute_name:
-                values.append((node._v_pathname, node.read()))
-            elif isinstance(node, Group) and attribute_name in node._v_attrs:
-                a = getattr(node._v_attrs, attribute_name)
-                values.append(('%s/%s' % (node._v_pathname, attribute_name), a))
-        f.close()
+        import posixpath
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        from ..cmap.cmap_format import _walk_nodes
+        with h5py.File(self.path, 'r') as f:
+            for node in _walk_nodes(f):
+                if isinstance(node, h5py.Dataset) and posixpath.basename(node.name) == attribute_name:
+                    values.append((node.name, node[()]))
+                elif isinstance(node, h5py.Group) and attribute_name in node.attrs:
+                    a = node.attrs[attribute_name]
+                    values.append(('%s/%s' % (node.name.rstrip('/'), attribute_name), a))
         if len(values) > 1:
             paths = ','.join(path for path,value in values[:5])
             if len(paths) > 5:
@@ -118,8 +114,8 @@ class HDFImage:
     def __init__(self, array):
 
         # TODO: Handle error when group has only subsample arrays
-        self.array_path = array._v_pathname
-        from os.path import basename
-        self.name = basename(self.array_path)
+        self.array_path = array.name
+        import posixpath
+        self.name = posixpath.basename(self.array_path)
         self.size = tuple(reversed(array.shape))
-        self.value_type = array.atom.dtype
+        self.value_type = array.dtype

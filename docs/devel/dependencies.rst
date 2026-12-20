@@ -32,11 +32,13 @@ Packages from PyPi Python package manager
 * appdirs - cross-platform access to application directories, variable chimerax.app_dirs uses it.
 * colorama - color terminal output for nogui mode
 * comtypes - used for space navigator device input on Windows
-* Cython - required by pytables which is the python interface to hdf5, for reading hdf5 density maps.  Also used to wrap C++ atomic data structures.
+* Cython - used to wrap C++ atomic data structures.
 * distlib - used by toolshed for working with Python wheel files
 * distro - Linux distribution info, used by bug reporter
 * filelock - used by toolshed to lock files when installing bundles
 * grako - grammar compiler for parsing atom specifiers in ChimeraX commands
+* h5py - read and write HDF5 files, usually volume data
+* hdf5plugin - HDF5 compression filters (Blosc, BZip2, etc.) for h5py
 * html2text - converts html to plain text, used to output log messages in no gui mode and for bug reports.
 * ihm - library to read Integrative Hybrid Model files from PDBDev
 * imagecodecs-lite - Reading Tiff image files light microscopy stacks with formats not handled by pillow.
@@ -61,7 +63,6 @@ Packages from PyPi Python package manager
 * scipy - math/science library used to compute helix tubes
 * six -	compatibility module for Python 2 and 3, used by numpy/matplotlib and more
 * sortedcontainers - use sorted dictionary SortedDict for color and command managers
-* tables - read HDF5 files, usually volume data
 * tifffile - read TIFF image stacks for 3D light microscopy, high performance, 16-bit format support
 * tinyarray - efficient small C arrays, used for atom coordinates, numpy is much less efficient
 * WMI - Windows OS info used by bug reporter

@@ -110,67 +110,75 @@ class IMS_Data:
         import os.path
         self.name = os.path.basename(path)
     
-        import tables
-        f = tables.open_file(path, chunk_cache_size = hdf5_cache_size)
-
-        # Imaris image header values are numpy arrays of characters. Ugh.
-        dsi = f.root.DataSetInfo
-        im = dsi.Image._v_attrs
-        extent = [(float(im['ExtMin%d' % a].tobytes()), float(im['ExtMax%d' % a].tobytes())) for a in (0,1,2)]
-        size = [int(im[axis].tobytes()) for axis in ('X','Y','Z')]
-        origin = [e1 for e1,e2 in extent]
-        step = [(e2-e1)/s for (e1,e2),s in zip(extent,size)]
-
-        # Colors
-        ccolors = self.channel_colors(dsi)
-        default_colors = ((1,0,0,1),(0,1,0,1),(0,0,1,0),(0,1,1,1),(1,1,0,1),(1,0,1,1))
-
-        agroups = self.find_arrays(f.root)
-        if len(agroups) == 0:
-            raise SyntaxError('Imaris file %s contains no 3d arrays' % path)
-
-        # Sort data arrays by channel, time and resolution level.
-        ch_arrays = {}
-        for g,a in agroups:
-            if len(a) != 1:
-                # TODO: Warn, should never find multiple 3d arrays.
-                continue
-            gn = g._v_name
-            if gn.startswith('Channel'):
-                channel = int(gn.split()[1])
-                gp = g._v_parent
-                gpn = gp._v_name
-                if gpn.startswith('TimePoint'):
-                    time = int(gpn.split()[1])
-                    gpp = gp._v_parent
-                    gppn = gpp._v_name
-                    if gppn.startswith('ResolutionLevel'):
-                        level = int(gppn.split()[1])
-                        if channel not in ch_arrays:
-                            ch_arrays[channel] = {}
-                        if time not in ch_arrays[channel]:
-                            ch_arrays[channel][time] = []
-                        ch_arrays[channel][time].append((level, g, a[0]))
-
-        cimages = {}
-        for c, times in ch_arrays.items():
-            rgba = ccolors[c] if c < len(ccolors) else default_colors[c%len(default_colors)]
-            cimages[c] = cim = []
-            for t, levels in times.items():
-                for lev,g,a in sorted(levels):
-                    if lev == 0:
-                        i = IMS_Image(t,c,g,a,size,origin,step,rgba)
-                        cim.append(i)
-                    else:
-                        ss = 2**lev
-                        cell_size = (ss,ss,ss)
-                        ssize = tuple(s//ss for s in size)
-                        i.subsamples.append((cell_size, ssize, a._v_pathname))
-            cim.sort(key = lambda i: i.time)
-
-        self.channel_images = cimages
-
+        import posixpath
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
         self.keep_open = keep_open
+        self.hdf_file = None
+        f = h5py.File(path, 'r', rdcc_nbytes = hdf5_cache_size)
+        try:
+            # Imaris image header values are numpy arrays of characters. Ugh.
+            dsi = f['DataSetInfo']
+            im = dsi['Image'].attrs
+            extent = [(float(_attr_bytes(im['ExtMin%d' % a])),
+                       float(_attr_bytes(im['ExtMax%d' % a]))) for a in (0,1,2)]
+            size = [int(_attr_bytes(im[axis])) for axis in ('X','Y','Z')]
+            origin = [e1 for e1,e2 in extent]
+            step = [(e2-e1)/s for (e1,e2),s in zip(extent,size)]
+
+            # Colors
+            ccolors = self.channel_colors(dsi)
+            default_colors = ((1,0,0,1),(0,1,0,1),(0,0,1,0),(0,1,1,1),(1,1,0,1),(1,0,1,1))
+
+            agroups = self.find_arrays(f)
+            if len(agroups) == 0:
+                raise SyntaxError('Imaris file %s contains no 3d arrays' % path)
+
+            # Sort data arrays by channel, time and resolution level.
+            ch_arrays = {}
+            for g,a in agroups:
+                if len(a) != 1:
+                    # TODO: Warn, should never find multiple 3d arrays.
+                    continue
+                gn = posixpath.basename(g.name)
+                if gn.startswith('Channel'):
+                    channel = int(gn.split()[1])
+                    gp = g.parent
+                    gpn = posixpath.basename(gp.name)
+                    if gpn.startswith('TimePoint'):
+                        time = int(gpn.split()[1])
+                        gpp = gp.parent
+                        gppn = posixpath.basename(gpp.name)
+                        if gppn.startswith('ResolutionLevel'):
+                            level = int(gppn.split()[1])
+                            if channel not in ch_arrays:
+                                ch_arrays[channel] = {}
+                            if time not in ch_arrays[channel]:
+                                ch_arrays[channel][time] = []
+                            ch_arrays[channel][time].append((level, g, a[0]))
+
+            cimages = {}
+            for c, times in ch_arrays.items():
+                rgba = ccolors[c] if c < len(ccolors) else default_colors[c%len(default_colors)]
+                cimages[c] = cim = []
+                for t, levels in times.items():
+                    for lev,g,a in sorted(levels):
+                        if lev == 0:
+                            i = IMS_Image(t,c,g,a,size,origin,step,rgba)
+                            cim.append(i)
+                        else:
+                            ss = 2**lev
+                            cell_size = (ss,ss,ss)
+                            ssize = tuple(s//ss for s in size)
+                            i.subsamples.append((cell_size, ssize, a.name))
+                cim.sort(key = lambda i: i.time)
+
+            self.channel_images = cimages
+        except Exception:
+            f.close()
+            raise
+
+        self.hdf5_cache_size = hdf5_cache_size
         self.hdf_file = f if keep_open else None
         if not keep_open:
             f.close()
@@ -199,14 +207,13 @@ class IMS_Data:
 
         garrays = []
         groups = []
-        from tables.array import Array
-        from tables.group import Group
-        for node in parent._f_iter_nodes():
-            if isinstance(node, Array):
+        import h5py
+        for node in parent.values():
+            if isinstance(node, h5py.Dataset):
                 dims = len(node.shape)
                 if dims == 3:
                     garrays.append(node)
-            elif isinstance(node, Group):
+            elif isinstance(node, h5py.Group):
                 groups.append(node)
 
         if garrays:
@@ -228,19 +235,26 @@ class IMS_Data:
 #        import traceback
 #        traceback.print_stack()
         
-        import tables
-        f = self.hdf_file if self.keep_open else tables.open_file(self.path)
-        if progress:
-            progress.close_on_cancel(f)
-#        array_path = choose_chunk_size(f, array_paths, ijk_size)
-        a = f.get_node(array_path)
-        from ..cmap import copy_hdf5_array
-        copy_hdf5_array(a, ijk_origin, ijk_size, ijk_step, array, progress)
-        if progress:
-            progress.done()
-
-        if not self.keep_open:
-            f.close()
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        if self.keep_open:
+            if self.hdf_file is None:
+                self.hdf_file = h5py.File(self.path, 'r', rdcc_nbytes = self.hdf5_cache_size)
+            f = self.hdf_file
+        else:
+            f = h5py.File(self.path, 'r')
+        try:
+            if progress:
+                progress.close_on_cancel(f)
+#            array_path = choose_chunk_size(f, array_paths, ijk_size)
+            a = f[array_path]
+            from ..cmap import copy_hdf5_array
+            copy_hdf5_array(a, ijk_origin, ijk_size, ijk_step, array, progress)
+            if progress:
+                progress.done()
+        finally:
+            if not self.keep_open:
+                f.close()
         return array
 
     # --------------------------------------------------------------------------
@@ -250,14 +264,19 @@ class IMS_Data:
         ccolors = []
         while True:
             cnum = len(ccolors)
-            cd = getattr(dataset_info, 'Channel %d' % cnum, None)
+            cd = dataset_info.get('Channel %d' % cnum)
             if cd is None:
                 break
-            a = cd._v_attrs
-            color = a.Color.tobytes()
+            a = cd.attrs
+            color = _attr_bytes(a['Color'])
             rgba = tuple(float(r) for r in color.split()) + (1.0,)
             ccolors.append(rgba)
         return ccolors
+
+# -----------------------------------------------------------------------------
+#
+def _attr_bytes(value):
+    return value.tobytes() if hasattr(value, 'tobytes') else value
 
 # -----------------------------------------------------------------------------
 #
@@ -268,7 +287,7 @@ class IMS_Image:
         self.time = time
         self.channel = channel
         
-        self.array_path = array._v_pathname
+        self.array_path = array.name
 
         # The array size in the HDF5 is actually padded out to maybe multiples of 32 by Imaris. Ick.
         self.size = size
@@ -280,7 +299,7 @@ class IMS_Image:
         # self.step = self.find_plane_spacing(group)
         self.origin = origin
         # self.origin = self.find_origin(group)
-        self.value_type = array.atom.dtype
+        self.value_type = array.dtype
         # self.value_type = self.check_array_types(parrays + sarrays)
         self.cell_angles = (90.0, 90.0, 90.0)
         # self.cell_angles = self.find_cell_angles(group)
@@ -291,28 +310,15 @@ class IMS_Image:
         self.default_color = color
 
         self.subsamples = []
-        # subsamples = []
-        # stable = {}
-        # for a in sarrays:
-        #     step = tuple(a._v_attrs.subsample_spacing)
-        #     size = tuple(reversed(a.shape))
-        #     if not (step,size) in stable:
-        #         array_paths = [a._v_pathname]
-        #         subsamples.append((step, size, array_paths))
-        #         stable[(step,size)] = array_paths
-        #     else:
-        #         stable[(step,size)].append(a._v_pathname)
-        # self.subsamples = subsamples
 
     # --------------------------------------------------------------------------
     #
     def find_name(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'name' in va:
-            name = va.name
+            name = va['name']
             if isinstance(name, bytes):
-                # This was needed in Python 2
                 name = name.decode('utf-8')
             return name
         return ''
@@ -321,9 +327,9 @@ class IMS_Image:
     #
     def find_plane_spacing(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'step' in va:
-            step = tuple(float(s) for s in va.step)
+            step = tuple(float(s) for s in va['step'])
         else:
             step = (1.0, 1.0, 1.0)
         return step
@@ -332,9 +338,9 @@ class IMS_Image:
     #
     def find_origin(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'origin' in va:
-            origin = tuple(float(o) for o in va.origin)
+            origin = tuple(float(o) for o in va['origin'])
         else:
             origin = (0.0, 0.0, 0.0)
         return origin
@@ -343,9 +349,9 @@ class IMS_Image:
     #
     def find_cell_angles(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'cell_angles' in va:
-            cell_angles = tuple(float(a) for a in va.cell_angles)
+            cell_angles = tuple(float(a) for a in va['cell_angles'])
         else:
             cell_angles = (90.0, 90.0, 90.0)
         return cell_angles
@@ -354,10 +360,10 @@ class IMS_Image:
     #
     def find_rotation(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'rotation_axis' in va and 'rotation_angle' in va:
-            axis = va.rotation_axis
-            angle = va.rotation_angle
+            axis = va['rotation_axis']
+            angle = va['rotation_angle']
             from chimerax.geometry import matrix
             r = matrix.rotation_from_axis_angle(axis, angle)
         else:
@@ -368,10 +374,10 @@ class IMS_Image:
     #
     def find_symmetries(self, group):
 
-        va = group._v_attrs
+        va = group.attrs
         if 'symmetries' in va:
             from chimerax.geometry import Places
-            sym = Places(place_array = va.symmetries)
+            sym = Places(place_array = va['symmetries'])
         else:
             sym = None
         return sym
@@ -394,9 +400,9 @@ class IMS_Image:
     #
     def check_array_types(self, arrays):
 
-        dtype = arrays[0].atom.dtype
+        dtype = arrays[0].dtype
         for a in arrays[1:]:
-            if a.atom.dtype != dtype:
+            if a.dtype != dtype:
                 self.mismatched_arrays(arrays)
         return dtype
 
@@ -404,12 +410,13 @@ class IMS_Image:
     #
     def mismatched_arrays(self, arrays):
 
+        import posixpath
         a0 = arrays[0]
-        file_path = a0._v_file.filename
-        group_path = a0._v_parent._v_pathname
+        file_path = a0.file.filename
+        group_path = a0.parent.name
         message = 'Imaris file %s has a group %s containing arrays of different sizes or value types\n' % (file_path, group_path)
         sizes = '\n'.join(['  %s  (%d,%d,%d)  %s' %
-                           ((a._v_name,) + tuple(a.shape) + (a.atom.dtype.name,))
+                           ((posixpath.basename(a.name),) + tuple(a.shape) + (a.dtype.name,))
                            for a in arrays])
         message += sizes
         raise SyntaxError(message)
@@ -424,8 +431,10 @@ def choose_chunk_size(f, array_paths, ijk_size):
     alist = []
     shape = tuple(reversed(ijk_size))
     for p in array_paths:
-        a = f.get_node(p)
-        cshape = a._v_chunkshape
+        a = f[p]
+        cshape = a.chunks
+        if cshape is None:
+            cshape = a.shape
         pad = [(cshape[i] - (shape[i]%cshape[i]))%cshape[i] for i in (0,1,2)]
         extra = sum([pad[i] * shape[(i+1)%3] * shape[(i+2)%3] for i in (0,1,2)])
         alist.append((extra, p))

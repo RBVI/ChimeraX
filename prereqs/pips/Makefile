@@ -93,7 +93,7 @@ app-install: app_requirements.txt $(PLATO_WHEELS)
 endif
 	# What the builds of packages in app_requirements.txt need, installed first
 	# (in one install, since each takes a while to start):
-	# - Cython, so ndindex builds on Linux ARM64
+	# - Cython (on Intel macOS, our explicit x86_64 wheel; see #21074)
 	# - numpy
 	# - On Linux ARM64, what pynmrstar's sdist needs
 	# - On Darwin Intel, what cryptography's sdist needs, cffi included

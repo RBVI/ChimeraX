@@ -10,7 +10,7 @@
 # === UCSF ChimeraX Copyright ===
 
 # -----------------------------------------------------------------------------
-# Read 3-d array data from an EMAN HDF5 file using PyTables (table).
+# Read 3-d array data from an EMAN HDF5 file using h5py.
 #
 # Example EMAN micrograph micrograph_616003.hdf file layout.
 # Command: h5dump -A micrograph_616003.hdf 
@@ -51,21 +51,16 @@ class EMAN_HDF_Data:
         import os.path
         self.name = os.path.basename(path)
 
-        # Suppress warnings about HDF5 data names that are not legal python attribute names.
-        import warnings, tables
-        warnings.simplefilter('ignore', category = tables.NaturalNameWarning)
-        
-        f = tables.open_file(path)
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        with h5py.File(path, 'r') as f:
+            arrays = self.find_arrays(f)
+            # if len(arrays) == 0:
+            #     raise SyntaxError('EMAN HDF5 file %s contains no arrays\n' % path
+            #                       + 'Perhaps this is not an EMAN HDF5 file.\n'
+            #                       + 'Try command "open file-path format cmap" to open generic HDF5 data')
 
-        arrays = self.find_arrays(f.root)
-        # if len(arrays) == 0:
-        #     raise SyntaxError('EMAN HDF5 file %s contains no arrays\n' % path
-        #                       + 'Perhaps this is not an EMAN HDF5 file.\n'
-        #                       + 'Try command "open file-path format cmap" to open generic HDF5 data')
-
-        self.images = [EMAN_HDF_Image(a) for a in arrays]
-
-        f.close()
+            self.images = [EMAN_HDF_Image(a) for a in arrays]
 
     # --------------------------------------------------------------------------
     # Return list of arrays.
@@ -73,17 +68,18 @@ class EMAN_HDF_Data:
     def find_arrays(self, parent):
 
         try:
-            i = parent.MDF.images
-        except Exception:
+            i = parent['MDF/images']
+        except KeyError:
             return []
 
         arrays = []
-        from tables.array import Array
-        from tables.group import Group
-        for g in i._f_iter_nodes():
-            if isinstance(g, Group) and 'image' in g:
-                a = g.image
-                if isinstance(a, Array) and len(a.shape) in (2,3):
+        import h5py
+        if not isinstance(i, h5py.Group):
+            return []
+        for g in i.values():
+            if isinstance(g, h5py.Group) and 'image' in g:
+                a = g['image']
+                if isinstance(a, h5py.Dataset) and len(a.shape) in (2,3):
                     arrays.append(a)
 
         return arrays
@@ -99,20 +95,20 @@ class EMAN_HDF_Data:
         i0,j0,k0 = ijk_origin
         isz,jsz,ksz = ijk_size
         istep,jstep,kstep = ijk_step
-        import tables
-        f = tables.open_file(self.path)
-        if progress:
-            progress.close_on_cancel(f)
-        a = f.get_node(array_path)
-        for k in range(k0,k0+ksz,kstep):
-            if len(a.shape) == 3:
-                plane = a[k,j0:j0+jsz:jstep,i0:i0+isz:istep]
-            else:
-                plane = a[j0:j0+jsz:jstep,i0:i0+isz:istep]  # 2d array
-            array[(k-k0)//kstep,:,:] = plane
+        import hdf5plugin  # Register HDF5 compression filter plugins.
+        import h5py
+        with h5py.File(self.path, 'r') as f:
             if progress:
-                progress.plane((k-k0)//kstep)
-        f.close()
+                progress.close_on_cancel(f)
+            a = f[array_path]
+            for k in range(k0,k0+ksz,kstep):
+                if len(a.shape) == 3:
+                    plane = a[k,j0:j0+jsz:jstep,i0:i0+isz:istep]
+                else:
+                    plane = a[j0:j0+jsz:jstep,i0:i0+isz:istep]  # 2d array
+                array[(k-k0)//kstep,:,:] = plane
+                if progress:
+                    progress.plane((k-k0)//kstep)
         return array
 
 # -----------------------------------------------------------------------------
@@ -121,27 +117,31 @@ class EMAN_HDF_Image:
 
     def __init__(self, array):
 
-        self.array_path = array._v_pathname
+        self.array_path = array.name
         self.size = tuple(reversed(array.shape))
         if len(self.size) == 2:
             self.size += (1,)   # Add third dimension to 2d plane.
 
-        g = array._v_parent._v_attrs
-        self.value_type = array.atom.dtype
+        g = array.parent.attrs
+        self.value_type = array.dtype
 
+        import numpy
         eman_step = ('EMAN.apix_x', 'EMAN.apix_y', 'EMAN.apix_z')
         if eman_step[0] in g and eman_step[1] in g and eman_step[2] in g:
-            self.step = tuple([float(getattr(g, n)[0]) for n in eman_step])
+            self.step = tuple(float(numpy.asarray(g[n]).flat[0]) for n in eman_step)
         else:
             self.step = (1.0, 1.0, 1.0)
 
         self.origin = (0,0,0)
         eman_align3d = 'EMAN.xform.align3d'
         if eman_align3d in g:
-            a = getattr(g, eman_align3d)
-            import numpy
-            if isinstance(a, numpy.ndarray) and len(a) == 1:
+            a = g[eman_align3d]
+            t = None
+            if isinstance(a, numpy.ndarray) and a.ndim > 0 and len(a) == 1:
                 t = a[0]
+            elif getattr(a, 'dtype', None) is not None and a.dtype.names:
+                t = a
+            if t is not None:
                 tf = [[float(t['%d%d' % (r,c)]) for c in (0,1,2,3)]
                       for r in (0,1,2)]
                 self.origin = [tf[i][3]*self.step[i] for i in (0,1,2)]

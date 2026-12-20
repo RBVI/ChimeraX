@@ -606,7 +606,7 @@ def init(argv, event_loop=True):
     if sys.platform.startswith("darwin"):
         paths = os.environ["PATH"].split(":")
         if "/usr/sbin" not in paths:
-            # numpy, numexpr, and pytables need sysctl in path
+            # numpy needs sysctl in path
             paths.append("/usr/sbin")
             os.environ["PATH"] = ":".join(paths)
         del paths
