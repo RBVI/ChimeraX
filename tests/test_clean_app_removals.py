@@ -262,12 +262,19 @@ def _make_pe(machine=0x8664, pe32_plus=True, signed=False, num_symbols=0,
     struct.pack_into("<H", opt, 0, 0x20B if pe32_plus else 0x10B)
     rva_off, dd_off = (108, 112) if pe32_plus else (92, 96)
     struct.pack_into("<I", opt, rva_off, 16)
+    if import_dir != (0, 0):
+        struct.pack_into("<II", opt, dd_off + 8, *import_dir)
     if signed:
         struct.pack_into("<II", opt, dd_off + 32, 0x1000, 256)
+    if iat_dir != (0, 0):
+        struct.pack_into("<II", opt, dd_off + 96, *iat_dir)
 
+    specs = list(section_specs) + [
+        (name, 0, 0, 0, 0) for name in section_names
+    ]
     strtab = bytearray(4)
     sec_table = bytearray()
-    for name in section_names:
+    for name, vsize, va, rsize, characteristics in specs:
         sec = bytearray(40)
         if len(name) <= 8:
             sec[:len(name)] = name
@@ -276,6 +283,8 @@ def _make_pe(machine=0x8664, pe32_plus=True, signed=False, num_symbols=0,
             strtab.extend(name + b"\x00")
             ref = f"/{off}".encode()
             sec[:len(ref)] = ref
+        struct.pack_into("<III", sec, 8, vsize, va, rsize)
+        struct.pack_into("<I", sec, 36, characteristics)
         sec_table.extend(sec)
 
     body_start = 64 + 4 + 20 + opt_size + len(sec_table)
@@ -284,7 +293,7 @@ def _make_pe(machine=0x8664, pe32_plus=True, signed=False, num_symbols=0,
     coff = struct.pack(
         "<HHIIIHH",
         machine,
-        len(section_names),
+        len(specs),
         0,
         symtab_offset,
         num_symbols,
@@ -393,6 +402,85 @@ def test_strip_windows_binaries_no_strip_tool(clean_app, tmp_path, monkeypatch):
     lib = _write(tmp_path / "a.dll", _make_pe(0x8664, num_symbols=4))
     assert clean_app.strip_windows_binaries(str(tmp_path)) == 0
     assert lib.exists()
+
+
+def test_strip_windows_binaries_skips_cygwin_and_readonly_idata(
+        clean_app, tmp_path, monkeypatch):
+    writable_idata = (b".idata", 0x1000, 0x2000, 0x1000, 0xC0000040)
+    readonly_idata = (b".idata", 0x1000, 0x2000, 0x1000, 0x40000040)
+
+    cygwin_bytes = _make_pe(
+        0x8664,
+        num_symbols=8,
+        section_specs=[writable_idata, (b".cygwin_dll_common", 0x100, 0x3000, 0x100, 0xD0000040)],
+        import_dir=(0x2000, 0x400),
+        payload=b"C" * 128,
+    )
+    no_iat_bytes = _make_pe(
+        0x8664,
+        num_symbols=8,
+        section_specs=[writable_idata],
+        import_dir=(0x2000, 0x400),
+        payload=b"N" * 128,
+    )
+    no_iat_stripped = _make_pe(
+        0x8664,
+        section_specs=[readonly_idata],
+        import_dir=(0x2000, 0x400),
+    )
+    with_iat_bytes = _make_pe(
+        0x8664,
+        num_symbols=8,
+        section_specs=[writable_idata],
+        import_dir=(0x2000, 0x400),
+        iat_dir=(0x2100, 0x100),
+        payload=b"W" * 128,
+    )
+    with_iat_stripped = _make_pe(
+        0x8664,
+        section_specs=[readonly_idata],
+        import_dir=(0x2000, 0x400),
+        iat_dir=(0x2100, 0x100),
+    )
+
+    cygwin = _write(tmp_path / "amber20/bin/cygwin1.dll", cygwin_bytes)
+    no_iat = _write(tmp_path / "bin/no_iat.dll", no_iat_bytes)
+    with_iat = _write(tmp_path / "bin/with_iat.exe", with_iat_bytes)
+
+    assert clean_app.pe_is_cygwin_runtime(str(cygwin))
+    assert not clean_app.pe_is_cygwin_runtime(str(no_iat))
+    assert clean_app.pe_imports_writable(str(no_iat))
+
+    stripped_names = []
+
+    def fake_run(cmd, **kw):
+        copy = Path(cmd[2])
+        stripped_names.append(copy.name)
+        if copy.name.startswith("no_iat.dll"):
+            copy.write_bytes(no_iat_stripped)
+        elif copy.name.startswith("with_iat.exe"):
+            copy.write_bytes(with_iat_stripped)
+        else:
+            raise AssertionError(f"unexpected strip target: {copy}")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setenv("STRIP", "/fake/strip")
+    monkeypatch.setattr(clean_app.subprocess, "run", fake_run)
+
+    freed = clean_app.strip_windows_binaries(str(tmp_path))
+
+    # cygwin1.dll is skipped before invoking strip; no_iat.dll is kept
+    # unstripped because strip made .idata read-only with no IAT directory;
+    # with_iat.exe has an IAT directory so stripping it succeeds.
+    assert cygwin.read_bytes() == cygwin_bytes
+    assert no_iat.read_bytes() == no_iat_bytes
+    assert with_iat.read_bytes() == with_iat_stripped
+    assert freed == len(with_iat_bytes) - len(with_iat_stripped)
+    assert sorted(stripped_names) == [
+        "no_iat.dll" + clean_app.STRIP_SUFFIX,
+        "with_iat.exe" + clean_app.STRIP_SUFFIX,
+    ]
+    assert not list(tmp_path.rglob("*" + clean_app.STRIP_SUFFIX))
 
 
 def test_remove_tkinter_matches_tcl9_windows_dll(clean_app, tmp_path):

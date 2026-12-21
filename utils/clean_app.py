@@ -531,6 +531,69 @@ ELF_MACHINES = {"x86_64": 62, "amd64": 62, "aarch64": 183, "arm64": 183}
 PE_MACHINES = {"x86_64": 0x8664, "amd64": 0x8664,
                "arm64": 0xAA64, "aarch64": 0xAA64}
 PE_DEBUG_SECTIONS = (b".debug", b".zdebug", b".stab")
+# Cygwin/MSYS runtime DLLs (e.g. cygwin1.dll) use custom section layouts and
+# alignments that GNU strip alters, breaking initialization (0xC0000142).
+PE_SKIP_STRIP_SECTIONS = (b".cygheap", b".cygwin_dll_common")
+IMAGE_SCN_MEM_WRITE = 0x80000000
+
+
+def _read_pe_headers(f):
+    """Parse DOS, COFF, Optional, and Section headers from an open PE file.
+
+    Returns (machine, is_signed, symtab_offset, num_symbols, data_dirs, sections)
+    where data_dirs is a list of (rva, size) tuples and sections is a list of
+    (name, vsize, va, rsize, characteristics), or None if not a valid PE file.
+    """
+    dos = f.read(64)
+    if len(dos) < 64 or not dos.startswith(b"MZ"):
+        return None
+    pe_offset = int.from_bytes(dos[60:64], "little")
+    f.seek(pe_offset)
+    if f.read(4) != b"PE\0\0":
+        return None
+    coff = f.read(20)
+    if len(coff) < 20:
+        return None
+    machine, num_sections, _, symtab_offset, num_symbols, \
+        opt_size, _ = struct.unpack("<HHIIIHH", coff)
+    opt = f.read(opt_size)
+    if len(opt) < opt_size:
+        return None
+    data_dirs = []
+    if opt_size >= 2:
+        magic, = struct.unpack_from("<H", opt, 0)
+        if magic == 0x10B:      # PE32
+            rva_off, dd_off = 92, 96
+        elif magic == 0x20B:    # PE32+
+            rva_off, dd_off = 108, 112
+        else:
+            rva_off = dd_off = None
+        if dd_off is not None and opt_size >= dd_off:
+            num_rva, = struct.unpack_from("<I", opt, rva_off)
+            max_rva = min(num_rva, (opt_size - dd_off) // 8)
+            for i in range(max_rva):
+                data_dirs.append(struct.unpack_from("<II", opt, dd_off + i * 8))
+    is_signed = len(data_dirs) > 4 and data_dirs[4][1] > 0
+    sec_table = f.read(num_sections * 40) if num_sections > 0 else b""
+    if len(sec_table) < num_sections * 40:
+        return None
+    strtab_offset = symtab_offset + num_symbols * 18 if symtab_offset else 0
+    sections = []
+    for i in range(num_sections):
+        entry = sec_table[i * 40:(i + 1) * 40]
+        name = entry[:8].rstrip(b"\x00")
+        vsize, va, rsize = struct.unpack_from("<III", entry, 8)
+        characteristics, = struct.unpack_from("<I", entry, 36)
+        if name.startswith(b"/") and strtab_offset:
+            try:
+                off = int(name[1:])
+            except ValueError:
+                pass
+            else:
+                f.seek(strtab_offset + off)
+                name = f.read(32).split(b"\x00", 1)[0]
+        sections.append((name, vsize, va, rsize, characteristics))
+    return (machine, is_signed, symtab_offset, num_symbols, data_dirs, sections)
 
 
 def pe_info(path):
@@ -538,56 +601,61 @@ def pe_info(path):
     or None if path is not a valid PE file."""
     try:
         with open(path, "rb") as f:
-            dos = f.read(64)
-            if len(dos) < 64 or not dos.startswith(b"MZ"):
+            parsed = _read_pe_headers(f)
+            if parsed is None:
                 return None
-            pe_offset = int.from_bytes(dos[60:64], "little")
-            f.seek(pe_offset)
-            if f.read(4) != b"PE\0\0":
-                return None
-            coff = f.read(20)
-            if len(coff) < 20:
-                return None
-            machine, num_sections, _, symtab_offset, num_symbols, \
-                opt_size, _ = struct.unpack("<HHIIIHH", coff)
-            opt = f.read(opt_size)
-            if len(opt) < opt_size:
-                return None
-            is_signed = False
-            if opt_size >= 2:
-                magic, = struct.unpack_from("<H", opt, 0)
-                if magic == 0x10B:      # PE32
-                    rva_off, dd_off = 92, 96
-                elif magic == 0x20B:    # PE32+
-                    rva_off, dd_off = 108, 112
-                else:
-                    rva_off = dd_off = None
-                if dd_off is not None and opt_size >= dd_off + 40:
-                    num_rva, = struct.unpack_from("<I", opt, rva_off)
-                    if num_rva > 4:
-                        _, cert_size = struct.unpack_from("<II", opt, dd_off + 32)
-                        is_signed = cert_size > 0
-            has_symbols_or_debug = symtab_offset != 0 and num_symbols > 0
-            if not has_symbols_or_debug and num_sections > 0:
-                sec_table = f.read(num_sections * 40)
-                if len(sec_table) < num_sections * 40:
-                    return None
-                strtab_offset = symtab_offset + num_symbols * 18 if symtab_offset else 0
-                for i in range(num_sections):
-                    name = sec_table[i * 40:i * 40 + 8].rstrip(b"\x00")
-                    if name.startswith(b"/") and strtab_offset:
-                        try:
-                            off = int(name[1:])
-                        except ValueError:
-                            continue
-                        f.seek(strtab_offset + off)
-                        name = f.read(32).split(b"\x00", 1)[0]
-                    if name.startswith(PE_DEBUG_SECTIONS):
-                        has_symbols_or_debug = True
-                        break
+            machine, is_signed, symtab_offset, num_symbols, _, sections = parsed
+            has_symbols_or_debug = (symtab_offset != 0 and num_symbols > 0) or any(
+                name.startswith(PE_DEBUG_SECTIONS) for name, *_ in sections
+            )
             return (machine, is_signed, has_symbols_or_debug)
     except OSError:
         return None
+
+
+def pe_is_cygwin_runtime(path):
+    """Whether path is a Cygwin/MSYS runtime DLL that must not be stripped."""
+    try:
+        with open(path, "rb") as f:
+            parsed = _read_pe_headers(f)
+            if parsed is None:
+                return False
+            _, _, _, _, _, sections = parsed
+            return any(name in PE_SKIP_STRIP_SECTIONS for name, *_ in sections)
+    except OSError:
+        return False
+
+
+def pe_imports_writable(path):
+    """Whether the Windows loader can snap this PE binary's imports.
+
+    When a PE binary has an Import Directory (entry 1) but no separate IAT
+    Data Directory (entry 12), the loader does not temporarily VirtualProtect
+    the IAT and relies on the section containing the imports (typically .idata)
+    being writable.  GNU strip clears IMAGE_SCN_MEM_WRITE on .idata, which
+    causes DLL initialization to fail with STATUS_DLL_INIT_FAILED (0xC0000142).
+    """
+    try:
+        with open(path, "rb") as f:
+            parsed = _read_pe_headers(f)
+            if parsed is None:
+                return False
+            _, _, _, _, data_dirs, sections = parsed
+            if len(data_dirs) <= 1:
+                return True
+            imp_rva, imp_size = data_dirs[1]
+            if imp_rva == 0 or imp_size == 0:
+                return True
+            iat_size = data_dirs[12][1] if len(data_dirs) > 12 else 0
+            if iat_size > 0:
+                return True
+            for _, vsize, va, rsize, characteristics in sections:
+                span = max(vsize, rsize)
+                if va <= imp_rva < va + span:
+                    return bool(characteristics & IMAGE_SCN_MEM_WRITE)
+            return False
+    except OSError:
+        return False
 
 
 PDB_MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
@@ -1047,7 +1115,7 @@ def pe_files(chimerax_root):
             if info is None:
                 continue
             _, is_signed, has_symbols_or_debug = info
-            if is_signed or not has_symbols_or_debug:
+            if is_signed or not has_symbols_or_debug or pe_is_cygwin_runtime(path):
                 continue
             st = os.stat(path)
             links.setdefault((st.st_dev, st.st_ino), []).append(path)
@@ -1083,6 +1151,11 @@ def strip_windows_binaries(chimerax_root):
             after = os.path.getsize(copy)
             if after >= before or pe_info(copy) is None:
                 os.remove(copy)
+                return 0
+            if not pe_imports_writable(copy):
+                os.remove(copy)
+                print(f"clean_app: strip made imports read-only in {path}, "
+                      "kept it unstripped", file=sys.__stderr__)
                 return 0
             os.replace(copy, path)
             for link in links[1:]:
