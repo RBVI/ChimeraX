@@ -33,6 +33,7 @@ libgfortran
 libglvnd-egl
 libglvnd-glx
 libglvnd-devel
+libquadmath
 libstdc++
 libtool
 libuuid
