@@ -224,6 +224,14 @@ def test_strip_macos_binaries_preserves_exports_and_signatures(clean_app, tmp_pa
     shutil.copy2(lib_linker, lib_adhoc)
     subprocess.run(["codesign", "-f", "-s", "-", str(lib_adhoc)],
                    check=True, capture_output=True)
+    # Apple's linker ad-hoc signs arm64 binaries automatically, but leaves
+    # x86_64 binaries unsigned; preserve whichever state each library had.
+    was_signed = {
+        lib: subprocess.run(["codesign", "-v", str(lib)],
+                            capture_output=True).returncode == 0
+        for lib in (lib_linker, lib_adhoc)
+    }
+    assert was_signed[lib_adhoc]
 
     freed = clean_app.strip_macos_binaries(str(app))
     assert freed > 0
@@ -232,13 +240,17 @@ def test_strip_macos_binaries_preserves_exports_and_signatures(clean_app, tmp_pa
                               check=True).stdout
         assert "local_helper_0" not in syms
         assert "_exported" in syms
-        assert subprocess.run(["codesign", "-v", str(lib)],
-                              capture_output=True).returncode == 0
+        if was_signed[lib]:
+            assert subprocess.run(["codesign", "-v", str(lib)],
+                                  capture_output=True).returncode == 0
+        else:
+            assert clean_app._codesign_kind(str(lib)) == "unsigned"
         assert not (lib.parent / (lib.name + clean_app.STRIP_SUFFIX)).exists()
 
 
 def _make_pe(machine=0x8664, pe32_plus=True, signed=False, num_symbols=0,
-             section_names=(), payload=b""):
+             section_names=(), section_specs=(), import_dir=(0, 0),
+             iat_dir=(0, 0), payload=b""):
     import struct
 
     dos = bytearray(64)
