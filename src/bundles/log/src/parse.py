@@ -52,6 +52,38 @@ _starts_table_re = re.compile(r'\s*<table\b', re.IGNORECASE)
 _trailing_br_re = re.compile(r'\s*<br\s*/?>\s*$', re.IGNORECASE)
 _ends_block_re = re.compile(r'(?:</%s\s*>|<hr\b[^>]*>)\s*$' % _block_tags, re.IGNORECASE)
 
+# CSS Color 4 system color keywords that Qt's rich text engine does not recognize
+# (it turns unrecognized color names into invalid/black brushes).
+SYSTEM_COLORS = frozenset({
+    'accentcolor', 'accentcolortext', 'activetext',
+    'buttonborder', 'buttonface', 'buttontext',
+    'canvas', 'canvastext',
+    'field', 'fieldtext',
+    'graytext',
+    'highlight', 'highlighttext',
+    'linktext',
+    'mark', 'marktext',
+    'selecteditem', 'selecteditemtext',
+    'visitedtext',
+})
+_color_props = frozenset({
+    'color', 'background', 'background-color',
+    'border', 'border-color',
+    'border-top', 'border-right', 'border-bottom', 'border-left',
+    'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+    'outline', 'outline-color', 'text-decoration-color',
+})
+_system_color_re = re.compile(
+    r'(?<![-\w])(' + '|'.join(sorted(SYSTEM_COLORS, key=len, reverse=True)) + r')(?![-\w])',
+    re.IGNORECASE,
+)
+_tag_re = re.compile(r'<[a-zA-Z][^>]*>')
+_style_attr_re = re.compile(r'(\bstyle\s*=\s*)(["\'])(.*?)\2', re.IGNORECASE | re.DOTALL)
+_color_attr_re = re.compile(
+    r'(\b(?:bg)?color\s*=\s*)(?:"([^"]*)"|\'([^\']*)\'|([^\s>"\']+))',
+    re.IGNORECASE,
+)
+
 
 @dataclass
 class Html:
@@ -149,6 +181,57 @@ def parse_style(style):
         if sep:
             props[name.strip().lower()] = value.strip()
     return props
+
+
+def replace_system_colors(html, resolve):
+    """Replace CSS4 system color keywords (such as Canvas or ButtonFace) inside
+    HTML color attributes and inline CSS color properties using 'resolve(name)'.
+    Qt's rich text engine does not recognize CSS4 system colors and renders them
+    as black instead."""
+    if not _system_color_re.search(html):
+        return html
+
+    def sub_value(value):
+        return _system_color_re.sub(lambda m: resolve(m.group(1)) or m.group(0), value)
+
+    def sub_style(m):
+        prefix, quote, body = m.group(1), m.group(2), m.group(3)
+        if not _system_color_re.search(body):
+            return m.group(0)
+        decls = []
+        for decl in body.split(';'):
+            name, sep, value = decl.partition(':')
+            if sep and name.strip().lower() in _color_props:
+                decls.append(f'{name}:{sub_value(value)}')
+            else:
+                decls.append(decl)
+        return f'{prefix}{quote}{";".join(decls)}{quote}'
+
+    def sub_color_attr(m):
+        prefix = m.group(1)
+        if m.group(2) is not None:
+            quote, val = '"', m.group(2)
+        elif m.group(3) is not None:
+            quote, val = "'", m.group(3)
+        else:
+            quote, val = '', m.group(4)
+        stripped = val.strip()
+        if stripped.lower() not in SYSTEM_COLORS:
+            return m.group(0)
+        resolved = resolve(stripped)
+        if not resolved:
+            return m.group(0)
+        return f'{prefix}{quote}{resolved}{quote}'
+
+    def sub_tag(m):
+        tag = m.group(0)
+        if not _system_color_re.search(tag):
+            return tag
+        tag = _style_attr_re.sub(sub_style, tag)
+        tag = _color_attr_re.sub(sub_color_attr, tag)
+        return tag
+
+    return _tag_re.sub(sub_tag, html)
 
 
 def replace_inline_blocks(html, replace):
