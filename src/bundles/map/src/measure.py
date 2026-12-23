@@ -106,13 +106,14 @@ def show_map_stats(session):
 #
 def cmd_measure_map_values(session, map, atoms, attribute = 'mapvalue', show_tool=True):
 
-    ret_vals = measure_map_values(session, map, atoms, attribute)
+    values, outside = measure_map_values(session, map, atoms, attribute)
     if session.ui.is_gui:
-        if show_tool is True and not session.in_script:
-            from chimerax.core.commands import run
-            kw = { 'models': atoms.structures, 'target': 'atoms', 'tab': 'render', 'attr_name': attribute }
-            run(session, 'ui tool show "Render/Select by Attribute"', log=False).configure(**kw)
-    return ret_vals
+        if show_tool and not session.in_script:
+            if len(outside) < len(values):
+                from chimerax.core.commands import run
+                kw = { 'models': atoms.structures, 'target': 'atoms', 'tab': 'render', 'attr_name': attribute }
+                run(session, 'ui tool show "Render/Select by Attribute"', log=False).configure(**kw)
+    return values, outside
 
 # -----------------------------------------------------------------------------
 # Interpolate map values at atom positions and assign an atom attribute.
@@ -123,7 +124,7 @@ def measure_map_values(session, map, atoms, attribute = 'mapvalue'):
     
     # Get atom positions in volume coordinate system.
     points = atoms.scene_coords
-    map.position.inverse().transform_points(points, in_place = True)
+    map.scene_position.inverse().transform_points(points, in_place = True)
 
     # outside is list of indices for atoms outside map bounds
     values, outside = map.interpolated_values(points, out_of_bounds_list = True)
