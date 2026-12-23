@@ -187,6 +187,9 @@ class HtmlView(QWebEngineView):
         self.setPage(page)
         s = page.settings()
         # s.setAttribute(s.WebAttribute.LocalStorageEnabled, True)  # now the default
+        # Qt WebEngine disables the default LocalContentCanAccessFileUrls when
+        # LocalContentCanAccessRemoteUrls is enabled unless both are set explicitly.
+        s.setAttribute(s.WebAttribute.LocalContentCanAccessFileUrls, True)
         s.setAttribute(s.WebAttribute.LocalContentCanAccessRemoteUrls, True)  # get help viewer to work
         s.setDefaultTextEncoding("UTF-8")
         self.setAcceptDrops(False)
