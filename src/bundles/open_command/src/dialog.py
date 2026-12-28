@@ -353,9 +353,12 @@ def show_open_file_dialog(session, initial_directory=None, format_names=None, *,
     else:
         dlg = OpenDialog(parent=session.ui.main_window, starting_directory=initial_directory,
                        filter=qt_filter, caption=caption)
-        dlg.setNameFilters(file_filters)
-        paths = dlg.get_paths()
-        file_filter = dlg.selectedNameFilter()
+        try:
+            dlg.setNameFilters(file_filters)
+            paths = dlg.get_paths()
+            file_filter = dlg.selectedNameFilter()
+        finally:
+            dlg.deleteLater()
 
     if not paths:
         return
@@ -378,9 +381,16 @@ def show_open_file_dialog(session, initial_directory=None, format_names=None, *,
     from Qt.QtCore import QTimer
     QTimer.singleShot(0, _qt_safe)
 
-_folder_dlg = None
+_last_folder_format = None
 def show_open_folder_dialog(session):
-    global _folder_dlg
-    if _folder_dlg is None:
-        _folder_dlg = OpenFolderDialog(session.ui.main_window, session)
-    _folder_dlg.display(session)
+    global _last_folder_format
+    dlg = OpenFolderDialog(session.ui.main_window, session)
+    try:
+        if _last_folder_format is not None:
+            idx = dlg._format_selector.findText(_last_folder_format)
+            if idx >= 0:
+                dlg._format_selector.setCurrentIndex(idx)
+        dlg.display(session)
+        _last_folder_format = dlg._format_selector.currentText()
+    finally:
+        dlg.deleteLater()
