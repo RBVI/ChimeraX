@@ -25,7 +25,7 @@ class OccupancyLauncher:
     def __init__(self, main_tool_window, launcher_window, structure):
         self.main_tool_window = main_tool_window
         self.tool_window = tw = launcher_window
-        #tw.help = "help:user/commands/coordset.html#rmsd-map"
+        tw.help = "help:user/commands/coordset.html#occupancy"
         def cleanup(self=self):
             inst = self.tool_window.tool_instance
             from .gui import _remove_tool_window
