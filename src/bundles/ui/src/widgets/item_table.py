@@ -660,12 +660,13 @@ class ItemTable(QTableView):
             col_num, order = sort_info
             self.sortByColumn(col_num, qt_enum_from_int(Qt.SortOrder, order))
         sel_model = self.selectionModel()
+        sm_class = sel_model.__class__
         scroll_to = None
         self.clearSelection()
         for i in selected:
             index = self._table_model.index(i,0)
             index = self.model().mapFromSource(index)
-            sel_model.select(index, sel_model.Rows | sel_model.Select)
+            sel_model.select(index, sm_class.Rows | sm_class.Select)
             scroll_to = index
         self.highlight([self._data[i] for i in highlighted])
         for c in self._columns:
@@ -692,8 +693,9 @@ class ItemTable(QTableView):
         data_rows = [self._data.index(item) for item in items]
         model_indices = [self.model().mapFromSource(self._table_model.index(row, 0)) for row in data_rows]
         sel_model.clear()
+        sm_class = sel_model.__class__
         for index in model_indices:
-            sel_model.select(index, sel_model.Select | sel_model.Rows)
+            sel_model.select(index, sm_class.Select | sm_class.Rows)
 
     def session_info(self):
         version = 2
