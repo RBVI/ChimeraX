@@ -487,6 +487,11 @@ class MouseModes:
         elif unpaused:
             self._mouse_move_after_pause()
 
+        # In Qt 6.12.1 Mac trackpad multitouch stops working after first touch sequence if not reenabled.
+        # ChimeraX ticket #21594
+        if self.graphics_window:
+            self.trackpad._enable_touch_events(self.graphics_window)
+
     def mouse_paused(self, position):
         if position is None:
             return False, self._paused
