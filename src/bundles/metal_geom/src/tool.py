@@ -90,6 +90,7 @@ class MetalGeomTool(ToolInstance):
         metal_buttons_layout.addWidget(self.metals_menu)
         self.next_metal_button = QPushButton("Next metal")
         self.next_metal_button.clicked.connect(self._next_metal)
+        self.next_metal_button.setHidden(True)
         metal_buttons_layout.addWidget(self.next_metal_button)
         metal_buttons_layout.addStretch(1)
 

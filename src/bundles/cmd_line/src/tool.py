@@ -397,7 +397,9 @@ class _HistoryDialog:
         self._history_row = -1
         from chimerax.core.history import FIFOHistory
         self._history = FIFOHistory(controller.settings.num_remembered, controller.session, "commands")
-        self._record_dialog = None
+        self._record_amount = "all"
+        self._record_append = False
+        self._record_dir = None
         self._search_cache = (False, None)
 
     @property
@@ -518,10 +520,12 @@ class _HistoryDialog:
         session = self.controller.session
         if label == self.record_label:
             from chimerax.ui.open_save import SaveDialog
-            if self._record_dialog is None:
-                fmt = session.data_formats["ChimeraX commands"]
-                self._record_dialog = dlg = SaveDialog(session, self.window.ui_area,
-                    "Save Commands", data_formats=[fmt])
+            fmt = session.data_formats["ChimeraX commands"]
+            dlg = SaveDialog(session, self.window.ui_area,
+                "Save Commands", data_formats=[fmt])
+            try:
+                if self._record_dir:
+                    dlg.setDirectory(self._record_dir)
                 from Qt.QtWidgets import QFrame, QLabel, QHBoxLayout, QVBoxLayout, QComboBox
                 from Qt.QtWidgets import QCheckBox
                 from Qt.QtCore import Qt
@@ -534,25 +538,34 @@ class _HistoryDialog:
                 amount_layout.addWidget(QLabel("Save", amount_frame))
                 self.save_amount_widget = saw = QComboBox(amount_frame)
                 saw.addItems(["all", "selected"])
+                saw.setCurrentText(self._record_amount)
                 amount_layout.addWidget(saw)
                 amount_layout.addWidget(QLabel("commands", amount_frame))
                 amount_frame.setLayout(amount_layout)
                 self.append_checkbox = QCheckBox("Append to file", options_frame)
+                self.append_checkbox.setChecked(self._record_append)
                 self.append_checkbox.stateChanged.connect(self.append_changed)
                 options_layout.addWidget(self.append_checkbox, Qt.AlignCenter)
                 self.overwrite_disclaimer = disclaimer = QLabel(
                     "<small><i>(ignore overwrite warning)</i></small>", options_frame)
                 options_layout.addWidget(disclaimer, Qt.AlignCenter)
-                disclaimer.hide()
-            else:
-                dlg = self._record_dialog
-            if not dlg.exec():
-                return
-            path = dlg.selectedFiles()[0]
-            if not path:
-                from chimerax.core.errors import UserError
-                raise UserError("No file specified for saving command history")
-            if self.save_amount_widget.currentText() == "all":
+                disclaimer.setVisible(self._record_append)
+                if not dlg.exec():
+                    return
+                path = dlg.selectedFiles()[0]
+                if not path:
+                    from chimerax.core.errors import UserError
+                    raise UserError("No file specified for saving command history")
+                self._record_amount = self.save_amount_widget.currentText()
+                self._record_append = self.append_checkbox.isChecked()
+                import os.path
+                self._record_dir = os.path.dirname(path)
+            finally:
+                self.save_amount_widget = None
+                self.append_checkbox = None
+                self.overwrite_disclaimer = None
+                dlg.deleteLater()
+            if self._record_amount == "all":
                 cmds = [cmd for cmd in self.history()]
             else:
                 # listbox.selectedItems() may not be in order, so...
@@ -560,7 +573,7 @@ class _HistoryDialog:
                     if self.listbox.item(i).isSelected()]
                 cmds = [item.text() for item in items]
             from chimerax.io import open_output
-            f = open_output(path, encoding='utf-8', append=self.append_checkbox.isChecked())
+            f = open_output(path, encoding='utf-8', append=self._record_append)
             for cmd in cmds:
                 print(cmd, file=f)
             f.close()

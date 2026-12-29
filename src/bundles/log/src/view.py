@@ -41,7 +41,8 @@ from Qt.QtGui import (
 from Qt.QtWidgets import QTextBrowser, QToolTip
 
 from .parse import (
-    tokenize, Command, Disclosure, select_command_variant, replace_inline_blocks, drop_redundant_breaks,
+    tokenize, Command, Disclosure, select_command_variant, replace_system_colors,
+    replace_inline_blocks, drop_redundant_breaks,
     css_length, css_border, starts_block, starts_table, strip_line_end,
 )
 
@@ -172,8 +173,47 @@ class LogView(QTextBrowser):
 
     def _prepare(self, html):
         html = select_command_variant(html, self.exec_links)
+        html = replace_system_colors(html, self._resolve_system_color)
         html = drop_redundant_breaks(html)
         return replace_inline_blocks(html, self._swatch_html)
+
+    def _system_color(self, name):
+        pal = self.palette()
+        key = name.lower()
+        if key in ("canvas", "field"):
+            return pal.color(QPalette.ColorRole.Base)
+        if key in ("canvastext", "fieldtext"):
+            return pal.color(QPalette.ColorRole.Text)
+        if key == "buttonface":
+            return pal.color(QPalette.ColorRole.Button)
+        if key == "buttontext":
+            return pal.color(QPalette.ColorRole.ButtonText)
+        if key == "buttonborder":
+            return pal.color(QPalette.ColorRole.Mid)
+        if key in ("highlight", "selecteditem"):
+            return pal.color(QPalette.ColorRole.Highlight)
+        if key in ("highlighttext", "selecteditemtext"):
+            return pal.color(QPalette.ColorRole.HighlightedText)
+        if key in ("linktext", "activetext"):
+            return pal.color(QPalette.ColorRole.Link)
+        if key == "visitedtext":
+            return pal.color(QPalette.ColorRole.LinkVisited)
+        if key == "graytext":
+            return pal.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+        if key == "mark":
+            return QColor("#ffff00")
+        if key == "marktext":
+            return QColor("#000000")
+        if key == "accentcolor":
+            role = getattr(QPalette.ColorRole, "Accent", QPalette.ColorRole.Highlight)
+            return pal.color(role)
+        if key == "accentcolortext":
+            return pal.color(QPalette.ColorRole.HighlightedText)
+        return None
+
+    def _resolve_system_color(self, name):
+        color = self._system_color(name)
+        return color.name() if color is not None and color.isValid() else None
 
     def _insert_html(self, cursor, html):
         html, ends_line = strip_line_end(self._prepare(html))
@@ -320,9 +360,12 @@ class LogView(QTextBrowser):
     def _disclosure_color(self, background):
         if background is None:
             return None
+        color = self._system_color(background.strip())
+        if color is not None:
+            return color
         color = QColor(background)
         if not color.isValid():
-            # CSS system colors, such as ButtonFace, that Qt doesn't know
+            # Fallback for any other CSS system color Qt doesn't know
             color = self.palette().color(QPalette.ColorRole.Button)
         return color
 
