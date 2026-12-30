@@ -10,15 +10,15 @@ CMAKE_FLAGS += -DCOMPILER=GNU
 else
 CMAKE_FLAGS += -DCOMPILER=CLANG
 endif
-#ifeq ($(OS),Windows)
+ifeq ($(OSARCH),DarwinIntel64)
+VERSION = 20
+SRC_VERSION = 20
+SRC_NAME = amber
+else
 VERSION = 26
 SRC_VERSION = 26
 SRC_NAME = ambertools
-#else
-#VERSION = 20
-#SRC_VERSION = 20
-#SRC_NAME = amber
-#endif
+endif
 
 # to upload new binary versions, set USE_PREBUILT to false and UPLOAD_PREBUILT to true;
 # once all platforms have been successfully built, set USE_PREBUILT to true and UPLOAD_PREBUILT to false
