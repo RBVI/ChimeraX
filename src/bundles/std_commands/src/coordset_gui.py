@@ -64,7 +64,7 @@ class CoordinateSetSlider(Slider):
         if changes.num_deleted_coordsets() > 0 or len(changes.created_coordsets()) > 0:
             pf = self.pause_frames
             mfr = self.movie_framerate
-            sa = self._player.steady_atoms
+            sa = self.steady_atoms
             css = self._player.compute_ss
             self.delete()
             if s.num_coordsets > 1:
@@ -100,13 +100,26 @@ class CoordinateSetSlider(Slider):
         super().delete()
         self.structure = None
 
-    @staticmethod
-    def remove_coordset_sliders(structures):
+    @classmethod
+    def coordset_sliders(cls, session):
+        from copy import copy
+        return copy(getattr(session, '_coord_set_sliders', []))
+
+    @classmethod
+    def remove_coordset_sliders(cls, structures):
         if structures:
-            sliders = tuple(getattr(structures[0].session, '_coord_set_sliders', []))
+            sliders = cls.coordset_sliders(structures[0].session)
             for slider in sliders:
                 if slider.structure in structures:
                     slider.delete()
+
+    @property
+    def steady_atoms(self):
+        return self._player.steady_atoms
+
+    @steady_atoms.setter
+    def steady_atoms(self, atoms):
+        self._player.steady_atoms = atoms
 
     SESSION_SAVE = True
     version = 1
@@ -116,7 +129,7 @@ class CoordinateSetSlider(Slider):
             'structure': self.structure,
             'pause_frames': self.pause_frames,
             'movie_framerate': self.movie_framerate,
-            'steady_atoms': self._player.steady_atoms,
+            'steady_atoms': self.steady_atoms,
             'compute_ss': self._player.compute_ss,
             'analysis_info': get_session_info(self.tool_window),
             'version': self.version
@@ -138,7 +151,7 @@ class CoordinateSetSlider(Slider):
     def _hold_steady_cb(self, *args):
        atoms = self.structure.atoms
        sel_atoms = atoms[atoms.selecteds == True]
-       self._player.steady_atoms = sel_atoms
+       self.steady_atoms = sel_atoms
 
 # -----------------------------------------------------------------------------
 #

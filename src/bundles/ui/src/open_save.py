@@ -87,13 +87,16 @@ class OpenDialogWithMessage(QFileDialog):
             layout.addWidget(label, row, 0, 1, -1, Qt.AlignLeft)
 
     def get_path(self):
-        if not self.exec():
-            return None
-        paths = self.selectedFiles()
-        if not paths:
-            return None
-        path = paths[0]
-        return path
+        try:
+            if not self.exec():
+                return None
+            paths = self.selectedFiles()
+            if not paths:
+                return None
+            path = paths[0]
+            return path
+        finally:
+            self.deleteLater()
 
 # Unless you need to add custom widgets to the dialog, you should use Qt.QtWidgets.QFileDialog
 # for opening files, since that will have native look and feel.  The OpenDialog below is for
@@ -116,21 +119,27 @@ class OpenDialog(QFileDialog):
         layout.addWidget(self.custom_area, row, 0, 1, -1, widget_alignment)
 
     def get_path(self):
-        if not self.exec():
-            return None
-        paths = self.selectedFiles()
-        if not paths:
-            return None
-        path = paths[0]
-        return path
+        try:
+            if not self.exec():
+                return None
+            paths = self.selectedFiles()
+            if not paths:
+                return None
+            path = paths[0]
+            return path
+        finally:
+            self.deleteLater()
 
     def get_paths(self):
-        if not self.exec():
-            return None
-        paths = self.selectedFiles()
-        if not paths:
-            return None
-        return paths
+        try:
+            if not self.exec():
+                return None
+            paths = self.selectedFiles()
+            if not paths:
+                return None
+            return paths
+        finally:
+            self.deleteLater()
 
 from chimerax.core.settings import Settings
 class SaveQGraphicsDialogSettings(Settings):
@@ -301,6 +310,12 @@ class SaveQGraphicsDialog(QFileDialog):
         return None
 
     def exec(self):
+        try:
+            return self._exec_and_save()
+        finally:
+            self.deleteLater()
+
+    def _exec_and_save(self):
         ok = super().exec()
         if not ok:
             return False

@@ -87,6 +87,7 @@ or to run it less frequently than every frame shown,
 see <a href="#ssnote">below</a>.
 Running the calculation may slow playback.
 </p><p>
+<a name="holdsteady-kw"></a>
 Atoms to hold as steady as possible upon frame updates can be
 specified using the <b>holdSteady</b> keyword. 
 The <b>pauseFrames</b> option can be used to slow playback by showing each
@@ -254,6 +255,121 @@ which is somehow determined by
   comma- or tab-separated values file
   </li></ul>
 </blockquote>
+<a name="occupancy"></a>
+</li><li><b>Calculate Occupancy</b>
+&ndash; it may be interesting to see which regions of space are highly populated 
+by certain atoms relative to others in the trajectory or ensemble.
+For example, cations or water hydrogens may tend to occupy space
+around a negatively charged solute group.  
+Occupancies can be represented as a three-dimensional grid of values,
+or <b><i>volume data</i></b>.
+<b>Calculate Occupancy</b> can be used to generate such data and display it with
+<a href="../tools/volumeviewer.html"><b>Volume Viewer</b></a>,
+The occupancy map can be <a href="#saveocc">saved to a file</a> and later
+reopened in ChimeraX.
+<p>
+The occupancy values are simply counts of how many times 
+an atom in the specified set falls within a grid cell, 
+except that the <a href="#atomrad">weighted-sphere option</a> 
+may award increments of &gt;1 per atom.
+Both <a href="#atomrad">sphere options</a> 
+may increment multiple grid cells per atom.
+</p><p>
+Usually, one should first define a reference set of atoms
+to hold steady (the trajectory frames will be transformed to keep
+these atoms in the same place and orientation, as much as possible).
+This can be accomplished either by specifying the reference atoms
+with the <a href="#holdsteady-kw"><b>holdSteady</b> command option</a>,
+or by <a href="../selection.html">selecting</a>
+the desired reference atoms and then choosing the
+<a href="#holdsteady-menu"><b>Hold Selection Steady</b> context menu item</a>.
+When the <a href="../selection.html">selection</a>
+is later changed, the "hold steady" atoms will not change unless 
+<a href="#holdsteady-menu"><b>Hold Selection Steady</b></a>.
+is used again.
+</p><p>
+Next, one should <a href="../selection.html">select</a>
+the atoms for which occupancy data will be collected.  The
+atoms in the <a href="../selection.html">selection</a>
+can be combined into a single set of occupancy data, or 
+<a href="#separate">segregated</a>
+by <a href="../atomtypes.html">atom type</a>.
+</p><ul>
+<li><b>Starting frame</b> (first frame, by default) 
+- number of the first frame to include in occupancy calculations; 
+must be within the range originally loaded
+</li><li><a name="occsamp"><b>Step size [<i>n</i>]</b></a>
+- level of sampling within the indicated range 
+ (every <i>n</i><sup>th</sup> frame will be used)
+</li><li><b>Ending frame</b> (last frame, by default) 
+- number of the last frame to possibly include (if not skipped by sampling);
+must be within the range originally loaded
+</li><li><a name="limit"><b>Limit data collection to within cutoff distance of 
+any "held steady" atoms</b></a> (<b>true</b>/false)
+- whether data should be collected only
+within the <a href="#cutoff">cutoff</a> distance of any atom in the prior
+<a href="#holdsteady-menu">hold steady</a> specification.  This option is ignored
+if there was no <a href="#holdsteady-menu">hold steady</a> specification.
+</li><li><a name="cutoff"><b>Cutoff distance</b></a>
+(<b>10.0</b> by default) - &Aring; distance used
+to <a href="#limit">limit the volume data region</a>
+to a zone around atoms in a prior
+<a href="#holdsteady-menu">hold steady</a> specification
+</li><li><a name="spacing"><b>Volume grid spacing</b></a>
+(default <b>1.0</b> &Aring;) 
+- resolution of the resulting volume data grid
+</li><li><b>Volume data name</b> - name to use for
+ the resulting volume data set(s); the name(s) will be listed in the
+<a href="../tools/volumeviewer.html" target="_top"><b>Volume
+Viewer</b></a> interface.  
+For <a href="#separate">separate data sets</a> collected for different 
+<a href="../atomtypes.html">atom types</a>,
+the atom type symbol is enclosed in brackets and appended to the name.
+</li><li><a name="separate"><b>Collect data separately for each atom type 
+in selection</b></a> (<b>true</b>/false) 
+- whether to make a separate set of volume data
+for each <a href="../atomtypes.html">atom type</a> in the
+<a href="../selection.html">selection</a>
+</li><li><a name="atomrad"><b>Treat atoms as</b></a> 
+- whether to consider atomic
+<a href="../radii.html">VDW radii</a>
+in occupancy calculations 
+(the larger the <a href="#spacing">grid spacing</a> relative to the radii,
+the smaller the differences in results among the options)
+  <ul>
+  <li><b>points</b> (default) -
+  increment the count for each grid cell containing an atom center
+  </li><li><b>uniform VDW spheres</b> - 
+  increment the count for each grid cell with any part inside the
+  <a href="../radii.html">VDW radius</a> of an atom
+  </li><li><b>center-weighted VDW spheres</b> - 
+  increment the count for each grid cell with any part inside the
+  <a href="../radii.html">VDW radius</a> of an atom,
+  but award cells in the outermost layer an increment of 1, 
+  the next layer inward an increment of 2, the next layer 3, <i>etc.</i>
+  A grid cell is in the outmost layer if it overlaps the atom sphere
+  but any adjacent grid cell (including those diagonally adjacent) does not.
+  </li></ul>
+</li></ul>
+<b>OK</b> collects occupancy data for the 
+<a href="../selection.html">selected</a> atoms
+according to the specified starting and ending points and step values,
+with trajectory frames transformed according to a prior
+<a href="#holdsteady-menu">hold steady</a> specification, if any.
+The resulting data grid(s) are displayed with
+<a href="../tools/volumeviewer.html" target="_top"><b>Volume
+Viewer</b></a>. 
+The dimensions of an occupancy grid will be the smallest
+needed to enclose any nonzero values (which could be smaller than the 
+<a href="#limit">region of data collection</a>).
+<a name="saveocc">
+The occupancy map can be saved to a file</a> using the
+<a href="save.html"><b>save</b></a> command.
+<p>
+<b>Close</b> closes the dialog without initiating the calculation.
+<b>Help</b> opens this manual page in a browser window.
+</p>
+
 <a name="clustering"></a>
 </li><li><b>Cluster Frames</b>
 &ndash; cluster the trajectory based on pairwise best-fit 
@@ -429,10 +545,12 @@ in the forward direction (initial setting, <b>Bounce Playback</b> off)
 or alternates between forward and backward (<b>Bounce Playback</b> on).
 These loop/bounce settings apply only to interactive viewing, not recording 
 a movie with the button mentioned above.
-</li><a name="holdsteady"></a><li><b>Hold Selection Steady</b> 
+</li><a name="holdsteady-menu"></a><li><b>Hold Selection Steady</b> 
 &ndash; designate the currently <a href="../selection.html">selected</a> atoms
 to be held steady as possible during playback; subsequently changing the
 selection will not change the designation unless this menu item is chosen again
+Choosing this menu item when no atoms are <a href="../selection.html">selected</a> 
+will stop holding any atoms steady.
 </li></ul>
 <p>
 See also: 

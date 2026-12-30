@@ -1,7 +1,8 @@
 from chimerax.log.parse import (
     tokenize, Html, Command, Disclosure, select_command_variant,
     starts_block, starts_table, strip_line_end,
-    parse_style, replace_inline_blocks, css_length, css_border, drop_redundant_breaks,
+    parse_style, replace_system_colors, replace_inline_blocks,
+    css_length, css_border, drop_redundant_breaks,
 )
 
 _cmd = ('<div class="cxcmd"><div class="cxcmd_as_doc"><a href="help:user/commands/open.html">open</a>'
@@ -123,3 +124,34 @@ def test_drop_redundant_breaks():
     assert drop_redundant_breaks("a<br>b<br>") == "a<br>b<br>"
     assert drop_redundant_breaks("a<br><b>bold</b>") == "a<br><b>bold</b>"
     assert drop_redundant_breaks("a<br><pref>") == "a<br><pref>"
+
+
+def test_replace_system_colors():
+    palette = {
+        "canvas": "#ffffff",
+        "canvastext": "#000000",
+        "buttonface": "#efefef",
+        "linktext": "#0000ff",
+    }
+    resolve = lambda name: palette.get(name.lower())
+
+    # CollatingLog informational note cell
+    html = '<td style="background-color:Canvas">Canvas note</td>'
+    assert replace_system_colors(html, resolve) == (
+        '<td style="background-color:#ffffff">Canvas note</td>'
+    )
+    # Multiple color declarations and shorthand borders
+    html = '<div style="color: CanvasText; border: 1px solid ButtonFace; font-family: Canvas">Canvas</div>'
+    assert replace_system_colors(html, resolve) == (
+        '<div style="color: #000000; border: 1px solid #efefef; font-family: Canvas">Canvas</div>'
+    )
+    # Legacy HTML color/bgcolor attributes
+    assert replace_system_colors('<font color="LinkText">hi</font>', resolve) == (
+        '<font color="#0000ff">hi</font>'
+    )
+    assert replace_system_colors("<td bgcolor='Canvas'>x</td>", resolve) == (
+        "<td bgcolor='#ffffff'>x</td>"
+    )
+    # Non-color attributes and visible text are left alone
+    untouched = '<a href="help:Canvas" title="Canvas ButtonFace">Canvas</a>'
+    assert replace_system_colors(untouched, resolve) == untouched

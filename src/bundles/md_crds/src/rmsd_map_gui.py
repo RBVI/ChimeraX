@@ -24,7 +24,7 @@ class RMSDMapLauncher:
     def __init__(self, main_tool_window, launcher_window, structure):
         self.main_tool_window = main_tool_window
         self.tool_window = tw = launcher_window
-        #tw.help = "help:user/commands/coordset.html#rmsd-map"
+        tw.help = "help:user/commands/coordset.html#rmsd-map"
         def cleanup(self=self):
             inst = self.tool_window.tool_instance
             from .gui import _remove_tool_window
@@ -470,35 +470,3 @@ class ThresholdsDialog(QDialog):
         self.rmsd_map.new_min_max(min_val, max_val)
         if not apply:
             self.done(self.Accepted)
-
-'''
-def show_cluster_results(main_tool_window, structure, clusterings):
-    inst = main_tool_window.tool_instance
-    inst_window_info = _md_tool_windows.setdefault(inst, {})
-    results_dialogs = inst_window_info.setdefault("cluster results", [])
-    results_dialogs.append(
-        ClusterResults(main_tool_window.create_child_window("Clustering Results", statusbar=True),
-            structure, clusterings))
-
-def cluster_dialog_session_info(main_tool_window):
-    inst = main_tool_window.tool_instance
-    inst_windows = _md_tool_windows.get(inst, {})
-    try:
-        clusterings = inst_windows["cluster results"]
-    except KeyError:
-        return None
-    return [clustering.session_info() for clustering in clusterings]
-
-def restore_cluster_info(main_tool_window, info):
-    inst = main_tool_window.tool_instance
-    inst_windows = _md_tool_windows.setdefault(inst, {})
-    try:
-        results_dialogs = inst_windows["cluster results"]
-    except KeyError:
-        results_dialogs = inst_windows["cluster results"] = []
-    for session_info in info:
-        results = ClusterResults(main_tool_window.create_child_window("Clustering Results", statusbar=True),
-            session_info.pop('structure'), [])
-        results.restore_session_info(session_info)
-        results_dialogs.append(results)
-    '''
