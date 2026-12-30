@@ -43,8 +43,12 @@ def align(session, atoms, to=None, *, per_model=False, bring=None):
                 self.vec = vec
                 self.extent = extent
 
+            def scene_coordinates(self):
+                return self.vec
+
             def base_point(self):
                 return self.center
+
         to = FakeAxis(center, vec, extent)
 
     if per_model:
@@ -81,7 +85,12 @@ def axis_align(session, structures, atoms, to, bring=None):
         return
     name, center, vec, extent, radius, color = determine_axes(atoms, "temp", None, 0, 1, False, True,
         False, False, None)[0]
-    alignment = translation(to.base_point()) * vector_rotation(vec, to.vec) * translation(-center)
+    to_base_point = to.base_point()
+    if to_base_point is None:
+        from numpy import array
+        to_base_point = array([0,0,0])
+    alignment = translation(to_base_point) * vector_rotation(vec, to.scene_coordinates()) \
+        * translation(-center)
     for s in structures:
         s.scene_position = alignment * s.scene_position
     if bring is not None:
