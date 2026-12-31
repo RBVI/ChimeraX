@@ -12,6 +12,7 @@
 # === UCSF ChimeraX Copyright ===
 
 import os, chimerax
+amber_versions = []
 for dir_entry in os.listdir(chimerax.app_bin_dir):
     if not dir_entry.startswith("amber"):
         continue
@@ -19,9 +20,19 @@ for dir_entry in os.listdir(chimerax.app_bin_dir):
         amber_version = int(dir_entry[5:])
     except ValueError:
         continue
-    break
-else:
+    amber_versions.append((amber_version, dir_entry))
+if not amber_versions:
     raise AssertionError("No amberXX subdirectory for %s" % chimerax.app_bin_dir)
+if len(amber_versions) == 1:
+    amber_version, dir_entry = amber_versions[0]
+else:
+    amber_versions.sort()
+    # fat builds might have multiple versions and not compiling newer AmberTools for Mac Intel, so...
+    import platform
+    if platform.machine() == "x86_64":
+        amber_version, dir_entry = amber_versions[0]
+    else:
+        amber_version, dir_entry = amber_versions[-1]
 
 # antechamber uses system() a lot, and cygwin's implmentation doesn't
 # cotton to backslashes as path separators

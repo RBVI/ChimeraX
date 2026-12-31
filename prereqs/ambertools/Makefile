@@ -4,17 +4,25 @@ include $(TOP)/mk/config.make
 
 # Using AmberTools distribution from https://ambermd.org
 
-#ifeq ($(OS),Windows)
-#VERSION = 26
-#SRC_VERSION = 26
-#else
+CMAKE_FLAGS = -DCMAKE_INSTALL_PREFIX=$(CMAKE_INSTALL_DIR) -DDOWNLOAD_MINICONDA=FALSE -DBUILD_PYTHON=FALSE -DFORCE_INTERNAL_LIBS=netcdf
+ifeq ($(OS),Linux)
+CMAKE_FLAGS += -DCOMPILER=GNU
+else
+CMAKE_FLAGS += -DCOMPILER=CLANG
+endif
+ifeq ($(OSARCH),DarwinIntel64)
 VERSION = 20
 SRC_VERSION = 20
-#endif
+SRC_NAME = amber
+else
+VERSION = 26
+SRC_VERSION = 26
+SRC_NAME = ambertools
+endif
 
 # to upload new binary versions, set USE_PREBUILT to false and UPLOAD_PREBUILT to true;
 # once all platforms have been successfully built, set USE_PREBUILT to true and UPLOAD_PREBUILT to false
-#ifeq ($(OS),Darwin)
+#ifeq ($(OS),Windows)
 #USE_PREBUILT=false
 #UPLOAD_PREBUILT=true
 #else
@@ -60,7 +68,7 @@ CMAKE = cmake
 
 DISTRIBUTION = AmberTools$(VERSION).tar.bz2
 SOURCE = $(tmpdir)/AmberTools$(VERSION)
-AMBERHOME = $(SOURCE)/amber$(SRC_VERSION)_src
+AMBERHOME = $(SOURCE)/$(SRC_NAME)$(SRC_VERSION)_src
 CMAKE_BUILD_DIR = $(SOURCE)/amber$(SRC_VERSION)_build
 CMAKE_INSTALL_DIR = $(SOURCE)/amber$(SRC_VERSION)_install
 CMAKE_TOOL_SRC = $(CMAKE_BUILD_DIR)/AmberTools/src
@@ -69,6 +77,11 @@ AMBERBIN_SRC = $(CMAKE_INSTALL_DIR)/bin
 AMBERLIB_SRC = $(CMAKE_INSTALL_DIR)/lib
 AMBERBIN_DST_HOME = $(app_bindir)/amber$(VERSION)
 AMBERBIN_DST = $(AMBERBIN_DST_HOME)/bin
+ifeq ($(OS),Windows)
+AMBERLIB_DST = $(AMBERBIN_DST)
+else
+AMBERLIB_DST = $(app_libdir)
+endif
 AMBERDAT_SRC = $(AMBERHOME)/dat
 AMBERDAT_DST = $(AMBERBIN_DST_HOME)/dat
 AMBERDAT_ANTECHAMBER_SRC = $(AMBERDAT_SRC)/antechamber
@@ -143,8 +156,8 @@ endif
 else
 install: $(SOURCE)
 	-mkdir $(CMAKE_BUILD_DIR) $(CMAKE_INSTALL_DIR)
-	cd $(CMAKE_BUILD_DIR) && env PATH=$(PATH):/opt/homebrew/bin:/usr/local/bin $(CMAKE) $(AMBERHOME) -DCMAKE_INSTALL_PREFIX=$(CMAKE_INSTALL_DIR) -DCOMPILER=CLANG -DDOWNLOAD_MINICONDA=FALSE -DBUILD_PYTHON=FALSE -DFORCE_INTERNAL_LIBS=netcdf
-	for i in netcdf-4.6.1 netcdf-fortran-4.4.4 arpack sff cifparse ; do \
+	cd $(CMAKE_BUILD_DIR) && env PATH="$(PATH):/opt/homebrew/bin:/usr/local/bin" $(CMAKE) $(AMBERHOME) $(CMAKE_FLAGS)
+	for i in netcdf-4.6.1 netcdf-fortran-4.4.4 arpack sff cifparse lapack blas ; do \
 		if [ -e $(CMAKE_TOOL_SRC)/$$i ] ; then \
 			cd $(CMAKE_TOOL_SRC)/$$i && $(MAKE) install ; \
 		fi ; \
@@ -160,12 +173,13 @@ app-install: install
 	$(RSYNC) $(AMBERBIN_SRC)/wrapped_progs/* $(AMBERBIN_DST)
 	$(RSYNC) $(AMBERDAT_ANTECHAMBER_SRC)/* $(AMBERDAT_ANTECHAMBER_DST)
 	$(RSYNC) $(AMBERDAT_PARM_SRC)/gaff2.dat $(AMBERDAT_PARM_DST)
-	$(RSYNC) $(AMBERLIB_SRC)/*.$(SHLIB_EXT) $(app_libdir)
+	$(RSYNC) $(AMBERLIB_SRC)/*.$(SHLIB_EXT) $(AMBERLIB_DST)
 ifneq ($(LIBGCCDIR),)
 	for gcclib in $(LIBGCCDIR)/libgcc*.$(SHLIB_EXT) ; do \
 		$(RSYNC) $$gcclib $(app_libdir); \
 		filename=`basename $$gcclib`; \
 		install_name_tool -id @executable_path/$$filename $(app_libdir)/$$filename; \
+		codesign --force -s - $(app_libdir)/$$filename; \
 	done;
 endif
 ifeq ($(OS),Windows)
@@ -173,30 +187,38 @@ ifeq ($(OS),Windows)
 endif
 ifeq ($(OS),Darwin)
 	install_name_tool -rpath @loader_path/../../lib @loader_path/../../../lib $(AMBERBIN_DST)/antechamber
+	install_name_tool -rpath @loader_path/../../lib @loader_path/../../../lib $(AMBERBIN_DST)/atomtype
+	install_name_tool -rpath @loader_path/../../lib @loader_path/../../../lib $(AMBERBIN_DST)/bondtype
 	install_name_tool -rpath @loader_path/../lib @loader_path/../../../lib $(AMBERBIN_DST)/sqm
 	# copy the shared libraries needed by the fortran executables and fix up their paths
 	# then do the same for libs that those shared libraries use
 	cat /dev/null > $(FLIB_NAMES_FILE)
 	cd $(AMBERBIN_DST) && for i in sqm; do \
+		echo "rummaging through program" $$i ; \
 		for j in `otool -L $$i | awk '(NF > 1 && $$1 ~ /^$(subst /,\/,$(FLIBDIR))/) { print $$1 }'`; do \
+			echo "processing direct lib", $$j ; \
+			rm -f $(app_libdir)/$$j; \
 			cp $$j $(app_libdir); \
 			filename=`basename $$j`; \
 			echo "$$filename " >> $(FLIB_NAMES_FILE); \
 			install_filename=$(app_libdir)/$$filename; \
 			install_name_tool -id @executable_path/$$filename $$install_filename; \
-			install_name_tool -change $$j @executable_path/../../../lib/$$filename $$i; \
+			install_name_tool -change $$j @rpath/$$filename $$i; \
 			codesign --force -s - $$install_filename ; \
 		done; \
 	done; \
 	for copied_lib in $(AMBERLIB_SRC)/*.$(SHLIB_EXT); do \
+		echo "processing copied lib", $$copied_lib ; \
 		libname=`basename $$copied_lib`; \
-		copy=$(app_libdir)/$$libname; \
+		copy=$(AMBERLIB_DST)/$$libname; \
 		for k in `otool -L $$copied_lib | awk '(NF > 1 && $$1 ~ /^$(subst /,\/,$(FLIBDIR))/) { print $$1 }'`; do \
+			echo "processing indirect lib", $$k ; \
 			subfilename=`basename $$k`; \
-			install_name_tool -change $$k @executable_path/../../../lib/$$subfilename $$copy; \
+			install_name_tool -change $$k @rpath/$$subfilename $$copy; \
 			codesign --force -s - $$copy ; \
 		done; \
-	done;
+	done; \
+	codesign --force -s - $$i ;
 endif
 ifeq ($(UPLOAD_PREBUILT),true)
 	tar cjf $(AMBERTOOLS_PREBUILT) -C "$(AMBERBIN_DST_HOME)" .

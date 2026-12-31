@@ -1,4 +1,4 @@
-<BundleInfo name="ChimeraX-AmberInfo" version="1.0" package="chimerax.amber_info"
+<BundleInfo name="ChimeraX-AmberInfo" version="1.0.1" package="chimerax.amber_info"
   	    minSessionVersion="1" maxSessionVersion="1">
 
   <!-- Additional information about bundle source -->
