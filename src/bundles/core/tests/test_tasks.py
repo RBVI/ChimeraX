@@ -128,6 +128,56 @@ def test_launched_successfully_method_is_called():
     assert finished == []
 
 
+def test_launched_successfully_property_blocking_and_nonblocking():
+    tasks = _load_tasks_module()
+    assert isinstance(tasks.Task.launched_successfully, property)
+
+    for blocking in (True, 30, False):
+        session = _FakeSession()
+        finished = []
+        done = threading.Event()
+
+        class PropertyLaunchTask(tasks.Task):
+            def __init__(self, sess, ok):
+                super().__init__(sess)
+                self._ok = ok
+
+            @property
+            def launched_successfully(self) -> bool:
+                return self._ok
+
+            def on_finish(self):
+                finished.append(self._ok)
+                done.set()
+
+            def run(self):
+                pass
+
+        ok_task = PropertyLaunchTask(session, True)
+        assert ok_task.launched_successfully is True
+        ok_task.start(blocking=blocking)
+        if not blocking:
+            assert done.wait(timeout=5)
+        assert finished == [True]
+
+        finished.clear()
+        fail_threads = []
+        fail_done = threading.Event()
+
+        class FailingPropertyLaunchTask(PropertyLaunchTask):
+            def run(self):
+                fail_threads.append(threading.current_thread())
+                fail_done.set()
+
+        fail_task = FailingPropertyLaunchTask(session, False)
+        assert fail_task.launched_successfully is False
+        fail_task.start(blocking=blocking)
+        if not blocking:
+            assert fail_done.wait(timeout=5)
+            fail_threads[0].join(timeout=5)
+        assert finished == []
+
+
 def test_worker_thread_state_change_marshals_trigger_through_ui():
     tasks = _load_tasks_module()
     session = _FakeSession()

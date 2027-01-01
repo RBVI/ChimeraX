@@ -323,7 +323,7 @@ class Task(State):
                 self.state = TaskState.FINISHED
                 # the non-blocking code path also has an on_finish()
                 # call that executes asynchronously
-                if self.launched_successfully():
+                if self._did_launch_successfully():
                     self.session.ui.thread_safe(self.on_finish)
                 break
             else:
@@ -343,7 +343,7 @@ class Task(State):
             self.state = TaskState.FINISHED
         if (
             not blocking
-            and self.launched_successfully()
+            and self._did_launch_successfully()
             and not self.state
             in [
                 TaskState.CANCELED,
@@ -355,9 +355,14 @@ class Task(State):
             # the blocking code path also has an on_finish() call that executes immediately
             self.session.ui.thread_safe(self.on_finish)
 
+    def _did_launch_successfully(self) -> bool:
+        launched = self.launched_successfully
+        return bool(launched() if callable(launched) else launched)
+
     def exited_normally(self) -> bool:
         return True
 
+    @property
     def launched_successfully(self) -> bool:
         return True
 
