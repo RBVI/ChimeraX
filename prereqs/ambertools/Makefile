@@ -10,7 +10,8 @@ CMAKE_FLAGS += -DCOMPILER=GNU
 else
 CMAKE_FLAGS += -DCOMPILER=CLANG
 endif
-ifeq ($(OSARCH),DarwinIntel64)
+#ifeq ($(OSARCH),DarwinIntel64)
+ifeq ($(OS),Darwin)
 VERSION = 20
 SRC_VERSION = 20
 SRC_NAME = amber
