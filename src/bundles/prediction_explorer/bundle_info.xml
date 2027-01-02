@@ -1,0 +1,29 @@
+<BundleInfo name="ChimeraX-PredictionExplorer" version="1.0"
+	    package="chimerax.prediction_explorer"
+  	    minSessionVersion="1" maxSessionVersion="1">
+
+  <Author>UCSF RBVI</Author>
+  <Email>chimerax@cgl.ucsf.edu</Email>
+  <URL>https://www.rbvi.ucsf.edu/chimerax/</URL>
+
+  <Synopsis>Examine MSAs, templates, and PAE for structure predictions</Synopsis>
+  <Description>Examine MSAs, templates, and PAE for structure predictions</Description>
+
+  <Categories>
+    <Category name="Structure Prediction"/>
+  </Categories>
+
+  <Dependencies>
+    <Dependency name="ChimeraX-Core" version="~=1.0"/>
+  </Dependencies>
+
+  <Classifiers>
+    <PythonClassifier>Development Status :: 2 - Pre-Alpha</PythonClassifier>
+    <PythonClassifier>License :: Free for non-commercial use</PythonClassifier>
+    <ChimeraXClassifier>Command :: msa :: Structure Prediction :: Show structure prediction multiple sequence alignments using profile grids</ChimeraXClassifier>
+    <!-- ChimeraXClassifier>Command :: msa pgcolor :: Structure Prediction :: Color profile grid cells using mutation scores</ChimeraXClassifier -->
+    <!-- ChimeraXClassifier>Command :: msa taxonomy :: Structure Prediction :: Show taxonomic tree of MSA sequences</ChimeraXClassifier -->
+    <ChimeraXClassifier>Tool :: OpenFold MSAs and Templates :: Structure Prediction :: Show structure prediction MSAs, templates, PAE</ChimeraXClassifier>
+  </Classifiers>
+
+</BundleInfo>
